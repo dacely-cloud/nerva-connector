@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { McpConfigInput } from 'nerva-connector-protocol/protocol/McpConfigInput.js';
 import {
     HostMcpRevision,
     type HostJsonObject,
@@ -34,6 +35,9 @@ export class ConnectorMcpCheck {
         signal: AbortSignal,
     ): Promise<ConnectorMcpCheckResult> {
         const deadline: AbortSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
+        const tools: readonly string[] | undefined = McpConfigInput.toolAllowlist(server['tools']);
+        const allowlist: ReadonlySet<string> | undefined =
+            tools === undefined ? undefined : new Set(tools);
         const requested: HostJsonValue | undefined =
             server['protocolVersion'] ?? server['protocol'];
         const pin: string | undefined = HostMcpRevision.Supported.find(
@@ -59,9 +63,9 @@ export class ConnectorMcpCheck {
                 deadline,
             );
             const modern: ConnectorMcpCheckResult | null = discover
-                ? await this.#modern(peer, deadline)
+                ? await this.#modern(peer, deadline, allowlist)
                 : null;
-            return modern ?? (await this.#legacy(peer, pin, deadline));
+            return modern ?? (await this.#legacy(peer, pin, deadline, allowlist));
         }
         {
             await using peer: HostMcpDiagnosticPeer = await ConnectorMcpCheckStdio.open(
@@ -70,10 +74,10 @@ export class ConnectorMcpCheck {
                 deadline,
             );
             const modern: ConnectorMcpCheckResult | typeof ReopenForInitialize | null = discover
-                ? await this.#modern(peer, deadline, pin === undefined)
+                ? await this.#modern(peer, deadline, allowlist, pin === undefined)
                 : null;
             if (modern !== ReopenForInitialize) {
-                return modern ?? (await this.#legacy(peer, pin, deadline));
+                return modern ?? (await this.#legacy(peer, pin, deadline, allowlist));
             }
         }
         await using peer: HostMcpDiagnosticPeer = await ConnectorMcpCheckStdio.open(
@@ -81,21 +85,24 @@ export class ConnectorMcpCheck {
             server,
             deadline,
         );
-        return await this.#legacy(peer, undefined, deadline);
+        return await this.#legacy(peer, undefined, deadline, allowlist);
     }
 
     static async #modern(
         peer: HostMcpDiagnosticPeer,
         signal: AbortSignal,
+        allowlist: ReadonlySet<string> | undefined,
     ): Promise<ConnectorMcpCheckResult | null>;
     static async #modern(
         peer: HostMcpDiagnosticPeer,
         signal: AbortSignal,
+        allowlist: ReadonlySet<string> | undefined,
         stdioFallback: boolean,
     ): Promise<ConnectorMcpCheckResult | typeof ReopenForInitialize | null>;
     static async #modern(
         peer: HostMcpDiagnosticPeer,
         signal: AbortSignal,
+        allowlist: ReadonlySet<string> | undefined,
         stdioFallback: boolean = false,
     ): Promise<ConnectorMcpCheckResult | typeof ReopenForInitialize | null> {
         const { Modern, Discover, DiscoveryErrors }: typeof HostMcpRevision = HostMcpRevision;
@@ -144,13 +151,14 @@ export class ConnectorMcpCheck {
         if (!Array.isArray(versions) || !versions.includes(Modern)) {
             throw new Error('The MCP server returned no supported current protocol version.');
         }
-        return await this.#list(peer, result, Modern, signal, { _meta: this.#metadata });
+        return await this.#list(peer, result, Modern, signal, allowlist, { _meta: this.#metadata });
     }
 
     static async #legacy(
         peer: HostMcpDiagnosticPeer,
         pin: string | undefined,
         signal: AbortSignal,
+        allowlist: ReadonlySet<string> | undefined,
     ): Promise<ConnectorMcpCheckResult> {
         if (pin === HostMcpRevision.Modern) {
             throw new Error('The MCP server does not offer the requested current protocol.');
@@ -186,7 +194,7 @@ export class ConnectorMcpCheck {
             throw new Error('The MCP server returned an unsupported protocol version.');
         }
         await peer.send({ jsonrpc: '2.0', method: 'notifications/initialized' }, signal, chosen);
-        return await this.#list(peer, initialized, chosen, signal, {});
+        return await this.#list(peer, initialized, chosen, signal, allowlist, {});
     }
 
     static async #list(
@@ -194,6 +202,7 @@ export class ConnectorMcpCheck {
         connection: Readonly<Record<string, unknown>>,
         version: string,
         signal: AbortSignal,
+        allowlist: ReadonlySet<string> | undefined,
         params: HostJsonObject,
     ): Promise<ConnectorMcpCheckResult> {
         const capabilities: Readonly<Record<string, unknown>> = this.#object(
@@ -202,22 +211,47 @@ export class ConnectorMcpCheck {
         if (capabilities['tools'] === undefined) {
             return { tools: 0, checkedAt: Date.now() };
         }
-        const response: Readonly<Record<string, unknown>> = this.#object(
-            await peer.send(
-                { jsonrpc: '2.0', id: 3, method: 'tools/list', params },
-                signal,
-                version,
-            ),
-        );
-        const result: Readonly<Record<string, unknown>> = this.#object(response['result']);
-        const tools: unknown = result['tools'];
-        if (
-            !Array.isArray(tools) ||
-            tools.some((entry: unknown): boolean => typeof this.#object(entry)['name'] !== 'string')
-        ) {
-            throw new Error('The MCP server returned an invalid tool catalog.');
-        }
-        return { tools: tools.length, checkedAt: Date.now() };
+        const seen: Set<string> = new Set();
+        let cursor: string | undefined;
+        let toolCount: number = 0;
+        do {
+            signal.throwIfAborted();
+            const response: Readonly<Record<string, unknown>> = this.#object(
+                await peer.send(
+                    {
+                        jsonrpc: '2.0',
+                        id: 3 + seen.size,
+                        method: 'tools/list',
+                        params: cursor === undefined ? params : { ...params, cursor },
+                    },
+                    signal,
+                    version,
+                ),
+            );
+            const result: Readonly<Record<string, unknown>> = this.#object(response['result']);
+            const entries: unknown = result['tools'];
+            if (!Array.isArray(entries)) {
+                throw new Error('The MCP server returned an invalid tool catalog.');
+            }
+            for (const entry of entries) {
+                const name: unknown = this.#object(entry)['name'];
+                if (typeof name !== 'string') {
+                    throw new Error('The MCP server returned an invalid tool catalog.');
+                }
+                if (allowlist === undefined || allowlist.has(name)) {
+                    toolCount += 1;
+                }
+            }
+            const next: unknown = result['nextCursor'];
+            if (next !== undefined) {
+                if (typeof next !== 'string' || seen.has(next) || seen.size >= 10000) {
+                    throw new Error('The MCP server returned an invalid tool cursor.');
+                }
+                seen.add(next);
+            }
+            cursor = next;
+        } while (cursor !== undefined);
+        return { tools: toolCount, checkedAt: Date.now() };
     }
 
     static #object(value: unknown): Readonly<Record<string, unknown>> {

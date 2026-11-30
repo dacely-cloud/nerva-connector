@@ -1,6 +1,6 @@
 {
     "name": "@nerva/connector",
-    "version": "0.1.33",
+    "version": "0.1.34",
     "private": true,
     "type": "module",
     "license": "UNLICENSED",
@@ -59,7 +59,7 @@
     "dependencies": {
         "@dacely/noble-post-quantum": "0.6.1",
         "jsonc-parser": "3.3.1",
-        "nerva-connector-protocol": "https://codeload.github.com/dacely-cloud/nerva-connector-protocol/tar.gz/a7a11d55498196b0e3479373943c7cac3e137e49",
+        "nerva-connector-protocol": "https://codeload.github.com/dacely-cloud/nerva-connector-protocol/tar.gz/3e26dfc83e47159bad8619cc72551aaedb0e3dc3",
         "oauth4webapi": "3.8.9",
         "ws": "8.23.1"
     },

@@ -157,7 +157,7 @@ The Connector saves entries on the paired computer. Nexa picks up a named entry 
 #### Import configuration directly in Nexa Chat
 
 1. Install the server on the computer that runs Nerva Connector. Link the computer and enable **Full computer** in the connector.
-2. In Nexa chat, ask **“Select my connector `<computer name>` and add this MCP configuration.”** Paste the server's MCP JSON. For stdio, use `command`, `args`, and any `cwd` and `env` the server needs. For Streamable HTTP, use `url` and optional `headers`. Add `type: "sse"` for a legacy SSE server or `type: "ws"` for a WebSocket server. Commands, paths, and URLs such as `http://127.0.0.1:8080/mcp` are resolved on the selected computer.
+2. In Nexa chat, ask **“Add this MCP configuration on `<computer name>`.”** Paste the server's MCP JSON. For stdio, use `command`, `args`, and any `cwd` and `env` the server needs. For Streamable HTTP, use `url` and optional `headers`. Add `type: "sse"` for a legacy SSE server or `type: "ws"` for a WebSocket server. Commands, paths, and URLs such as `http://127.0.0.1:8080/mcp` are resolved on the selected computer.
 3. Ask Nexa to list the server's tools and make a read-only call to confirm it works. If you use two computers, repeat setup on each one. Name the computer whenever you ask Nexa to call an MCP tool.
 
 For example, paste this configuration after selecting the computer running the server. Then ask **“List the tools in local-tools on that computer.”**
@@ -173,6 +173,10 @@ For example, paste this configuration after selecting the computer running the s
 ```
 
 You can paste OpenCode’s `mcp.servers` section directly, including command arrays, disabled servers, protocol preferences, and startup, catalog, and execution timeouts. Relative working directories use the selected workspace. For HTTP credentials already in the connector’s environment, use a header value such as `Bearer {env:MCP_TOKEN}`, `Bearer ${env:MCP_TOKEN}`, or `Bearer ${MCP_TOKEN}`. The connector expands the value when it sends the request.
+
+When pasting a GitHub Copilot configuration, keep its `tools` array. **Test connection**
+counts the exact names selected by the array, including tools on later pages. Nexa exposes
+only those names. Use `["*"]` for all tools and `[]` for zero tools.
 
 For stdio servers, reference a token with `"env": { "TOOL_TOKEN": "${env:TOOL_TOKEN}" }` and set the variable in the environment that starts the Connector. Stdio launch and **Test connection** support `${NAME}`, `${NAME:-default}`, `${env:NAME}`, and `{env:NAME}`. Connector resolves the values on the paired computer. Use an updated Connector build for stdio references.
 

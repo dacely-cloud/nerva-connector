@@ -616,7 +616,12 @@ it.each([200, 400, 401])(
                     const result =
                         frame.method === Discover
                             ? { supportedVersions: [Modern], capabilities: { tools: {} } }
-                            : { tools: [{ name: 'inspect' }] };
+                            : Reflect.get(frame.params ?? {}, 'cursor') === 'next-page'
+                              ? { tools: [{ name: 'inspect' }] }
+                              : {
+                                    tools: [{ name: 'Inspect' }, { name: 'other' }],
+                                    nextCursor: 'next-page',
+                                };
                     response
                         .writeHead(200, { 'content-type': 'application/json' })
                         .end(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }));
@@ -633,12 +638,12 @@ it.each([200, 400, 401])(
         }
         const check: ReturnType<typeof ConnectorMcpCheck.run> = ConnectorMcpCheck.run(
             process.cwd(),
-            { url: `http://127.0.0.1:${address.port.toString()}/mcp` },
+            { url: `http://127.0.0.1:${address.port.toString()}/mcp`, tools: ['inspect'] },
             new AbortController().signal,
         );
         if (status === 200) {
             await expect(check).resolves.toMatchObject({ tools: 1 });
-            expect(calls).toEqual([HostMcpRevision.Discover, 'tools/list']);
+            expect(calls).toEqual([HostMcpRevision.Discover, 'tools/list', 'tools/list']);
         } else {
             await expect(check).rejects.toThrow(
                 status === 400 ? 'refused discovery' : 'check failed',
@@ -676,7 +681,7 @@ it.skipIf(process.platform === 'win32').each(['modern', 'exit', 'ignore'])(
                 ready = true;
                 return;
             } else if (ready && frame.method === 'tools/list') {
-                result = { tools: [{ name: 'inspect' }] };
+                result = { tools: [{ name: 'inspect' }, { name: 'Inspect' }, { name: 'other' }] };
             } else {
                 process.exit(6);
             }
@@ -691,6 +696,7 @@ it.skipIf(process.platform === 'win32').each(['modern', 'exit', 'ignore'])(
                         command: process.execPath,
                         args: ['-e', program, mode],
                         env: { MCP_FIXTURE_TARGET: '${env:MCP_FIXTURE_SOURCE}' },
+                        tools: ['inspect'],
                     },
                     new AbortController().signal,
                 ),
