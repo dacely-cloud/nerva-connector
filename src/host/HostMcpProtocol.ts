@@ -76,7 +76,7 @@ export class HostMcpProtocol {
     }
 
     /** Validate message identity, method, and complete JSON arguments at the untrusted boundary. */
-    public static request(raw: unknown): HostMcpRequest {
+    public static request(raw: unknown, parserTables: boolean = false): HostMcpRequest {
         const value: Readonly<Record<string, unknown>> = Boundary.record(raw, [
             'jsonrpc',
             'id',
@@ -100,7 +100,10 @@ export class HostMcpProtocol {
         ) {
             throw new Error('Invalid JSON-RPC request identity');
         }
-        const params: HostJsonValue = this.#json(value['params'] ?? {}, 0, { remaining: 32768 });
+        const params: HostJsonValue = this.#json(value['params'] ?? {}, 0, {
+            remaining: 32768,
+            parserTables,
+        });
         if (params === null || typeof params !== 'object' || Array.isArray(params)) {
             throw new Error('Invalid JSON-RPC parameters');
         }
@@ -126,11 +129,11 @@ export class HostMcpProtocol {
         if (Array.isArray(raw)) {
             return raw.map((entry: unknown): HostJsonValue => this.#json(entry, depth + 1, budget));
         }
-        if (
-            raw === null ||
-            typeof raw !== 'object' ||
-            Object.getPrototypeOf(raw) !== Object.prototype
-        ) {
+        if (raw === null || typeof raw !== 'object') {
+            throw new Error('Invalid MCP JSON value');
+        }
+        const prototype: unknown = Object.getPrototypeOf(raw);
+        if (prototype !== Object.prototype && (prototype !== null || !budget.parserTables)) {
             throw new Error('Invalid MCP JSON value');
         }
         const entries: readonly [string, unknown][] = Object.entries(raw);
@@ -149,4 +152,6 @@ export class HostMcpProtocol {
 /** Mutable budget belongs to one validation walk and is never shared across requests. */
 interface HostJsonBudget {
     remaining: number;
+    /** In-process format parsers can produce own-data dictionaries with a null prototype. */
+    readonly parserTables: boolean;
 }

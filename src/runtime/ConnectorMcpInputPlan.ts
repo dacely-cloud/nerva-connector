@@ -201,6 +201,9 @@ export class ConnectorMcpInputPlan {
                 args: server.args ?? [],
                 env: server.env ?? {},
                 cwd: server.cwd ?? null,
+                ...(server.inheritEnvironment === undefined
+                    ? {}
+                    : { inheritEnvironment: server.inheritEnvironment }),
             },
             workspace,
         );

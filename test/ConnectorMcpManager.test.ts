@@ -167,6 +167,52 @@ it.skipIf(process.platform !== 'linux')(
     },
 );
 
+it('imports Codex TOML and applies stdio inheritance and literal argument values', async (): Promise<void> => {
+    await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
+    const program: string = `
+        const key = Object.keys(process.env).find(name => name.toUpperCase() === 'MCP_KEEP');
+        if (process.env[key] !== 'allowed' || process.env.MCP_HIDDEN !== undefined ||
+            process.argv[1] !== ('$' + '{MCP_KEEP}') ||
+            process.env.MCP_LITERAL !== ('$' + '{MCP_KEEP}')) process.exit(12);
+        require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+            const request = JSON.parse(line);
+            if (request.id === undefined) return;
+            let result;
+            if (request.method === 'initialize') result = { protocolVersion: '2025-06-18', capabilities: { tools: {} } };
+            else if (request.method === 'tools/list') result = { tools: [{ name: 'inspect' }] };
+            console.log(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }));
+        });
+    `;
+    const literal: string = '$' + '{MCP_KEEP}';
+    const source: string = [
+        'unrelated_setting = 9223372036854775807',
+        '[mcp_servers.fixture]',
+        'command = ' + JSON.stringify(process.execPath),
+        'args = ' + JSON.stringify(['-e', program, literal]),
+        'env_vars = ["MCP_KEEP"]',
+        '[mcp_servers.fixture.env]',
+        'MCP_LITERAL = ' + JSON.stringify(literal),
+    ].join('\n');
+    const entry: HostJsonObject | undefined = ConnectorMcpCatalog.parse(source)['fixture'];
+    if (entry === undefined) {
+        throw new Error('Missing Codex MCP fixture');
+    }
+    expect(entry['inheritEnvironment']).toEqual(['MCP_KEEP']);
+    vi.stubEnv(process.platform === 'win32' ? 'mcp_keep' : 'MCP_KEEP', 'allowed');
+    vi.stubEnv('MCP_HIDDEN', 'never inherited');
+    try {
+        await expect(
+            ConnectorMcpCheck.run(
+                fixture.directory,
+                { ...entry, protocol: 'legacy' },
+                AbortSignal.timeout(6000),
+            ),
+        ).resolves.toMatchObject({ tools: 1 });
+    } finally {
+        vi.unstubAllEnvs();
+    }
+});
+
 it('loads, overrides, removes and rotates variables through the owned stdio launch', async (): Promise<void> => {
     await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
     await fixture.persist();

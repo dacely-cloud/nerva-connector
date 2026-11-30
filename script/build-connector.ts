@@ -49,6 +49,7 @@ const licensesByPackage: Readonly<Record<string, string>> = {
     '@noble/curves': 'LICENSE',
     'nerva-connector-protocol': 'LICENSE',
     'jsonc-parser': 'LICENSE.md',
+    'smol-toml': 'LICENSE',
 };
 const packages: readonly string[] = Object.keys(licensesByPackage);
 const licenses: string[] = [];

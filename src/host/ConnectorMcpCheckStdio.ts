@@ -49,6 +49,9 @@ export class ConnectorMcpCheckStdio implements HostMcpDiagnosticPeer {
                 command: configuration.command,
                 args: configuration.args ?? [],
                 env: configuration.env ?? {},
+                ...(configuration.inheritEnvironment === undefined
+                    ? {}
+                    : { inheritEnvironment: configuration.inheritEnvironment }),
                 cwd: configuration.cwd ?? null,
             },
             directory,

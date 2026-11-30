@@ -74,6 +74,7 @@ export interface HostProcessRequest {
     readonly environment: Readonly<Record<string, string>>;
     /** Set locally after decoding an owned MCP launch. */
     readonly unsetEnvironment?: readonly string[];
+    readonly inheritEnvironment?: readonly string[];
     readonly timeoutMs: number;
     /** Opt-in cell expiry follows the whole owned lifetime; unconfirmed shutdown always retains the cell. */
     readonly retentionAfterTimeoutMs?: number;

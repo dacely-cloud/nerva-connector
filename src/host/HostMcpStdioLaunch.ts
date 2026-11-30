@@ -32,11 +32,16 @@ export class HostMcpStdioLaunch {
                 ...Object.values(decoded.fields.env),
                 decoded.fields.cwd ?? '',
             ];
-            const names: readonly string[] = values.flatMap(HostMcpInputReference.references);
+            const names: readonly string[] =
+                decoded.fields.inheritEnvironment === undefined
+                    ? values.flatMap(HostMcpInputReference.references)
+                    : [];
             const { [HostMcpInputReference.environmentFileKey]: marker, ...environment } =
                 decoded.fields.env;
             const file: string | undefined =
-                typeof marker === 'string' ? HostMcpInputReference.fileName(marker) : undefined;
+                decoded.fields.inheritEnvironment === undefined && typeof marker === 'string'
+                    ? HostMcpInputReference.fileName(marker)
+                    : undefined;
             const answers: ReadonlyMap<string, string> =
                 names.length === 0
                     ? new Map<string, string>()
@@ -70,6 +75,9 @@ export class HostMcpStdioLaunch {
                         : await HostMcpEnvironmentFile.merge(path, resolved.env),
                 directory: resolved.cwd,
                 unsetEnvironment: resolved.unsetEnvironment,
+                ...(resolved.inheritEnvironment === undefined
+                    ? {}
+                    : { inheritEnvironment: resolved.inheritEnvironment }),
             };
         } catch (error: unknown) {
             throw new HostOperationError(

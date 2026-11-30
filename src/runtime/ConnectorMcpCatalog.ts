@@ -4,6 +4,7 @@
 import { HostMcpInputReference } from '../host/HostMcpInputReference.js';
 import { join } from 'node:path';
 import { visit } from 'jsonc-parser';
+import { parse as parseToml, type TomlTable } from 'smol-toml';
 import {
     McpConfigInput,
     McpConfigLimits,
@@ -159,7 +160,24 @@ export class ConnectorMcpCatalog {
             parts.push(text.slice(cursor));
             return JSON.parse(parts.join(' '));
         } catch {
-            throw new Error('Paste a valid MCP URL or a JSON configuration.');
+            try {
+                const parsed: TomlTable = parseToml(text, {
+                    integersAsBigInt: 'asNeeded',
+                });
+                if (Object.hasOwn(parsed, 'mcp_servers')) {
+                    return HostMcpProtocol.request(
+                        {
+                            jsonrpc: '2.0',
+                            method: 'configuration',
+                            params: { mcp_servers: parsed['mcp_servers'] },
+                        },
+                        true,
+                    ).params;
+                }
+            } catch {
+                // The user can correct malformed TOML without printing the pasted input.
+            }
+            throw new Error('Paste an MCP URL, JSON configuration, or Codex MCP TOML tables.');
         }
     }
 

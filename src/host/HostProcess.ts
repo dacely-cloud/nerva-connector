@@ -88,7 +88,14 @@ export class HostProcess implements AsyncDisposable {
             }
         }
         let child: ChildProcess;
-        const environment: NodeJS.ProcessEnv = { ...process.env, ...request.environment };
+        const inherited: NodeJS.ProcessEnv =
+            request.inheritEnvironment === undefined
+                ? process.env
+                : HostProcess.#inheritedEnvironment(
+                      request.inheritEnvironment,
+                      request.environment,
+                  );
+        const environment: NodeJS.ProcessEnv = { ...inherited, ...request.environment };
         for (const omitted of request.unsetEnvironment ?? []) {
             if (process.platform === 'win32') {
                 for (const key of Object.keys(environment)) {
@@ -103,7 +110,7 @@ export class HostProcess implements AsyncDisposable {
         try {
             child = spawn(executable, arguments_, {
                 cwd: directory,
-                env: process.platform === 'win32' ? environment : process.env,
+                env: process.platform === 'win32' ? environment : inherited,
                 stdio:
                     process.platform === 'win32'
                         ? ['pipe', 'pipe', 'pipe']
@@ -178,6 +185,26 @@ export class HostProcess implements AsyncDisposable {
                 }
             });
         }
+    }
+
+    /** Restrict the worker as well as its child, without applying caller overrides to the POSIX worker. */
+    static #inheritedEnvironment(
+        names: readonly string[],
+        configured: Readonly<Record<string, string>>,
+    ): NodeJS.ProcessEnv {
+        const windows: boolean = process.platform === 'win32';
+        const key: (name: string) => string = (name: string): string =>
+            windows ? name.toUpperCase() : name;
+        const allowed: ReadonlySet<string> = new Set(names.map(key));
+        const overridden: ReadonlySet<string> = new Set(Object.keys(configured).map(key));
+        const inherited: NodeJS.ProcessEnv = Object.fromEntries(
+            Object.entries(process.env).filter(
+                ([name]): boolean => allowed.has(key(name)) && !overridden.has(key(name)),
+            ),
+        );
+        // Node copies this key even for a custom environment unless it is explicitly present.
+        inherited['NODE_V8_COVERAGE'] ??= undefined;
+        return inherited;
     }
 
     /** A Windows pipe listener exists before the broker creates any user process. */

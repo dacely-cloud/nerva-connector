@@ -120,6 +120,7 @@ export class HostMcpInputReference {
             fields.args,
             variables,
             fields.cwd,
+            ...(fields.inheritEnvironment === undefined ? [] : [fields.inheritEnvironment]),
         ]);
     }
 
