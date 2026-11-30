@@ -11,6 +11,7 @@ import {
 } from 'nerva-connector-protocol/protocol/McpConfigInput.js';
 import { HostMcpInputStore, type HostMcpInputRecord } from '../host/HostMcpInputStore.js';
 import { ConnectorMcpInputPlan } from './ConnectorMcpInputPlan.js';
+import { ConnectorMcpOAuthCatalog, type ConnectorMcpEntries } from './ConnectorMcpOAuthCatalog.js';
 import { ProtectedFiles } from '../local/ProtectedFiles.js';
 import { WindowsStateOwner } from '../windows/WindowsStateOwner.js';
 import { WindowsStateOperation } from '../windows/WindowsStateProtocol.js';
@@ -31,7 +32,7 @@ import {
 } from './ConnectorPrivateDirectory.js';
 
 /** Raw server entries use the same configuration envelope as Nexa's private MCP importer. */
-export type ConnectorMcpEntries = Readonly<Record<string, HostJsonObject>>;
+export type { ConnectorMcpEntries } from './ConnectorMcpOAuthCatalog.js';
 
 export interface ConnectorMcpImport {
     readonly entries: ConnectorMcpEntries;
@@ -102,7 +103,10 @@ export class ConnectorMcpCatalog {
 
     /** Older saved entries can still be edited even if their options cannot be used by Nexa. */
     public static forCheck(server: HostJsonObject): HostJsonObject {
-        return this.#json(McpConfigInput.server(server));
+        const config: McpConfigServer = McpConfigInput.server(server);
+        return this.#json(
+            'url' in config && config.oauth !== undefined ? { ...config, oauth: true } : config,
+        );
     }
 
     /** Keep JSON.parse's own-data semantics for keys such as __proto__ and preserve all literal tokens. */
@@ -158,16 +162,21 @@ export class ConnectorMcpCatalog {
 
     /** Read saved configuration without creating files or starting a server. */
     public async list(): Promise<ConnectorMcpEntries> {
-        const path: string = join(
-            this.directory,
-            ConnectorMcpCatalog.#folder,
-            ConnectorMcpCatalog.#file,
+        const folder: string = join(this.directory, ConnectorMcpCatalog.#folder);
+        const path: string = join(folder, ConnectorMcpCatalog.#file);
+        if (!(await ProtectedFiles.exists(path))) {
+            return {};
+        }
+        const catalog: ConnectorMcpEntries = ConnectorMcpCatalog.#decode(
+            await ProtectedFiles.readPrivate(path, McpConfigLimits.Bytes),
         );
-        return (await ProtectedFiles.exists(path))
-            ? ConnectorMcpCatalog.#decode(
-                  await ProtectedFiles.readPrivate(path, McpConfigLimits.Bytes),
-              )
-            : {};
+        const options: string = join(folder, ConnectorMcpOAuthCatalog.file);
+        return ConnectorMcpOAuthCatalog.restore(
+            catalog,
+            (await ProtectedFiles.exists(options))
+                ? await ProtectedFiles.readPrivate(options, ConnectorMcpOAuthCatalog.bytes)
+                : null,
+        );
     }
 
     /** Publish an edited catalog under the native private directory lock without replacing a newer edit. */
@@ -180,7 +189,9 @@ export class ConnectorMcpCatalog {
         const file: string = ConnectorMcpCatalog.#file;
         const maximum: number = McpConfigLimits.Bytes;
         const path: string = join(this.directory, ConnectorMcpCatalog.#folder);
-        const bytes: Buffer = Buffer.from(JSON.stringify({ mcpServers: catalog }));
+        const projection: ReturnType<typeof ConnectorMcpOAuthCatalog.project> =
+            ConnectorMcpOAuthCatalog.project(catalog);
+        const bytes: Buffer = Buffer.from(JSON.stringify({ mcpServers: projection.entries }));
         if (Object.keys(catalog).length > McpConfigLimits.Servers || bytes.length > maximum) {
             throw new Error('This computer can store up to four MCP servers totaling 64 KiB.');
         }
@@ -198,10 +209,18 @@ export class ConnectorMcpCatalog {
         const previous: ConnectorMcpEntries = exists
             ? ConnectorMcpCatalog.#decode(await owner.read(file, maximum))
             : {};
-        if (JSON.stringify(previous) !== JSON.stringify(expected)) {
+        const hasOptions: boolean = await owner.exists(ConnectorMcpOAuthCatalog.file);
+        const existingOptions: Buffer | null = hasOptions
+            ? await owner.read(ConnectorMcpOAuthCatalog.file, ConnectorMcpOAuthCatalog.bytes)
+            : null;
+        const editable: ConnectorMcpEntries = ConnectorMcpOAuthCatalog.restore(
+            previous,
+            existingOptions,
+        );
+        if (JSON.stringify(editable) !== JSON.stringify(expected)) {
             throw new Error('MCP servers changed in another window. Reopen /mcp and try again.');
         }
-        const previousTickets: ReadonlySet<string> = ConnectorMcpCatalog.#tickets(previous);
+        const previousTickets: ReadonlySet<string> = ConnectorMcpCatalog.#tickets(editable);
         const currentTickets: ReadonlySet<string> = ConnectorMcpCatalog.#tickets(catalog);
         await owner.cleanPartial(file, maximum);
         if (inputs !== undefined) {
@@ -213,7 +232,24 @@ export class ConnectorMcpCatalog {
         }
         try {
             signal.throwIfAborted();
-            await owner.write(file, bytes, maximum, !exists);
+            const options: Buffer = ConnectorMcpOAuthCatalog.encode(previous, editable, projection);
+            if (
+                existingOptions === null ? options.byteLength > 2 : !existingOptions.equals(options)
+            ) {
+                await owner.cleanPartial(
+                    ConnectorMcpOAuthCatalog.file,
+                    ConnectorMcpOAuthCatalog.bytes,
+                );
+                await owner.write(
+                    ConnectorMcpOAuthCatalog.file,
+                    options,
+                    ConnectorMcpOAuthCatalog.bytes,
+                    !hasOptions,
+                );
+            }
+            if (!exists || JSON.stringify(previous) !== JSON.stringify(projection.entries)) {
+                await owner.write(file, bytes, maximum, !exists);
+            }
         } catch (error: unknown) {
             if (inputs !== undefined) {
                 await HostMcpInputStore.remove(inputs.ticket).catch((): void => undefined);

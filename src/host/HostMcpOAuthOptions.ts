@@ -1,14 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { ExecutionMachineBoundary as Boundary } from 'nerva-connector-protocol/execution/ExecutionMachineBoundary.js';
+import {
+    McpConfigOAuth,
+    type McpConfigOAuthOptions,
+} from 'nerva-connector-protocol/protocol/McpConfigOAuth.js';
 
-export interface HostMcpOAuthLogin {
-    readonly scope?: string;
-    readonly clientId?: string;
-    readonly clientMetadataUrl?: string;
-    readonly callbackPort?: number;
-}
+export type HostMcpOAuthLogin = McpConfigOAuthOptions;
 
 /** The command and setup wizard use the same public-client options. */
 export class HostMcpOAuthOptions {
@@ -17,6 +15,7 @@ export class HostMcpOAuthOptions {
         ['--client-id', 'clientId'],
         ['--client-metadata-url', 'clientMetadataUrl'],
         ['--callback-port', 'callbackPort'],
+        ['--redirect-uri', 'redirectUri'],
     ]);
 
     /** Browser and OAuth endpoints permit HTTPS and local HTTP only. */
@@ -38,51 +37,7 @@ export class HostMcpOAuthOptions {
     }
 
     public static read(raw: unknown): HostMcpOAuthLogin {
-        if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-            throw new Error('OAuth options must be a JSON object');
-        }
-        const keys: readonly string[] = Object.keys(raw);
-        if (
-            keys.some(
-                (key: string): boolean =>
-                    ![...this.#flags.values()].some(
-                        (option: keyof HostMcpOAuthLogin): boolean => option === key,
-                    ),
-            )
-        ) {
-            throw new Error('Use scope, clientId, clientMetadataUrl or callbackPort for OAuth');
-        }
-        const options: Readonly<Record<string, unknown>> = Boundary.record(raw, keys);
-        const scope: string | undefined = this.#text(options['scope']);
-        const clientId: string | undefined = this.#text(options['clientId']);
-        const metadata: string | undefined = this.#text(options['clientMetadataUrl']);
-        const port: number | undefined =
-            options['callbackPort'] === undefined
-                ? undefined
-                : Boundary.count(options['callbackPort'], 1, 65535);
-        let clientMetadataUrl: string | undefined;
-        if (metadata !== undefined) {
-            const url: URL | null = URL.parse(metadata);
-            if (
-                clientId !== undefined ||
-                url?.protocol !== 'https:' ||
-                url.pathname === '/' ||
-                url.username ||
-                url.password ||
-                url.hash
-            ) {
-                throw new Error(
-                    'Use one public OAuth client ID or an HTTPS client metadata document',
-                );
-            }
-            clientMetadataUrl = url.href;
-        }
-        return {
-            ...(scope === undefined ? {} : { scope }),
-            ...(clientId === undefined ? {} : { clientId }),
-            ...(clientMetadataUrl === undefined ? {} : { clientMetadataUrl }),
-            ...(port === undefined ? {} : { callbackPort: port }),
-        };
+        return McpConfigOAuth.read(raw);
     }
 
     public static fromFlags(flags: readonly string[]): HostMcpOAuthLogin {
@@ -107,16 +62,5 @@ export class HostMcpOAuthOptions {
             }
         }
         return flags;
-    }
-
-    static #text(raw: unknown): string | undefined {
-        if (raw === undefined) {
-            return undefined;
-        }
-        const value: string = Boundary.text(raw, 4096);
-        if (value === '' || value.includes('\r') || value.includes('\n')) {
-            throw new Error('OAuth text options must fit on one line');
-        }
-        return value;
     }
 }

@@ -36,20 +36,33 @@ export class ConnectorMcpOAuthPrompts {
             return null;
         }
         try {
-            ConnectorMcpCatalog.forCheck({ ...server, oauth: true });
+            const enabled: boolean = this.enabled(server);
+            ConnectorMcpCatalog.forCheck(enabled ? server : { ...server, oauth: true });
             return HostMcpOAuthOptions.url(server['url']);
         } catch {
             return null;
         }
     }
 
+    public static enabled(server: HostJsonObject): boolean {
+        return server['oauth'] !== undefined && server['oauth'] !== false;
+    }
+
+    public static defaults(server: HostJsonObject): HostMcpOAuthLogin {
+        const raw: HostJsonObject[string] | undefined = server['oauth'];
+        return this.enabled(server) && raw !== true ? HostMcpOAuthOptions.read(raw) : {};
+    }
+
     public async login(
         endpoint: URL,
         advanced: boolean,
+        defaults: HostMcpOAuthLogin,
         questions: ConnectorPermissionQuestions,
         signal: AbortSignal,
     ): Promise<ConnectorMcpOAuthResult> {
-        const options: HostMcpOAuthLogin | null = advanced ? await this.#options(questions) : {};
+        const options: HostMcpOAuthLogin | null = advanced
+            ? await this.#options(questions, defaults)
+            : defaults;
         if (options === null) {
             return ConnectorMcpOAuthResult.Canceled;
         }
@@ -190,14 +203,19 @@ export class ConnectorMcpOAuthPrompts {
         return await work;
     }
 
-    async #options(questions: ConnectorPermissionQuestions): Promise<HostMcpOAuthLogin | null> {
+    async #options(
+        questions: ConnectorPermissionQuestions,
+        defaults: HostMcpOAuthLogin,
+    ): Promise<HostMcpOAuthLogin | null> {
         let error: string | null = null;
-        let initialValue: string = '{}';
+        let initialValue: string = JSON.stringify(defaults, null, 2);
         for (;;) {
             questions.show({
                 context: 'MCP',
                 title: 'OAuth options',
-                description: ['Enter scope, clientId, clientMetadataUrl or callbackPort as JSON.'],
+                description: [
+                    'Enter public OAuth settings as JSON: scope, clientId, clientMetadataUrl, callbackPort or redirectUri.',
+                ],
                 ...(error === null
                     ? {}
                     : { status: { text: error, tone: ConnectorPromptTone.Error, busy: false } }),

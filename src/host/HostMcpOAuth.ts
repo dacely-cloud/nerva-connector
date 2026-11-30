@@ -43,19 +43,34 @@ export class HostMcpOAuth {
             Promise.withResolvers<URLSearchParams>();
         void received.promise.catch((): void => undefined);
         let browser: HostMcpOAuthBrowser | null = null;
+        const registered: URL | null =
+            options.redirectUri === undefined ? null : new URL(options.redirectUri);
+        const callbackPath: string = registered?.pathname ?? '/callback';
         const listener: Server = createServer(
             (request: IncomingMessage, response: ServerResponse): void => {
-                this.#callback(request, response, state, metadata.server, received, browser);
+                this.#callback(
+                    request,
+                    response,
+                    state,
+                    metadata.server,
+                    received,
+                    browser,
+                    callbackPath,
+                );
             },
         );
         try {
-            listener.listen(options.callbackPort ?? 0, '127.0.0.1');
+            listener.listen(
+                registered === null ? (options.callbackPort ?? 0) : Number(registered.port),
+                '127.0.0.1',
+            );
             await once(listener, 'listening', { signal });
             const address: AddressInfo | string | null = listener.address();
             if (address === null || typeof address === 'string') {
                 throw new Error('MCP OAuth callback is unavailable');
             }
-            const redirect: string = 'http://127.0.0.1:' + address.port.toString() + '/callback';
+            const redirect: string =
+                options.redirectUri ?? 'http://127.0.0.1:' + address.port.toString() + callbackPath;
             const client: oauth.Client = await this.#client(
                 metadata.server,
                 redirect,
@@ -74,7 +89,8 @@ export class HostMcpOAuth {
                 response_type: 'code',
                 state,
             });
-            const scope: string | undefined = options.scope ?? metadata.scope;
+            const scope: string | undefined =
+                metadata.challengeScope ?? options.scope ?? metadata.scope;
             if (scope !== undefined && scope !== '') {
                 parameters.set('scope', scope);
             }
@@ -249,6 +265,7 @@ export class HostMcpOAuth {
         authority: oauth.AuthorizationServer,
         received: PromiseWithResolvers<URLSearchParams>,
         browser: HostMcpOAuthBrowser | null,
+        callbackPath: string,
     ): void {
         const address: string | undefined = request.socket.localAddress;
         const host: string = '127.0.0.1:' + (request.socket.localPort?.toString() ?? '');
@@ -271,7 +288,7 @@ export class HostMcpOAuth {
             return;
         }
         if (
-            url.pathname !== '/callback' ||
+            url.pathname !== callbackPath ||
             url.searchParams.getAll('state').length !== 1 ||
             url.searchParams.get('state') !== state
         ) {

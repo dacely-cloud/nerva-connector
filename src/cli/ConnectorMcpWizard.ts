@@ -131,6 +131,7 @@ export class ConnectorMcpWizard {
             return null;
         }
         const disabled: boolean = this.#disabled(server);
+        const oauth: boolean = ConnectorMcpOAuthPrompts.enabled(server);
         const endpoint: URL | null = ConnectorMcpOAuthPrompts.endpoint(server);
         let authNotice: string | null = null;
         const choices: readonly ConnectorPromptChoice[] = [
@@ -158,7 +159,7 @@ export class ConnectorMcpWizard {
                       },
                   ]
                 : []),
-            ...(endpoint !== null && server['oauth'] === true
+            ...(endpoint !== null && oauth
                 ? [
                       {
                           value: McpAction.SignOut,
@@ -234,12 +235,13 @@ export class ConnectorMcpWizard {
                     const result: ConnectorMcpOAuthResult = await this.authorization.login(
                         endpoint,
                         answer.value === McpAction.SignInAdvanced,
+                        ConnectorMcpOAuthPrompts.defaults(server),
                         questions,
                         questions.signal,
                     );
                     if (result === ConnectorMcpOAuthResult.Completed) {
                         this.#checks.delete(id);
-                        if (server['oauth'] !== true) {
+                        if (!oauth) {
                             return { entries: { ...catalog, [id]: { ...server, oauth: true } } };
                         }
                         authNotice = 'Signed in on this computer. Choose Test connection.';
@@ -250,7 +252,7 @@ export class ConnectorMcpWizard {
                     break;
                 }
                 case McpAction.SignOut: {
-                    if (endpoint === null || server['oauth'] !== true) {
+                    if (endpoint === null || !oauth) {
                         break;
                     }
                     const result: ConnectorMcpOAuthResult = await this.authorization.logout(

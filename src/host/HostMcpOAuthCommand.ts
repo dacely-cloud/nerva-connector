@@ -10,7 +10,7 @@ import { HostMcpOAuthOptions } from './HostMcpOAuthOptions.ts';
 import { HostMcpOAuthDiscovery } from './HostMcpOAuthDiscovery.ts';
 
 const usage: string =
-    'Use mcp-auth login|logout URL [--scope SCOPE] [--client-id ID | --client-metadata-url URL] [--callback-port PORT]';
+    'Use mcp-auth login|logout URL [--scope SCOPE] [--client-id ID | --client-metadata-url URL] [--callback-port PORT | --redirect-uri URL]';
 
 /** Runs a browser sign-in from the local connector installation. */
 export class HostMcpOAuthCommand {

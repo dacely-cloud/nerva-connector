@@ -7,7 +7,11 @@ import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer, type Server } from 'node:https';
-import type { AddressInfo } from 'node:net';
+import {
+    createServer as createTcpServer,
+    type AddressInfo,
+    type Server as TcpServer,
+} from 'node:net';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
@@ -22,7 +26,10 @@ import {
     type ConnectorPromptResult,
 } from '../src/cli/ConnectorPromptTypes.js';
 import { ConnectorMcpOAuthProcess } from '../src/host/ConnectorMcpOAuthProcess.js';
-import { ConnectorMcpCatalog } from '../src/runtime/ConnectorMcpCatalog.js';
+import {
+    ConnectorMcpCatalog,
+    type ConnectorMcpEntries,
+} from '../src/runtime/ConnectorMcpCatalog.js';
 import { ConnectorHostFixture } from './support/ConnectorHostFixture.js';
 import { McpQuestions, submit } from './support/ConnectorMcpQuestions.js';
 
@@ -36,6 +43,9 @@ class OAuthFixture {
     public challenge: string = '';
     public refreshes: number = 0;
     public exchanges: number = 0;
+    public registrations: number = 0;
+    public clientId: string = 'fixture-public-client';
+    public redirectUri: string | null = null;
 
     public get issuer(): string {
         return new URL('/issuer', this.endpoint).href;
@@ -62,6 +72,7 @@ class OAuthFixture {
                 });
                 return;
             case '/register':
+                this.registrations++;
                 this.#json(
                     reply,
                     { client_id: 'fixture-public-client', token_endpoint_auth_method: 'none' },
@@ -107,10 +118,7 @@ class OAuthFixture {
             text += chunk.toString('utf8');
         }
         const form: URLSearchParams = new URLSearchParams(text);
-        if (
-            form.get('resource') !== this.endpoint ||
-            form.get('client_id') !== 'fixture-public-client'
-        ) {
+        if (form.get('resource') !== this.endpoint || form.get('client_id') !== this.clientId) {
             this.#json(reply, { error: 'invalid_request' }, 400);
             return;
         }
@@ -120,6 +128,7 @@ class OAuthFixture {
             const verifier: string = form.get('code_verifier') ?? '';
             if (
                 form.get('code') !== 'fixture-code' ||
+                form.get('redirect_uri') !== this.redirectUri ||
                 createHash('sha256').update(verifier).digest('base64url') !== this.challenge
             ) {
                 this.#json(reply, { error: 'invalid_grant' }, 400);
@@ -187,7 +196,7 @@ function send(child: OAuthChild, value: Readonly<Record<string, unknown>>): void
     child.child.stdin.write(JSON.stringify(value) + '\n');
 }
 
-it('signs in through the manual browser link, calls a protected MCP tool and signs out', async (): Promise<void> => {
+it('uses saved public OAuth settings to sign in, call a protected tool and sign out', async (): Promise<void> => {
     const certificate: string = resolve('test/fixtures/mcp-oauth-loopback-cert.pem');
     const home: string = await mkdtemp(join(homedir(), '.nerva-mcp-oauth-test-'));
     const environment: NodeJS.ProcessEnv = {
@@ -224,14 +233,49 @@ it('signs in through the manual browser link, calls a protected MCP tool and sig
         expect((await fetch(invalidCallback)).status).toBe(400);
         expect((await login.closed)[0]).not.toBe(0);
         expect(fixture.exchanges).toBe(0);
+        expect(fixture.registrations).toBe(1);
+        const callbackPort: TcpServer = createTcpServer();
+        callbackPort.listen(0, '127.0.0.1');
+        await once(callbackPort, 'listening');
+        const port: number = (callbackPort.address() as AddressInfo).port;
+        callbackPort.close();
+        await once(callbackPort, 'close');
+        const clientId: string = 'fixture-editor-client';
+        const redirectUri: string = 'http://127.0.0.1:' + port.toString();
+        fixture.clientId = clientId;
+        fixture.redirectUri = redirectUri;
         await using connector: ConnectorHostFixture = await ConnectorHostFixture.create();
         await connector.persist();
         await connector.grant();
-        const store: ConnectorMcpCatalog = await ConnectorMcpCatalog.open(
+        const initial: ConnectorMcpCatalog = await ConnectorMcpCatalog.open(
             connector.identity.configurationFile,
         );
         const active: AbortController = new AbortController();
         const back: ConnectorPromptResult = { action: ConnectorPromptAction.Back };
+        const settings = { clientId, redirectUri, scope: 'tools.write' } as const;
+        await new ConnectorMcpWizard().run(
+            initial,
+            new McpQuestions([
+                submit(
+                    JSON.stringify({
+                        servers: {
+                            fixture: { type: 'http', url: fixture.endpoint, oauth: settings },
+                        },
+                    }),
+                ),
+                back,
+            ]),
+        );
+        const projection: unknown = JSON.parse(
+            await readFile(join(initial.directory, '.nerva-connector', 'mcp.json'), 'utf8'),
+        );
+        expect(projection).toEqual({
+            mcpServers: { fixture: { url: fixture.endpoint, transport: 'http', oauth: true } },
+        });
+        const store: ConnectorMcpCatalog = await ConnectorMcpCatalog.open(
+            connector.identity.configurationFile,
+        );
+        expect(await store.list()).toMatchObject({ fixture: { oauth: settings } });
         const wizard: ConnectorMcpWizard = new ConnectorMcpWizard(
             new ConnectorMcpOAuthPrompts(
                 new ConnectorMcpOAuthProcess(worker),
@@ -241,13 +285,7 @@ it('signs in through the manual browser link, calls a protected MCP tool and sig
         vi.stubEnv('HOME', home);
         vi.stubEnv('NODE_EXTRA_CA_CERTS', certificate);
         const questions: McpQuestions = new McpQuestions(
-            [
-                submit(JSON.stringify({ mcpServers: { fixture: { url: fixture.endpoint } } })),
-                submit('fixture'),
-                submit('sign-in-advanced'),
-                submit(JSON.stringify({ scope: 'tools.read', clientId: 'fixture-public-client' })),
-                back,
-            ],
+            [submit('fixture'), submit('sign-in'), back, back],
             AbortSignal.any([active.signal, AbortSignal.timeout(15000)]),
         );
         const consent: Promise<void> = (async (): Promise<void> => {
@@ -276,7 +314,8 @@ it('signs in through the manual browser link, calls a protected MCP tool and sig
             expect(authorize.href.startsWith(origin + '/authorize?')).toBe(true);
             expect(authorize.searchParams.get('resource')).toBe(fixture.endpoint);
             expect(authorize.searchParams.get('scope')).toBe('tools.read');
-            expect(authorize.searchParams.get('client_id')).toBe('fixture-public-client');
+            expect(authorize.searchParams.get('client_id')).toBe(clientId);
+            expect(authorize.searchParams.get('redirect_uri')).toBe(redirectUri);
             expect(authorize.searchParams.get('code_challenge_method')).toBe('S256');
             fixture.challenge = authorize.searchParams.get('code_challenge') ?? '';
             const callback: URL = new URL(authorize.searchParams.get('redirect_uri') ?? '');
@@ -293,7 +332,7 @@ it('signs in through the manual browser link, calls a protected MCP tool and sig
             active.abort();
         }
         expect(await store.list()).toMatchObject({
-            fixture: { url: fixture.endpoint, oauth: true },
+            fixture: { url: fixture.endpoint, oauth: settings },
         });
 
         bridge = start(['mcp-http', origin, fixture.endpoint], environment);
@@ -324,6 +363,7 @@ it('signs in through the manual browser link, calls a protected MCP tool and sig
         }
         expect(Buffer.from(value['data'], 'base64').toString()).toContain('OAuth tool worked');
         expect(fixture.exchanges).toBe(1);
+        expect(fixture.registrations).toBe(1);
         expect(fixture.refreshes).toBe(1);
         expect(fixture.calls).toBe(1);
 
@@ -340,7 +380,14 @@ it('signs in through the manual browser link, calls a protected MCP tool and sig
                     panel.description?.includes('Sign-in cleared on this computer.') ?? false,
             ),
         ).toBe(true);
-        expect(await store.list()).toMatchObject({ fixture: { oauth: true } });
+        const previous: ConnectorMcpEntries = await store.list();
+        expect(previous).toMatchObject({ fixture: { oauth: settings } });
+        await store.save(
+            previous,
+            { ...previous, second: { url: origin + '/another' } },
+            logout.signal,
+        );
+        expect(await store.list()).toMatchObject({ fixture: { oauth: settings } });
         send(bridge, {
             id: 2,
             kind: 'open',

@@ -12,6 +12,7 @@ interface HostMcpChallenge {
 export interface HostMcpOAuthMetadata {
     readonly server: oauth.AuthorizationServer;
     readonly resource: URL;
+    readonly challengeScope?: string;
     readonly scope?: string;
 }
 
@@ -101,11 +102,11 @@ export class HostMcpOAuthDiscovery {
         const configured: unknown = metadata.authorization_servers;
         const supported: unknown = metadata.scopes_supported;
         const scope: string | undefined =
-            challenge.scope ??
-            (Array.isArray(supported) &&
+            Array.isArray(supported) &&
             supported.every((entry: unknown): entry is string => typeof entry === 'string')
                 ? supported.join(' ')
-                : undefined);
+                : undefined;
+        const challengeScope: string | undefined = challenge.scope?.trim() || undefined;
         if (!Array.isArray(configured)) {
             throw new Error('MCP OAuth resource does not name an authorization server');
         }
@@ -119,6 +120,7 @@ export class HostMcpOAuthDiscovery {
                     resource,
                     server: await this.#issuer(this.url(issuer), settings),
                     ...(scope === undefined ? {} : { scope }),
+                    ...(challengeScope === undefined ? {} : { challengeScope }),
                 };
             } catch {
                 // Another issuer can be listed by the same protected resource.
