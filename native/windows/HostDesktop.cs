@@ -106,7 +106,10 @@ internal static partial class NexaConnectorHostDesktop
                     navigate ? Text(request, "url") : null,
                     workspaceFile ? Text(request, "workspaceFile") : null
                 );
-                if ((string)result["status"] == "launched")
+                if (
+                    (string)result["status"] == "launched"
+                    || (string)result["status"] == "already-running"
+                )
                 {
                     try
                     {

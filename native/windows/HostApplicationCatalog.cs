@@ -516,6 +516,76 @@ internal static class NexaConnectorHostApplicationCatalog
         return path;
     }
 
+    /// <summary>The executable a desktop entry starts: its own path, a shortcut's target, or a Start menu item's link target. Packaged and unresolvable entries return null.</summary>
+    internal static string Executable(string id)
+    {
+        if (!Path.IsPathRooted(id))
+            return LinkTarget(id);
+        if (String.Equals(Path.GetExtension(id), ".exe", StringComparison.OrdinalIgnoreCase))
+            return File.Exists(id) ? id : null;
+        if (!String.Equals(Path.GetExtension(id), ".lnk", StringComparison.OrdinalIgnoreCase))
+            return null;
+        object shell = null;
+        object link = null;
+        try
+        {
+            shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
+            link = Call(shell, "CreateShortcut", id);
+            return Rooted(Convert.ToString(Property(link, "TargetPath")));
+        }
+        catch (COMException)
+        {
+            return null;
+        }
+        finally
+        {
+            Release(link);
+            Release(shell);
+        }
+    }
+
+    private static string LinkTarget(string id)
+    {
+        object shell = null;
+        object folder = null;
+        object item = null;
+        try
+        {
+            shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application", true));
+            folder = Call(shell, "NameSpace", "shell:AppsFolder");
+            item = folder == null ? null : Call(folder, "ParseName", id);
+            return item == null
+                ? null
+                : Rooted(
+                    Convert.ToString(
+                        Call(item, "ExtendedProperty", "System.Link.TargetParsingPath")
+                    )
+                );
+        }
+        catch (COMException)
+        {
+            return null;
+        }
+        finally
+        {
+            Release(item);
+            Release(folder);
+            Release(shell);
+        }
+    }
+
+    private static string Rooted(string path)
+    {
+        return
+            !String.IsNullOrEmpty(path)
+            && path.Length <= 4096
+            && Path.IsPathRooted(path)
+            && String.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase)
+            && File.Exists(path)
+            ? path
+            : null;
+    }
+
     private static object Call(object instance, string name, params object[] arguments)
     {
         return instance

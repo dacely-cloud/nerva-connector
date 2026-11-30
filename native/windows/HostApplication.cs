@@ -65,6 +65,23 @@ internal static class NexaConnectorHostApplication
             address == null
             && !Path.IsPathRooted(selected.Id)
             && NexaConnectorPackagedApplication.IsPackagedId(selected.Id);
+        if (address == null)
+        {
+            Stopwatch searched = Stopwatch.StartNew();
+            string executable = packaged
+                ? null
+                : NexaConnectorHostApplicationCatalog.Executable(selected.Id);
+            IntPtr running =
+                packaged ? NexaConnectorPackagedApplication.FindWindow(selected.Id)
+                : executable == null ? IntPtr.Zero
+                : RunningWindow(executable);
+            if (running != IntPtr.Zero)
+            {
+                Reuse(result, running);
+                result["elapsedMs"] = searched.ElapsedMilliseconds;
+                return result;
+            }
+        }
         if (packaged)
         {
             NexaConnectorPackagedApplication.Launch(selected.Id);
@@ -98,6 +115,7 @@ internal static class NexaConnectorHostApplication
             if (packaged && window != IntPtr.Zero)
             {
                 ShowWindow(window, 9);
+                NexaConnectorHostDesktop.AllowForeground();
                 SetForegroundWindow(window);
                 if (GetForegroundWindow() != window)
                     window = IntPtr.Zero;
@@ -127,6 +145,73 @@ internal static class NexaConnectorHostApplication
         } while (elapsed.ElapsedMilliseconds < observationMs);
         result["elapsedMs"] = elapsed.ElapsedMilliseconds;
         return result;
+    }
+
+    /// <summary>A second instance of a running application can open recovery prompts or contend for its files, so the existing window is restored and focused instead. Windows may activate the application's own modal dialog in its place; that dialog is the observed window.</summary>
+    private static void Reuse(Dictionary<string, object> result, IntPtr window)
+    {
+        result["status"] = "already-running";
+        uint process;
+        if (GetWindowThreadProcessId(window, out process) == 0 || process == 0)
+        {
+            return;
+        }
+        if (IsIconic(window))
+        {
+            ShowWindow(window, 9);
+        }
+        NexaConnectorHostDesktop.AllowForeground();
+        SetForegroundWindow(window);
+        Stopwatch elapsed = Stopwatch.StartNew();
+        do
+        {
+            IntPtr foreground = GetForegroundWindow();
+            uint owner;
+            if (
+                foreground != IntPtr.Zero
+                && GetWindowThreadProcessId(foreground, out owner) != 0
+                && owner == process
+            )
+            {
+                result["windowObserved"] = true;
+                string target = NexaConnectorHostDesktopWindow.Observe(foreground);
+                if (target != null)
+                {
+                    result["windowTarget"] = target;
+                }
+                Thread.Sleep(100);
+                return;
+            }
+            Thread.Sleep(25);
+        } while (elapsed.ElapsedMilliseconds < 1000);
+    }
+
+    /// <summary>The topmost visible, unowned window of this user's process running the exact executable.</summary>
+    private static IntPtr RunningWindow(string executable)
+    {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(
+            delegate(IntPtr window, IntPtr ignored)
+            {
+                if (
+                    !Visible(window)
+                    || GetWindow(window, 4) != IntPtr.Zero
+                    || (GetWindowLongW(window, -20) & 0x80) != 0
+                    || !String.Equals(
+                        NexaConnectorHostDesktopWindow.ExecutablePath(window),
+                        executable,
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                )
+                {
+                    return true;
+                }
+                found = window;
+                return false;
+            },
+            IntPtr.Zero
+        );
+        return found;
     }
 
     /// <summary>The workspace layer supplies a resolved regular document. The desktop helper accepts only an ordinary local drive path.</summary>
@@ -233,6 +318,7 @@ internal static class NexaConnectorHostApplication
                     return true;
                 }
                 ShowWindow(window, 9);
+                NexaConnectorHostDesktop.AllowForeground();
                 SetForegroundWindow(window);
                 if (GetForegroundWindow() != window)
                 {
@@ -295,4 +381,17 @@ internal static class NexaConnectorHostApplication
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetWindowTextW(IntPtr window, StringBuilder text, int maximum);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr window, uint relation);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern int GetWindowLongW(IntPtr window, int index);
 }

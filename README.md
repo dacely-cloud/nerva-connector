@@ -149,10 +149,10 @@ Type `/` to open the menu:
 
 1. On the paired computer, enable **Full computer** access and open **`/mcp`** in the Connector.
 2. Choose **Add server**, paste a server URL or MCP configuration, and press Enter. The paste field accepts `mcpServers`, `servers`, and `mcp.servers` catalogs, including JSONC comments and trailing commas. You can paste several entries together or add them one at a time, up to 64 per computer within 64 KiB. The first server opens straight to the paste field.
-3. Select the server to **Test connection**, replace its configuration, enable or disable it, or remove it. A successful test lists the server's tools without calling them and shows the time of the check.
+3. Select the server to **Test connection**, replace its configuration, enable or disable it, or remove it. A successful test lists the server's tools without calling them and shows the time of the check. A failed test says what went wrong: the program could not start (with the Windows reason), it exited with a code before answering, it did not answer a request within 10 seconds, or it printed text that is not MCP. The last lines the program wrote to its error output appear under **Program output**.
 4. In Nexa Chat, select this computer and ask Nexa to use the server by the name shown in `/mcp`.
 
-The Connector saves entries on the paired computer. Nexa picks up a named entry when first discovering it and checks its saved configuration before subsequent calls. After editing a server already in use, ask Nexa to close and rediscover it. Disabling or removing a saved entry blocks new calls to that entry.
+The Connector saves entries on the paired computer. Nexa picks up a named entry when first discovering it and checks its saved configuration before subsequent calls. After you edit a server that is already in use, Nexa restarts it with the new configuration the next time it discovers the server. Disabling or removing a saved entry blocks new calls to that entry.
 
 #### Import configuration directly in Nexa Chat
 
@@ -275,6 +275,9 @@ On macOS and Linux, the account link and settings stay in `~/.local/share/nerva-
 failure reason and Windows error code when available. The log does not include typed text or screenshot bytes.
 An app is marked as opened only after its window is observed; missing, ambiguous and unconfirmed launches stay
 explicit. Windows application lookup also checks Start menu shortcuts, App Paths and installed-package entries.
+When the app is already running, Windows restores and focuses its existing window instead of starting a second
+copy, and the result says `already-running`. A program that Windows refuses to start logs the refusing step and
+its Windows error code, for example `Windows rejected process creation: CreateProcess: Win32 error 2`.
 
 **Screen snapshots ask for an updated approval.** Install the latest connector, then open `/settings`,
 choose **Full computer** and approve the review. Updates that add computer tools need a new local approval;

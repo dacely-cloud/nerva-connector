@@ -80,6 +80,52 @@ it('retains missing and ambiguous names as non-launching outcomes', (): void => 
     ).toThrow();
 });
 
+it('a running application is reused with its focused window and never counted as a new launch', (): void => {
+    const target: string = 'win32:v1:0000000000123456:00000022:01dc000000000000:00000033';
+    expect(
+        HostApplication.result({
+            status: 'already-running',
+            candidates: [{ name: 'Roblox Studio', id: 'C:\\Studio\\RobloxStudioBeta.exe' }],
+            windowObserved: true,
+            screenshot: null,
+            elapsedMs: 12,
+            windowTarget: target,
+        }),
+    ).toEqual({
+        status: HostApplicationStatus.AlreadyRunning,
+        candidates: [{ name: 'Roblox Studio', id: 'C:\\Studio\\RobloxStudioBeta.exe' }],
+        windowObserved: true,
+        screenshot: null,
+        windowTarget: target,
+    });
+    expect(
+        HostApplication.result({
+            status: 'already-running',
+            candidates: [{ name: 'Roblox Studio', id: 'studio' }],
+            windowObserved: false,
+        }).windowObserved,
+    ).toBe(false);
+    for (const raw of [
+        { status: 'already-running', candidates: [], windowObserved: true },
+        {
+            status: 'already-running',
+            candidates: [
+                { name: 'Studio One', id: 'first' },
+                { name: 'Studio Two', id: 'second' },
+            ],
+            windowObserved: false,
+        },
+        {
+            status: 'already-running',
+            candidates: [{ name: 'Roblox Studio', id: 'studio' }],
+            windowObserved: false,
+            windowTarget: target,
+        },
+    ]) {
+        expect((): HostApplicationResult => HostApplication.result(raw)).toThrow();
+    }
+});
+
 it('returns an accepted launch with unavailable screen evidence without invoking a second operation', async (): Promise<void> => {
     const result: HostApplicationResult = {
         status: HostApplicationStatus.Launched,

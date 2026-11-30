@@ -9,9 +9,11 @@ import { HostDesktopWindowTarget } from './HostDesktopWindowTarget.js';
 import { HostDesktopLimits, type HostDesktopViewport } from './HostDesktopTypes.js';
 import { HostOperationError } from './HostOperationError.js';
 
-/** Resolution never launches an ambiguous or missing application. */
+/** Resolution never launches an ambiguous or missing application, nor a second instance of a running one. */
 export const HostApplicationStatus = {
     Launched: 'launched',
+    /** The application was already running; its existing window was restored and focused instead of starting it again. */
+    AlreadyRunning: 'already-running',
     NotFound: 'not-found',
     Ambiguous: 'ambiguous',
 } as const;
@@ -136,9 +138,12 @@ export class HostApplication {
             ]);
             return { name: this.#text(entry['name'], 512), id: this.#text(entry['id'], 4096) };
         });
+        const selected: boolean =
+            status === HostApplicationStatus.Launched ||
+            status === HostApplicationStatus.AlreadyRunning;
         if (
             status === undefined ||
-            (status === HostApplicationStatus.Launched
+            (selected
                 ? candidates.length !== 1
                 : status === HostApplicationStatus.NotFound
                   ? candidates.length !== 0
@@ -149,8 +154,7 @@ export class HostApplication {
         const windowObserved: boolean = Boundary.boolean(value['windowObserved']);
         const windowTarget: string | undefined = this.#windowTarget(value['windowTarget']);
         if (
-            (status !== HostApplicationStatus.Launched &&
-                (windowObserved || value['screenshot'] != null)) ||
+            (!selected && (windowObserved || value['screenshot'] != null)) ||
             (windowTarget !== undefined && !windowObserved)
         ) {
             throw new Error('Unlaunched application cannot have launch evidence');

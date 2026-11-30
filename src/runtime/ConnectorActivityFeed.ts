@@ -201,6 +201,14 @@ export class ConnectorActivityFeed implements ConnectorActivitySink, ConnectorAc
                 result.flag('windowObserved')
             ) {
                 title = 'Application window observed';
+            } else if (
+                result.text('status') === HostApplicationStatus.AlreadyRunning &&
+                result.flag('windowObserved')
+            ) {
+                title = 'Application already running; window focused';
+            } else if (result.text('status') === HostApplicationStatus.AlreadyRunning) {
+                state = ConnectorActivityState.Unconfirmed;
+                title = 'Application already running; window not focused';
             } else {
                 state = ConnectorActivityState.Unconfirmed;
                 title = 'Application launch unconfirmed';

@@ -24,6 +24,8 @@ it('only an observed application window gets a successful activity checkmark', (
         ['ambiguous', false, ConnectorActivityState.Failed],
         ['launched', false, ConnectorActivityState.Unconfirmed],
         ['launched', true, ConnectorActivityState.Done],
+        ['already-running', false, ConnectorActivityState.Unconfirmed],
+        ['already-running', true, ConnectorActivityState.Done],
     ] as const) {
         const feed: ConnectorActivityFeed = new ConnectorActivityFeed();
         const handle: ConnectorActivityHandle = feed.begin({
