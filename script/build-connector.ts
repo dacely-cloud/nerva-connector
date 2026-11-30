@@ -113,6 +113,10 @@ await ConnectorHostWorkerBuild.build(
 const bundle: RolldownBuild = await rolldown({
     input: resolve('src/cli/Main.ts'),
     platform: 'node',
+    // Bundle the pinned ESM parser behind visit(), without the UMD loader or the unused formatter and editor.
+    resolve: {
+        alias: { 'jsonc-parser': resolve('node_modules/jsonc-parser/lib/esm/impl/parser.js') },
+    },
     plugins: [
         ConnectorWindowsArtifact.plugin(windowsArtifact, hostArtifact),
         ConnectorLinuxArtifact.plugin(windows ? null : await HostLinuxBuild.read()),
