@@ -156,7 +156,15 @@ it('serves per-request discovery, tools and protocol errors without a legacy han
                 _meta: { [HostMcpRevision.ServerInfo]: { name: 'nerva-connector-host' } },
             },
         },
-        { id: 2, result: { resultType: 'complete', tools: [{ name: 'probe' }] } },
+        {
+            id: 2,
+            result: {
+                resultType: 'complete',
+                ttlMs: 0,
+                cacheScope: 'private',
+                tools: [{ name: 'probe' }],
+            },
+        },
         {
             id: 3,
             result: {

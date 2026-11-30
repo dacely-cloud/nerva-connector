@@ -14,18 +14,21 @@ import {
 
 /** One explicit MCP initialization lifecycle, independent of connector pairing. */
 const HostMcpState = {
-    New: 'new',
-    Negotiated: 'negotiated',
-    Ready: 'ready',
+    New: 0,
+    Negotiated: 1,
+    Ready: 2,
 } as const;
 
 /** State transitions use only the declared protocol lifecycle values. */
 type HostMcpState = (typeof HostMcpState)[keyof typeof HostMcpState];
 
 const HOST_MCP_INFO = { name: 'nerva-connector-host', version: '0.1.0' } as const;
+const HOST_MCP_CACHE = { ttlMs: 0, cacheScope: 'private' } as const;
 
 interface HostMcpCatalogResult {
     readonly tools: readonly HostMcpTool[];
+    readonly ttlMs?: number;
+    readonly cacheScope?: 'private';
 }
 
 /** Bounded stdio MCP transport; stdout contains protocol messages exclusively. */
@@ -153,6 +156,7 @@ export class HostMcpServer {
                     {
                         supportedVersions: HostMcpRevision.Supported,
                         capabilities: { tools: {} },
+                        ...HOST_MCP_CACHE,
                     },
                     true,
                     signal,
@@ -199,7 +203,15 @@ export class HostMcpServer {
             return this.#response(request.id, {}, modern, signal);
         }
         if (request.method === 'tools/list') {
-            return this.#response(request.id, { tools: this.service.tools }, modern, signal);
+            return this.#response(
+                request.id,
+                {
+                    tools: this.service.tools,
+                    ...(modern ? HOST_MCP_CACHE : {}),
+                },
+                modern,
+                signal,
+            );
         }
         if (request.method !== 'tools/call') {
             return this.#error(request.id, -32601, 'Unknown method', signal);
@@ -218,7 +230,7 @@ export class HostMcpServer {
         try {
             text = await this.service.call(name, args ?? {});
         } catch {
-            text = 'Host operation failed. Check state before retrying.';
+            text = 'Host operation failed. Verify before retrying.';
             isError = true;
         }
         return this.#response(

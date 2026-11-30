@@ -37,7 +37,7 @@ internal static partial class NexaConnectorBootstrapProcess
             || arguments.Length > 64
         )
         {
-            throw Invalid();
+            throw Invalid("paths");
         }
         StringBuilder command = new StringBuilder(Quote(executable));
         foreach (string argument in arguments)
@@ -71,7 +71,7 @@ internal static partial class NexaConnectorBootstrapProcess
             job = CreateJobObjectW(IntPtr.Zero, null);
             if (job == null || job.IsInvalid)
             {
-                throw Invalid();
+                throw Invalid("create-job");
             }
             JobLimits limits = new JobLimits { Basic = new JobBasicLimits { Flags = 0x2000 } };
             if (
@@ -83,7 +83,7 @@ internal static partial class NexaConnectorBootstrapProcess
                 )
             )
             {
-                throw Invalid();
+                throw Invalid("limit-job");
             }
             SecurityAttributes security = new SecurityAttributes
             {
@@ -103,7 +103,7 @@ internal static partial class NexaConnectorBootstrapProcess
                 );
             if (input == null || input.IsInvalid)
             {
-                throw Invalid();
+                throw Invalid("stdin");
             }
             output = DuplicateStandard(-11);
             error = DuplicateStandard(-12);
@@ -111,12 +111,12 @@ internal static partial class NexaConnectorBootstrapProcess
             InitializeProcThreadAttributeList(IntPtr.Zero, 2, 0, ref size);
             if (size == UIntPtr.Zero || size.ToUInt64() > 1048576)
             {
-                throw Invalid();
+                throw Invalid("startup-size");
             }
             attributes = Marshal.AllocHGlobal(checked((int)size.ToUInt64()));
             if (!InitializeProcThreadAttributeList(attributes, 2, 0, ref size))
             {
-                throw Invalid();
+                throw Invalid("startup-list");
             }
             initialized = true;
             inherited = Marshal.AllocHGlobal(3 * IntPtr.Size);
@@ -135,7 +135,7 @@ internal static partial class NexaConnectorBootstrapProcess
                 )
             )
             {
-                throw Invalid();
+                throw Invalid("inherit-handles");
             }
             assignedJobs = Marshal.AllocHGlobal(IntPtr.Size);
             Marshal.WriteIntPtr(assignedJobs, job.DangerousGetHandle());
@@ -151,7 +151,7 @@ internal static partial class NexaConnectorBootstrapProcess
                 )
             )
             {
-                throw Invalid();
+                throw Invalid("startup-job");
             }
             environment = Marshal.StringToHGlobalUni(
                 EnvironmentBlock(Environment.GetEnvironmentVariables())
@@ -183,12 +183,12 @@ internal static partial class NexaConnectorBootstrapProcess
                 )
             )
             {
-                throw Invalid();
+                throw Invalid("create-child");
             }
             bool member;
             if (!IsProcessInJob(child.Process, job, out member) || !member)
             {
-                throw Invalid();
+                throw Invalid("verify-job");
             }
             cancellation.ThrowIfCancellationRequested();
             if (Interlocked.CompareExchange(ref canceled, 0, 0) != 0)
@@ -197,7 +197,7 @@ internal static partial class NexaConnectorBootstrapProcess
             }
             if (ResumeThread(child.Thread) != 1)
             {
-                throw Invalid();
+                throw Invalid("resume-child");
             }
             CloseHandle(child.Thread);
             child.Thread = IntPtr.Zero;
@@ -426,7 +426,7 @@ internal static partial class NexaConnectorBootstrapProcess
             || !DuplicateHandle(self, handle, self, out duplicate, 0, true, 2)
         )
         {
-            throw Invalid();
+            throw Invalid("standard-handle-" + number);
         }
         return duplicate;
     }
@@ -467,8 +467,12 @@ internal static partial class NexaConnectorBootstrapProcess
         }
     }
 
-    private static InvalidOperationException Invalid()
+    private static InvalidOperationException Invalid(string operation = null)
     {
-        return new InvalidOperationException("bootstrap-process-unavailable");
+        return new InvalidOperationException(
+            operation == null
+                ? "bootstrap-process-unavailable"
+                : "bootstrap-process-" + operation + ": " + Marshal.GetLastWin32Error()
+        );
     }
 }
