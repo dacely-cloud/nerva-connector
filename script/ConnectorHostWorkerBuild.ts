@@ -16,17 +16,27 @@ export class ConnectorHostWorkerBuild {
         destination: string,
         windows: WindowsStateArtifact | null,
     ): Promise<void> {
-        const license: string = await readFile(
-            resolve('node_modules/oauth4webapi/LICENSE.md'),
-            'utf8',
-        );
-        if (license.includes('*/')) {
-            throw new Error('Unsupported OAuth license notice');
+        const licenses: string[] = [];
+        for (const [name, file] of [
+            ['oauth4webapi', 'LICENSE.md'],
+            ['ws', 'LICENSE'],
+        ] as const) {
+            const license: string = await readFile(resolve('node_modules', name, file), 'utf8');
+            if (license.includes('*/')) {
+                throw new Error('Unsupported worker license notice');
+            }
+            licenses.push('/** ' + name + ' license:\n' + license + '\n*/');
         }
         const bundle: RolldownBuild = await rolldown({
             input: resolve('src/host/HostProcessWorker.ts'),
             platform: 'node',
             plugins: [ConnectorWindowsArtifact.plugin(windows)],
+            transform: {
+                define: {
+                    'process.env.WS_NO_BUFFER_UTIL': JSON.stringify('1'),
+                    'process.env.WS_NO_UTF_8_VALIDATE': JSON.stringify('1'),
+                },
+            },
             external: (id: string): boolean => isBuiltin(id),
         });
         try {
@@ -35,7 +45,7 @@ export class ConnectorHostWorkerBuild {
                 codeSplitting: false,
                 minify: true,
                 sourcemap: false,
-                banner: '/** oauth4webapi license:\n' + license + '\n*/',
+                banner: licenses.join('\n'),
             });
             const chunk: OutputChunk | OutputAsset | undefined = result.output[0];
             if (

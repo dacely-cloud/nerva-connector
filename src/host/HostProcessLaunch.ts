@@ -17,7 +17,7 @@ export interface HostProcessLaunchOptions {
 
 /** Shell mappings use installed user programs; this layer neither downloads tools nor claims to sandbox them. */
 export class HostProcessLaunch {
-    /** The shipped worker owns process groups and can run the private MCP HTTP bridge. */
+    /** The shipped worker owns process groups and can run private MCP transports. */
     public static worker(): string {
         return fileURLToPath(
             new URL(
@@ -43,15 +43,17 @@ export class HostProcessLaunch {
             if (request.executable === null) {
                 throw new HostOperationError(
                     ConnectorHostErrorCode.InvalidRequest,
-                    'Executable mode requires executable',
+                    'Executable required',
                     true,
                 );
             }
-            const bridge: boolean = request.executable === 'nerva-connector:mcp-http';
+            const name: string = request.executable;
+            const bridge: boolean =
+                name === 'nerva-connector:mcp-http' || name === 'nerva-connector:mcp-ws';
             return {
-                executable: bridge ? process.execPath : request.executable,
+                executable: bridge ? process.execPath : name,
                 arguments: bridge
-                    ? [this.worker(), 'mcp-http', ...request.arguments]
+                    ? [this.worker(), name.slice('nerva-connector:'.length), ...request.arguments]
                     : request.arguments,
                 windowsVerbatimArguments: false,
             };
@@ -59,7 +61,7 @@ export class HostProcessLaunch {
         if (request.command === null) {
             throw new HostOperationError(
                 ConnectorHostErrorCode.InvalidRequest,
-                'Shell mode requires command',
+                'Shell command required',
                 true,
             );
         }
@@ -67,7 +69,7 @@ export class HostProcessLaunch {
             if (platform !== 'win32') {
                 throw new HostOperationError(
                     ConnectorHostErrorCode.Unsupported,
-                    'The cmd shell requires Windows',
+                    'cmd requires Windows',
                     true,
                 );
             }
@@ -75,7 +77,7 @@ export class HostProcessLaunch {
             if (systemRoot === undefined || !/^[A-Za-z]:\\/u.test(systemRoot)) {
                 throw new HostOperationError(
                     ConnectorHostErrorCode.Unsupported,
-                    'Windows SystemRoot is unavailable to locate cmd.exe',
+                    'SystemRoot unavailable for cmd.exe',
                     true,
                 );
             }

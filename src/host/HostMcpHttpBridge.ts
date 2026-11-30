@@ -3,6 +3,7 @@
 
 import { ExecutionMachineBoundary as MachineBoundary } from 'nerva-connector-protocol/execution/ExecutionMachineBoundary.js';
 import type { HostMcpOAuth } from './HostMcpOAuth.ts';
+import { HostMcpWireLines } from './HostMcpWireLines.ts';
 import { HostMcpHeaderEnvironment } from './HostMcpHeaderEnvironment.ts';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
 
@@ -15,7 +16,6 @@ interface HostMcpRequest {
 
 /** Runs HTTP from the selected device. One pull grants one bounded response chunk. */
 export class HostMcpHttpBridge {
-    static readonly #lineLimit: number = 1048576;
     static readonly #chunkLimit: number = 16384;
     readonly #requests: Map<number, HostMcpRequest> = new Map();
     readonly #origin: string;
@@ -48,33 +48,10 @@ export class HostMcpHttpBridge {
         process.stdout.on('error', (): void => {
             process.stdin.destroy();
         });
-        const parts: Buffer[] = [];
-        let size: number = 0;
         try {
-            for await (const raw of process.stdin) {
-                if (!Buffer.isBuffer(raw)) {
-                    throw new Error('Invalid MCP HTTP input bytes');
-                }
-                let offset: number = 0;
-                while (offset < raw.length) {
-                    const newline: number = raw.indexOf(10, offset);
-                    const end: number = newline === -1 ? raw.length : newline;
-                    const part: Buffer = raw.subarray(offset, end);
-                    size += part.length;
-                    if (size > HostMcpHttpBridge.#lineLimit) {
-                        throw new Error('MCP HTTP request is too large');
-                    }
-                    parts.push(part);
-                    if (newline !== -1) {
-                        const message: unknown = JSON.parse(
-                            Buffer.concat(parts, size).toString('utf8'),
-                        );
-                        this.#dispatch(message);
-                        parts.length = 0;
-                        size = 0;
-                    }
-                    offset = end + 1;
-                }
+            for await (const line of HostMcpWireLines.read(process.stdin)) {
+                const message: unknown = JSON.parse(line);
+                this.#dispatch(message);
             }
         } finally {
             for (const request of this.#requests.values()) {

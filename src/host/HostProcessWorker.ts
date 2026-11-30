@@ -213,6 +213,10 @@ try {
             process.argv[4],
             process.argv[5] === 'sse',
         ).run();
+    } else if (process.argv[2] === 'mcp-ws') {
+        const { HostMcpWebSocketBridge }: typeof import('./HostMcpWebSocketBridge.ts') =
+            await import('./HostMcpWebSocketBridge.ts');
+        await HostMcpWebSocketBridge.run();
     } else if (process.argv[2] === 'mcp-auth') {
         const control: AbortController = new AbortController();
         process.once('SIGINT', (): void => control.abort());
