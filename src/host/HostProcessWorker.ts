@@ -225,9 +225,21 @@ try {
         const control: AbortController = new AbortController();
         process.once('SIGINT', (): void => control.abort());
         process.once('SIGTERM', (): void => control.abort());
+        const interactive: boolean = process.connected;
+        if (interactive) {
+            process.once('disconnect', (): void => control.abort());
+        }
         const { HostMcpOAuthCommand }: typeof import('./HostMcpOAuthCommand.ts') =
             await import('./HostMcpOAuthCommand.ts');
-        await HostMcpOAuthCommand.run(process.argv.slice(3), control.signal);
+        await HostMcpOAuthCommand.run(
+            process.argv.slice(3),
+            control.signal,
+            interactive
+                ? (url: URL): void => {
+                      process.send?.({ authorizationUrl: url.href });
+                  }
+                : undefined,
+        );
     } else {
         await new HostProcessWorker().run();
     }
@@ -249,5 +261,8 @@ try {
         const { WindowsStateOwner }: typeof import('../windows/WindowsStateOwner.ts') =
             await import('../windows/WindowsStateOwner.ts');
         await WindowsStateOwner.close();
+    }
+    if (process.argv[2] === 'mcp-auth' && process.connected) {
+        process.disconnect?.();
     }
 }

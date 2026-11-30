@@ -9,6 +9,7 @@ import {
 } from '../runtime/ConnectorMcpCatalog.js';
 import { ConnectorMcpCheck, type ConnectorMcpCheckResult } from '../host/ConnectorMcpCheck.js';
 import type { HostMcpInputRecord } from '../host/HostMcpInputStore.js';
+import { ConnectorMcpOAuthPrompts, ConnectorMcpOAuthResult } from './ConnectorMcpOAuthPrompts.js';
 import { ConnectorMcpInputPrompts } from './ConnectorMcpInputPrompts.js';
 import type { HostJsonObject, HostJsonValue } from '../host/HostMcpProtocol.js';
 import type { ConnectorPermissionQuestions } from './ConnectorPermissionPrompt.js';
@@ -20,7 +21,15 @@ import {
     type ConnectorPromptResult,
 } from './ConnectorPromptTypes.js';
 
-const McpAction = { Test: 'test', Edit: 'edit', Toggle: 'toggle', Remove: 'remove' } as const;
+const McpAction = {
+    Test: 'test',
+    Edit: 'edit',
+    Toggle: 'toggle',
+    Remove: 'remove',
+    SignIn: 'sign-in',
+    SignInAdvanced: 'sign-in-advanced',
+    SignOut: 'sign-out',
+} as const;
 /** The hosted prompt also owns cancelable diagnostics. */
 export interface ConnectorMcpQuestions extends ConnectorPermissionQuestions {
     readonly signal: AbortSignal;
@@ -38,6 +47,10 @@ interface McpCheckStatus {
 export class ConnectorMcpWizard {
     readonly #checks: Map<string, McpCheckStatus> = new Map();
     #directory: string | null = null;
+
+    public constructor(
+        public readonly authorization: ConnectorMcpOAuthPrompts = new ConnectorMcpOAuthPrompts(),
+    ) {}
 
     public async run(store: ConnectorMcpCatalog, questions: ConnectorMcpQuestions): Promise<void> {
         if (store.directory !== this.#directory) {
@@ -118,6 +131,8 @@ export class ConnectorMcpWizard {
             return null;
         }
         const disabled: boolean = this.#disabled(server);
+        const endpoint: URL | null = ConnectorMcpOAuthPrompts.endpoint(server);
+        let authNotice: string | null = null;
         const choices: readonly ConnectorPromptChoice[] = [
             ...(!disabled
                 ? [
@@ -125,6 +140,30 @@ export class ConnectorMcpWizard {
                           value: McpAction.Test,
                           label: 'Test connection',
                           description: 'Connect and list available tools.',
+                      },
+                  ]
+                : []),
+            ...(!disabled && endpoint !== null
+                ? [
+                      {
+                          value: McpAction.SignIn,
+                          label: 'Sign in with browser',
+                          description: 'Authorize this server on this computer.',
+                      },
+                      {
+                          value: McpAction.SignInAdvanced,
+                          label: 'Sign in with OAuth options',
+                          description:
+                              'Use a public client ID, scopes or a registered callback port.',
+                      },
+                  ]
+                : []),
+            ...(endpoint !== null && server['oauth'] === true
+                ? [
+                      {
+                          value: McpAction.SignOut,
+                          label: 'Sign out',
+                          description: 'Clear this server endpoint’s sign-in on this computer.',
                       },
                   ]
                 : []),
@@ -152,8 +191,13 @@ export class ConnectorMcpWizard {
                 title: id,
                 description: [
                     this.#status(id, server),
+                    ...(authNotice === null ? [] : [authNotice]),
                     ...(checked === null
-                        ? ['Check the URL, command or credentials and try again.']
+                        ? [
+                              endpoint === null || disabled
+                                  ? 'Check the URL, command or credentials and try again.'
+                                  : 'Check the URL or credentials. For OAuth, choose Sign in with browser.',
+                          ]
                         : []),
                 ],
                 ...(checked == null
@@ -182,6 +226,46 @@ export class ConnectorMcpWizard {
                 case McpAction.Test:
                     await this.#test(store, questions, id, server);
                     break;
+                case McpAction.SignIn:
+                case McpAction.SignInAdvanced: {
+                    if (endpoint === null || disabled) {
+                        break;
+                    }
+                    const result: ConnectorMcpOAuthResult = await this.authorization.login(
+                        endpoint,
+                        answer.value === McpAction.SignInAdvanced,
+                        questions,
+                        questions.signal,
+                    );
+                    if (result === ConnectorMcpOAuthResult.Completed) {
+                        this.#checks.delete(id);
+                        if (server['oauth'] !== true) {
+                            return { entries: { ...catalog, [id]: { ...server, oauth: true } } };
+                        }
+                        authNotice = 'Signed in on this computer. Choose Test connection.';
+                    } else if (result === ConnectorMcpOAuthResult.Failed) {
+                        authNotice =
+                            'Sign-in failed. Check the server’s OAuth settings or try OAuth options.';
+                    }
+                    break;
+                }
+                case McpAction.SignOut: {
+                    if (endpoint === null || server['oauth'] !== true) {
+                        break;
+                    }
+                    const result: ConnectorMcpOAuthResult = await this.authorization.logout(
+                        endpoint,
+                        questions,
+                        questions.signal,
+                    );
+                    if (result === ConnectorMcpOAuthResult.Completed) {
+                        this.#checks.delete(id);
+                        authNotice = 'Sign-in cleared on this computer.';
+                    } else if (result === ConnectorMcpOAuthResult.Failed) {
+                        authNotice = 'The local sign-in could not be cleared.';
+                    }
+                    break;
+                }
                 case McpAction.Edit:
                     return await this.#paste(questions, catalog, store.directory, id);
                 case McpAction.Toggle: {

@@ -9,12 +9,9 @@ import { HostMcpOAuthDiscovery, type HostMcpOAuthMetadata } from './HostMcpOAuth
 import { HostMcpOAuthStore, type HostMcpOAuthCredential } from './HostMcpOAuthStore.ts';
 import { WindowsStateError, WindowsStateFailure } from '../windows/WindowsStateProtocol.ts';
 
-interface HostMcpOAuthLogin {
-    readonly scope?: string;
-    readonly clientId?: string;
-    readonly clientMetadataUrl?: string;
-    readonly callbackPort?: number;
-}
+import type { HostMcpOAuthLogin } from './HostMcpOAuthOptions.ts';
+
+export type HostMcpOAuthAuthorization = (url: URL) => void;
 
 /** The device runs the browser authorization-code flow and refreshes before dispatching a tool. */
 export class HostMcpOAuth {
@@ -24,7 +21,11 @@ export class HostMcpOAuth {
         this.#store = new HostMcpOAuthStore(endpoint);
     }
 
-    public async login(options: HostMcpOAuthLogin, signal: AbortSignal): Promise<void> {
+    public async login(
+        options: HostMcpOAuthLogin,
+        signal: AbortSignal,
+        notify: HostMcpOAuthAuthorization,
+    ): Promise<void> {
         const metadata: HostMcpOAuthMetadata = await HostMcpOAuthDiscovery.discover(
             this.#store.url,
             signal,
@@ -47,7 +48,12 @@ export class HostMcpOAuth {
                 throw new Error('MCP OAuth callback is unavailable');
             }
             const redirect: string = 'http://127.0.0.1:' + address.port.toString() + '/callback';
-            const client: oauth.Client = await this.#client(metadata.server, redirect, options);
+            const client: oauth.Client = await this.#client(
+                metadata.server,
+                redirect,
+                options,
+                signal,
+            );
             const authorization: URL = HostMcpOAuthDiscovery.url(
                 metadata.server.authorization_endpoint ?? '',
             );
@@ -67,9 +73,8 @@ export class HostMcpOAuth {
             for (const [name, value] of parameters) {
                 authorization.searchParams.set(name, value);
             }
-            process.stdout.write(
-                'Open this URL in a browser on this computer:\n' + authorization.href + '\n',
-            );
+            signal.throwIfAborted();
+            notify(authorization);
             const callbackSignal: AbortSignal = AbortSignal.any([
                 signal,
                 AbortSignal.timeout(300000),
@@ -93,11 +98,12 @@ export class HostMcpOAuth {
                     callback,
                     redirect,
                     codeVerifier,
-                    this.#tokenOptions(metadata.resource.href),
+                    this.#tokenOptions(metadata.resource.href, callbackSignal),
                 );
                 const tokens: oauth.TokenEndpointResponse =
                     await oauth.processAuthorizationCodeResponse(metadata.server, client, reply);
                 await using directory = await this.#store.open(true);
+                callbackSignal.throwIfAborted();
                 await this.#store.save(
                     directory,
                     metadata.resource.href,
@@ -105,7 +111,6 @@ export class HostMcpOAuth {
                     client,
                     tokens,
                 );
-                process.stdout.write('MCP sign-in saved on this computer.\n');
             } finally {
                 callbackSignal.removeEventListener('abort', abort);
             }
@@ -186,6 +191,7 @@ export class HostMcpOAuth {
         issuer: oauth.AuthorizationServer,
         redirect: string,
         options: HostMcpOAuthLogin,
+        signal: AbortSignal,
     ): Promise<oauth.Client> {
         const clientId: string | undefined = options.clientId ?? options.clientMetadataUrl;
         if (clientId !== undefined) {
@@ -205,6 +211,7 @@ export class HostMcpOAuth {
             },
             {
                 [oauth.customFetch]: HostMcpOAuthDiscovery.fetch.bind(HostMcpOAuthDiscovery),
+                signal,
             },
         );
         const registered: oauth.Client =

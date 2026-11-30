@@ -12,7 +12,21 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { ConnectorMcpOAuthPrompts } from '../src/cli/ConnectorMcpOAuthPrompts.js';
+import { ConnectorMcpWizard } from '../src/cli/ConnectorMcpWizard.js';
+import {
+    ConnectorPromptAction,
+    type ConnectorPromptResult,
+} from '../src/cli/ConnectorPromptTypes.js';
+import { ConnectorMcpOAuthProcess } from '../src/host/ConnectorMcpOAuthProcess.js';
+import { ConnectorMcpCatalog } from '../src/runtime/ConnectorMcpCatalog.js';
+import { ConnectorHostFixture } from './support/ConnectorHostFixture.js';
+import { McpQuestions, submit } from './support/ConnectorMcpQuestions.js';
+
+const application: string =
+    process.env['NERVA_MCP_OAUTH_TEST_APP'] ?? resolve('build/nerva-connector.mjs');
+const worker: string = resolve(application, '..', 'nerva-connector-host-worker.mjs');
 
 class OAuthFixture {
     public endpoint: string = '';
@@ -149,9 +163,6 @@ function start(
     environment: NodeJS.ProcessEnv,
     main: boolean = false,
 ): OAuthChild {
-    const application: string =
-        process.env['NERVA_MCP_OAUTH_TEST_APP'] ?? resolve('build/nerva-connector.mjs');
-    const worker: string = resolve(application, '..', 'nerva-connector-host-worker.mjs');
     const child: ChildProcessWithoutNullStreams = spawn(
         process.execPath,
         [main ? application : worker, ...args],
@@ -174,7 +185,7 @@ function send(child: OAuthChild, value: Readonly<Record<string, unknown>>): void
     child.child.stdin.write(JSON.stringify(value) + '\n');
 }
 
-it('signs in locally with PKCE, refreshes a protected token, and makes an MCP call from the owned bridge', async (): Promise<void> => {
+it('signs in from the MCP manager with PKCE, calls a protected tool and signs out', async (): Promise<void> => {
     const certificate: string = resolve('test/fixtures/mcp-oauth-loopback-cert.pem');
     const home: string = await mkdtemp(join(homedir(), '.nerva-mcp-oauth-test-'));
     const environment: NodeJS.ProcessEnv = {
@@ -211,22 +222,67 @@ it('signs in locally with PKCE, refreshes a protected token, and makes an MCP ca
         expect((await fetch(invalidCallback)).status).toBe(400);
         expect((await login.closed)[0]).not.toBe(0);
         expect(fixture.exchanges).toBe(0);
-        login = start(['mcp-auth', 'login', fixture.endpoint], environment, true);
-        expect(await line(login)).toContain('Open this URL');
-        const authorize: URL = new URL(await line(login));
-        expect(authorize.searchParams.get('resource')).toBe(fixture.endpoint);
-        expect(authorize.searchParams.get('scope')).toBe('tools.read');
-        expect(authorize.searchParams.get('code_challenge_method')).toBe('S256');
-        fixture.challenge = authorize.searchParams.get('code_challenge') ?? '';
-        const callback: URL = new URL(authorize.searchParams.get('redirect_uri') ?? '');
-        callback.searchParams.set('code', 'fixture-code');
-        callback.searchParams.set('iss', fixture.issuer);
-        callback.searchParams.set('state', 'wrong');
-        expect((await fetch(callback)).status).toBe(400);
-        callback.searchParams.set('state', authorize.searchParams.get('state') ?? '');
-        expect((await fetch(callback)).status).toBe(200);
-        expect(await line(login)).toContain('sign-in saved');
-        expect((await login.closed)[0]).toBe(0);
+        await using connector: ConnectorHostFixture = await ConnectorHostFixture.create();
+        await connector.persist();
+        await connector.grant();
+        const store: ConnectorMcpCatalog = await ConnectorMcpCatalog.open(
+            connector.identity.configurationFile,
+        );
+        const active: AbortController = new AbortController();
+        const back: ConnectorPromptResult = { action: ConnectorPromptAction.Back };
+        const wizard: ConnectorMcpWizard = new ConnectorMcpWizard(
+            new ConnectorMcpOAuthPrompts(
+                new ConnectorMcpOAuthProcess(worker),
+                async (authorize: URL): Promise<boolean> => {
+                    try {
+                        expect(authorize.searchParams.get('resource')).toBe(fixture.endpoint);
+                        expect(authorize.searchParams.get('scope')).toBe('tools.read');
+                        expect(authorize.searchParams.get('client_id')).toBe(
+                            'fixture-public-client',
+                        );
+                        expect(authorize.searchParams.get('code_challenge_method')).toBe('S256');
+                        fixture.challenge = authorize.searchParams.get('code_challenge') ?? '';
+                        const callback: URL = new URL(
+                            authorize.searchParams.get('redirect_uri') ?? '',
+                        );
+                        callback.searchParams.set('code', 'fixture-code');
+                        callback.searchParams.set('iss', fixture.issuer);
+                        callback.searchParams.set('state', 'wrong');
+                        expect((await fetch(callback, { signal: active.signal })).status).toBe(400);
+                        callback.searchParams.set(
+                            'state',
+                            authorize.searchParams.get('state') ?? '',
+                        );
+                        expect((await fetch(callback, { signal: active.signal })).status).toBe(200);
+                        return true;
+                    } catch (error: unknown) {
+                        active.abort(error);
+                        return false;
+                    }
+                },
+            ),
+        );
+        vi.stubEnv('HOME', home);
+        vi.stubEnv('NODE_EXTRA_CA_CERTS', certificate);
+        await wizard.run(
+            store,
+            new McpQuestions(
+                [
+                    submit(JSON.stringify({ mcpServers: { fixture: { url: fixture.endpoint } } })),
+                    submit('fixture'),
+                    submit('sign-in-advanced'),
+                    submit(
+                        JSON.stringify({ scope: 'tools.read', clientId: 'fixture-public-client' }),
+                    ),
+                    back,
+                ],
+                AbortSignal.any([active.signal, AbortSignal.timeout(15000)]),
+            ),
+        );
+        active.signal.throwIfAborted();
+        expect(await store.list()).toMatchObject({
+            fixture: { url: fixture.endpoint, oauth: true },
+        });
 
         bridge = start(['mcp-http', origin, fixture.endpoint], environment);
         send(bridge, {
@@ -259,12 +315,20 @@ it('signs in locally with PKCE, refreshes a protected token, and makes an MCP ca
         expect(fixture.refreshes).toBe(1);
         expect(fixture.calls).toBe(1);
 
-        const logout: OAuthChild = start(
-            ['mcp-auth', 'logout', fixture.endpoint],
-            environment,
-            true,
-        );
-        expect((await logout.closed)[0]).toBe(0);
+        const logout: McpQuestions = new McpQuestions([
+            submit('fixture'),
+            submit('sign-out'),
+            back,
+            back,
+        ]);
+        await wizard.run(store, logout);
+        expect(
+            logout.panels.some(
+                (panel): boolean =>
+                    panel.description?.includes('Sign-in cleared on this computer.') ?? false,
+            ),
+        ).toBe(true);
+        expect(await store.list()).toMatchObject({ fixture: { oauth: true } });
         send(bridge, {
             id: 2,
             kind: 'open',
@@ -276,6 +340,7 @@ it('signs in locally with PKCE, refreshes a protected token, and makes an MCP ca
         expect(JSON.parse(await line(bridge))).toEqual({ id: 2, kind: 'error', code: 'oauth' });
         expect(fixture.calls).toBe(1);
     } finally {
+        vi.unstubAllEnvs();
         login?.child.kill();
         bridge?.child.stdin.end();
         if (bridge !== null) {

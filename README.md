@@ -186,11 +186,11 @@ For Roblox Studio, open Studio on the paired Windows or Mac computer and enable 
 
 ### Sign in to an OAuth MCP server
 
-On the computer that runs the connector, run `nerva-connector mcp-auth login https://example.com/mcp` using the installed launcher. On Windows, run the installed `node.exe` with the adjacent `nerva-connector.mjs` and append `mcp-auth login https://example.com/mcp`. Open the printed link in a browser on that computer and approve access.
+On the paired computer, open **`/mcp` → Add server** and paste the server URL or configuration. Select the saved server, choose **Sign in with browser**, and approve access in your browser. Then choose **Test connection** to list its tools. In Nexa chat, select that computer and ask Nexa to use the server's tools.
 
-In Nexa chat, select that computer and paste the server config with the same `url` and `"oauth": true`. Then ask Nexa to list or call the tools. The connector stores the credential locally and refreshes it before making requests.
+Use **Sign in with OAuth options** if the server needs explicit public client settings. Enter a JSON object with `scope`, `clientId` or `clientMetadataUrl`, and `callbackPort` if needed. The connector stores the credential on this computer and refreshes it before requests. Use **Sign out** to clear the local credential.
 
-For a pre-registered public client, add `--client-id ID` and its registered `--callback-port PORT`. To use a hosted public client metadata document, pass `--client-metadata-url URL`. Use `--scope "scope1 scope2"` to select scopes. To clear the local sign-in, run `mcp-auth logout` with the same server URL.
+For command-line setup, run `nerva-connector mcp-auth login https://example.com/mcp` and open the printed link. On Windows, run the installed `node.exe` with the adjacent `nerva-connector.mjs` and append the same `mcp-auth login` arguments. The optional flags are `--scope`, `--client-id`, `--client-metadata-url`, and `--callback-port`. Set `"oauth": true` on the saved server to use this credential. Run `mcp-auth logout` with the same server URL to clear it.
 
 ### Use Nerva Connector as an MCP server in another client
 

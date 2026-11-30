@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { ExecutionMachineBoundary as Boundary } from 'nerva-connector-protocol/execution/ExecutionMachineBoundary.js';
-import { HostMcpOAuth } from './HostMcpOAuth.ts';
+import { HostMcpOAuth, type HostMcpOAuthAuthorization } from './HostMcpOAuth.ts';
+import { HostMcpOAuthOptions } from './HostMcpOAuthOptions.ts';
 import { HostMcpOAuthDiscovery } from './HostMcpOAuthDiscovery.ts';
 
 const usage: string =
@@ -10,7 +10,11 @@ const usage: string =
 
 /** Runs a browser sign-in from the local connector installation. */
 export class HostMcpOAuthCommand {
-    public static async run(args: readonly string[], signal: AbortSignal): Promise<void> {
+    public static async run(
+        args: readonly string[],
+        signal: AbortSignal,
+        notify?: HostMcpOAuthAuthorization,
+    ): Promise<void> {
         const [action, raw, ...flags]: readonly string[] = args;
         if (
             (action !== 'login' && action !== 'logout') ||
@@ -25,46 +29,23 @@ export class HostMcpOAuthCommand {
                 throw new Error(usage);
             }
             await session.logout();
-            process.stdout.write('MCP sign-in cleared on this computer.\n');
+            if (notify === undefined) {
+                process.stdout.write('MCP sign-in cleared on this computer.\n');
+            }
             return;
         }
-        const options: Map<string, string> = new Map();
-        for (let index: number = 0; index < flags.length; index += 2) {
-            const flag: string = Boundary.text(flags[index], 32);
-            const value: string = Boundary.text(flags[index + 1], 4096);
-            if (
-                options.has(flag) ||
-                !['--scope', '--client-id', '--client-metadata-url', '--callback-port'].includes(
-                    flag,
-                ) ||
-                value === ''
-            ) {
-                throw new Error(usage);
-            }
-            options.set(flag, value);
-        }
-        const scope: string | undefined = options.get('--scope');
-        const clientId: string | undefined = options.get('--client-id');
-        const rawMetadata: string | undefined = options.get('--client-metadata-url');
-        const port: string | undefined = options.get('--callback-port');
-        const metadata: URL | undefined =
-            rawMetadata === undefined ? undefined : HostMcpOAuthDiscovery.url(rawMetadata);
-        if (
-            metadata !== undefined &&
-            (clientId !== undefined || metadata.protocol !== 'https:' || metadata.pathname === '/')
-        ) {
-            throw new Error(usage);
-        }
-        const callbackPort: number | undefined =
-            port === undefined ? undefined : Boundary.count(Number(port), 1, 65535);
         await session.login(
-            {
-                ...(scope === undefined ? {} : { scope }),
-                ...(clientId === undefined ? {} : { clientId }),
-                ...(metadata === undefined ? {} : { clientMetadataUrl: metadata.href }),
-                ...(callbackPort === undefined ? {} : { callbackPort }),
-            },
+            HostMcpOAuthOptions.fromFlags(flags),
             signal,
+            notify ??
+                ((url: URL): void => {
+                    process.stdout.write(
+                        'Open this URL in a browser on this computer:\n' + url.href + '\n',
+                    );
+                }),
         );
+        if (notify === undefined) {
+            process.stdout.write('MCP sign-in saved on this computer.\n');
+        }
     }
 }

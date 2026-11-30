@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { HostMcpOAuthOptions } from './HostMcpOAuthOptions.ts';
 import * as oauth from 'oauth4webapi';
 
 interface HostMcpChallenge {
@@ -17,20 +18,7 @@ export interface HostMcpOAuthMetadata {
 /** Discovers and binds the protected MCP resource and its authorization server. */
 export class HostMcpOAuthDiscovery {
     public static url(input: string | URL): URL {
-        const url: URL = new URL(input);
-        if (
-            (url.protocol !== 'https:' &&
-                !(
-                    url.protocol === 'http:' &&
-                    ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-                )) ||
-            url.username !== '' ||
-            url.password !== '' ||
-            url.hash !== ''
-        ) {
-            throw new Error('MCP OAuth requires HTTPS or an HTTP loopback URL');
-        }
-        return url;
+        return HostMcpOAuthOptions.url(input);
     }
 
     /** Discover on the user's own device. Authentication requests do not follow redirects. */
