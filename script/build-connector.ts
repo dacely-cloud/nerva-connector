@@ -43,12 +43,14 @@ if (!destination.endsWith('.mjs')) {
 if (args.length === 0) {
     await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
 }
-const packages: readonly string[] = [
-    '@dacely/noble-post-quantum',
-    '@noble/hashes',
-    '@noble/curves',
-    'nerva-connector-protocol',
-];
+const licensesByPackage: Readonly<Record<string, string>> = {
+    '@dacely/noble-post-quantum': 'LICENSE',
+    '@noble/hashes': 'LICENSE',
+    '@noble/curves': 'LICENSE',
+    'nerva-connector-protocol': 'LICENSE',
+    'jsonc-parser': 'LICENSE.md',
+};
+const packages: readonly string[] = Object.keys(licensesByPackage);
 const licenses: string[] = [];
 const shebang: string = '#!/usr/bin/env node\n';
 const noticeTarget: string = ConnectorBuildNotices.target(
@@ -60,10 +62,10 @@ const [noticeBytes, lockBytes]: readonly [Buffer, Buffer] = await Promise.all([
     readFile(resolve('native/Cargo.lock')),
 ]);
 const nativeNotices: string = ConnectorBuildNotices.prepare(noticeBytes, lockBytes, noticeTarget);
-for (const name of packages) {
-    const license: string = await readFile(resolve('node_modules', name, 'LICENSE'), 'utf8');
+for (const [name, file] of Object.entries(licensesByPackage)) {
+    const license: string = await readFile(resolve('node_modules', name, file), 'utf8');
     if (license.includes('*/')) {
-        throw new Error('Unsupported embedded cryptographic license');
+        throw new Error('Unsupported embedded dependency license');
     }
     licenses.push('/** ' + name + ' license:\n' + license + '\n*/');
 }
