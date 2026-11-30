@@ -8,7 +8,7 @@ import {
 
 export type HostMcpOAuthLogin = McpConfigOAuthOptions;
 
-/** The command and setup wizard use the same public-client options. */
+/** The command and setup wizard share sign-in settings. Secrets use a separate private input. */
 export class HostMcpOAuthOptions {
     static readonly #flags = new Map<string, keyof HostMcpOAuthLogin>([
         ['--scope', 'scope'],
@@ -16,6 +16,8 @@ export class HostMcpOAuthOptions {
         ['--client-metadata-url', 'clientMetadataUrl'],
         ['--callback-port', 'callbackPort'],
         ['--redirect-uri', 'redirectUri'],
+        ['--client-auth', 'clientAuth'],
+        ['--grant-type', 'grantType'],
     ]);
 
     /** Browser and OAuth endpoints permit HTTPS and local HTTP only. */

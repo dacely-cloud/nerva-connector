@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import type { HostMcpOAuthProvider } from './HostMcpOAuthApproval.ts';
+
 import { spawn, type ChildProcess } from 'node:child_process';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
 import { HostProcessReportCodec, type HostProcessReport } from './HostProcessReport.ts';
@@ -235,8 +237,13 @@ try {
             process.argv.slice(3),
             control.signal,
             interactive
-                ? (url: URL): void => {
-                      process.send?.({ authorizationUrl: url.href });
+                ? {
+                      browser: (url: URL): void => {
+                          process.send?.({ authorizationUrl: url.href });
+                      },
+                      provider: (provider: HostMcpOAuthProvider): void => {
+                          process.send?.({ provider });
+                      },
                   }
                 : undefined,
         );

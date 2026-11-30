@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { McpConfigLimits } from 'nerva-connector-protocol/protocol/McpConfigInput.js';
+import { McpOAuthGrant } from 'nerva-connector-protocol/protocol/McpConfigOAuth.js';
+import type { HostMcpOAuthLogin } from '../host/HostMcpOAuthOptions.js';
 import {
     ConnectorMcpCatalog,
     type ConnectorMcpEntries,
@@ -133,6 +135,12 @@ export class ConnectorMcpWizard {
         const disabled: boolean = this.#disabled(server);
         const oauth: boolean = ConnectorMcpOAuthPrompts.enabled(server);
         const endpoint: URL | null = ConnectorMcpOAuthPrompts.endpoint(server);
+        const options: HostMcpOAuthLogin =
+            endpoint === null ? {} : ConnectorMcpOAuthPrompts.defaults(server);
+        const signIn: string =
+            options.grantType === McpOAuthGrant.Client
+                ? 'Sign in with client credentials'
+                : 'Sign in with browser';
         let authNotice: string | null = null;
         const choices: readonly ConnectorPromptChoice[] = [
             ...(!disabled
@@ -148,14 +156,13 @@ export class ConnectorMcpWizard {
                 ? [
                       {
                           value: McpAction.SignIn,
-                          label: 'Sign in with browser',
+                          label: signIn,
                           description: 'Authorize this server on this computer.',
                       },
                       {
                           value: McpAction.SignInAdvanced,
                           label: 'Sign in with OAuth options',
-                          description:
-                              'Use a public client ID, scopes or a registered callback port.',
+                          description: 'Use a registered client, scopes or a callback URI.',
                       },
                   ]
                 : []),
@@ -197,7 +204,9 @@ export class ConnectorMcpWizard {
                         ? [
                               endpoint === null || disabled
                                   ? 'Check the URL, command or credentials and try again.'
-                                  : 'Check the URL or credentials. For OAuth, choose Sign in with browser.',
+                                  : 'Check the URL or credentials. For OAuth, choose ' +
+                                    signIn +
+                                    '.',
                           ]
                         : []),
                 ],
@@ -235,7 +244,7 @@ export class ConnectorMcpWizard {
                     const result: ConnectorMcpOAuthResult = await this.authorization.login(
                         endpoint,
                         answer.value === McpAction.SignInAdvanced,
-                        ConnectorMcpOAuthPrompts.defaults(server),
+                        options,
                         questions,
                         questions.signal,
                     );

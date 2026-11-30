@@ -6,7 +6,17 @@ import {
     type HostMcpOAuthAuthorization,
     type HostMcpOAuthBrowser,
 } from './HostMcpOAuth.ts';
-import { HostMcpOAuthOptions } from './HostMcpOAuthOptions.ts';
+import { HostMcpOAuthOptions, type HostMcpOAuthLogin } from './HostMcpOAuthOptions.ts';
+import {
+    HostMcpOAuthApprovalCodec,
+    type HostMcpOAuthApproval,
+    type HostMcpOAuthProvider,
+} from './HostMcpOAuthApproval.ts';
+
+export interface HostMcpOAuthCommandEvents {
+    readonly browser: HostMcpOAuthAuthorization;
+    readonly provider: (provider: HostMcpOAuthProvider) => void;
+}
 import { HostMcpOAuthDiscovery } from './HostMcpOAuthDiscovery.ts';
 
 const usage: string =
@@ -17,11 +27,13 @@ export class HostMcpOAuthCommand {
     public static async run(
         args: readonly string[],
         signal: AbortSignal,
-        notify?: HostMcpOAuthAuthorization,
+        events?: HostMcpOAuthCommandEvents,
     ): Promise<void> {
         const [action, raw, ...flags]: readonly string[] = args;
         if (
-            (action !== 'login' && action !== 'logout') ||
+            (action !== 'login' &&
+                action !== 'logout' &&
+                (action !== 'inspect-client' || events === undefined)) ||
             raw === undefined ||
             flags.length % 2 !== 0
         ) {
@@ -33,17 +45,29 @@ export class HostMcpOAuthCommand {
                 throw new Error(usage);
             }
             await session.logout();
-            if (notify === undefined) {
+            if (events === undefined) {
                 process.stdout.write('MCP sign-in cleared on this computer.\n');
             }
             return;
         }
+        const options: HostMcpOAuthLogin = HostMcpOAuthOptions.fromFlags(flags);
+        if (action === 'inspect-client' && events !== undefined) {
+            events.provider(await session.provider(options, signal));
+            return;
+        }
+        let approval: HostMcpOAuthApproval | undefined;
+        if (options.clientAuth !== undefined) {
+            if (events === undefined) {
+                throw new Error('Use /mcp for confidential client sign-in');
+            }
+            approval = await HostMcpOAuthApprovalCodec.read(process.stdin, signal);
+        }
         await session.login(
-            HostMcpOAuthOptions.fromFlags(flags),
+            options,
             signal,
             (browser: HostMcpOAuthBrowser): void => {
-                if (notify !== undefined) {
-                    notify(browser.entry);
+                if (events !== undefined) {
+                    events.browser(browser.entry);
                 } else {
                     process.stdout.write(
                         'Open this URL in a browser on this computer:\n' +
@@ -52,8 +76,9 @@ export class HostMcpOAuthCommand {
                     );
                 }
             },
+            approval,
         );
-        if (notify === undefined) {
+        if (events === undefined) {
             process.stdout.write('MCP sign-in saved on this computer.\n');
         }
     }

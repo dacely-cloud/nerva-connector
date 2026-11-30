@@ -190,6 +190,10 @@ On the paired computer, open **`/mcp` → Add server** and paste the server URL 
 
 Connector imports public OAuth client settings from VS Code's `oauth.clientId` and Copilot CLI's `oauthClientId` and `oauthScopes`. **Sign in with browser** uses the imported settings. For a client registered with an exact loopback callback, add `redirectUri` to the `oauth` object or enter it under **Sign in with OAuth options**. The options screen also accepts `scope`, `clientId` or `clientMetadataUrl`, and `callbackPort` as an alternative to `redirectUri`. The connector stores the credential on this computer, refreshes it before requests, and clears it when you choose **Sign out**.
 
+For a confidential client, put only the client ID and authentication method in the configuration. In the `oauth` object, use `clientAuth: "client_secret"` to select an advertised method automatically, or specify `client_secret_basic` or `client_secret_post`. Connector also imports Copilot CLI's `oauthPublicClient: false` setting. Confirm the issuer and token endpoint shown in `/mcp`, then enter the client secret in the masked field. The secret stays in the paired computer's protected credential store and is cleared on sign-out.
+
+For a service account that uses the OAuth client credentials grant, set `grantType: "client_credentials"` in the `oauth` object, or import a Copilot CLI config with `oauthGrantType: "client_credentials"` and `oauthPublicClient: false`. Choose **Sign in with client credentials**. Connector requests and renews the token without opening a browser.
+
 For command-line setup, run `nerva-connector mcp-auth login https://example.com/mcp` and open the printed link. On Windows, run the installed `node.exe` with the adjacent `nerva-connector.mjs` and append the same `mcp-auth login` arguments. The optional flags are `--scope`, `--client-id`, `--client-metadata-url`, `--callback-port`, and `--redirect-uri`. Set `"oauth": true` on the saved server to use this credential. Run `mcp-auth logout` with the same server URL to clear it.
 
 ### Use Nerva Connector as an MCP server in another client

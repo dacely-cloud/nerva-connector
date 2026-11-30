@@ -40,6 +40,7 @@ export class HostMcpOAuthDiscovery {
     public static async discover(
         endpoint: URL,
         signal: AbortSignal,
+        browser: boolean = true,
     ): Promise<HostMcpOAuthMetadata> {
         const deadline: AbortSignal = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
         const fetcher: typeof fetch = (input, init): Promise<Response> =>
@@ -118,7 +119,7 @@ export class HostMcpOAuthDiscovery {
             try {
                 return {
                     resource,
-                    server: await this.#issuer(this.url(issuer), settings),
+                    server: await this.#issuer(this.url(issuer), settings, browser),
                     ...(scope === undefined ? {} : { scope }),
                     ...(challengeScope === undefined ? {} : { challengeScope }),
                 };
@@ -132,6 +133,7 @@ export class HostMcpOAuthDiscovery {
     static async #issuer(
         issuer: URL,
         settings: oauth.HttpRequestOptions<'GET'>,
+        browser: boolean,
     ): Promise<oauth.AuthorizationServer> {
         let response: Response = await oauth.discoveryRequest(issuer, {
             ...settings,
@@ -148,13 +150,15 @@ export class HostMcpOAuthDiscovery {
         if (result.issuer !== issuer.href && result.issuer !== issuer.origin) {
             throw new Error('MCP OAuth issuer metadata does not match the selected issuer');
         }
-        if (result.authorization_endpoint === undefined || result.token_endpoint === undefined) {
-            throw new Error('MCP OAuth endpoints are missing');
+        if (result.token_endpoint === undefined) {
+            throw new Error('MCP OAuth token endpoint is missing');
         }
-        this.url(result.authorization_endpoint);
         this.url(result.token_endpoint);
-        if (!result.code_challenge_methods_supported?.includes('S256')) {
-            throw new Error('MCP OAuth requires PKCE with S256');
+        if (browser) {
+            this.url(result.authorization_endpoint ?? '');
+            if (!result.code_challenge_methods_supported?.includes('S256')) {
+                throw new Error('MCP OAuth requires PKCE with S256');
+            }
         }
         return result;
     }

@@ -6,6 +6,13 @@ import { once } from 'node:events';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as oauth from 'oauth4webapi';
+import { McpOAuthGrant } from 'nerva-connector-protocol/protocol/McpConfigOAuth.js';
+import type {
+    HostMcpOAuthApproval,
+    HostMcpOAuthAuthentication,
+    HostMcpOAuthProvider,
+} from './HostMcpOAuthApproval.ts';
+import { HostMcpOAuthClient } from './HostMcpOAuthClient.ts';
 import { HostMcpOAuthDiscovery, type HostMcpOAuthMetadata } from './HostMcpOAuthDiscovery.ts';
 import { HostMcpOAuthStore, type HostMcpOAuthCredential } from './HostMcpOAuthStore.ts';
 import { WindowsStateError, WindowsStateFailure } from '../windows/WindowsStateProtocol.ts';
@@ -28,15 +35,69 @@ export class HostMcpOAuth {
         this.#store = new HostMcpOAuthStore(endpoint);
     }
 
+    public async provider(
+        options: HostMcpOAuthLogin,
+        signal: AbortSignal,
+    ): Promise<HostMcpOAuthProvider> {
+        const metadata: HostMcpOAuthMetadata = await HostMcpOAuthDiscovery.discover(
+            this.#store.url,
+            signal,
+            options.grantType !== McpOAuthGrant.Client,
+        );
+        return HostMcpOAuthClient.provider(metadata.server, options);
+    }
+
     public async login(
         options: HostMcpOAuthLogin,
         signal: AbortSignal,
         notify: (browser: HostMcpOAuthBrowser) => void,
+        approval?: HostMcpOAuthApproval,
     ): Promise<void> {
         const metadata: HostMcpOAuthMetadata = await HostMcpOAuthDiscovery.discover(
             this.#store.url,
             signal,
+            options.grantType !== McpOAuthGrant.Client,
         );
+        const authentication: HostMcpOAuthAuthentication | undefined = HostMcpOAuthClient.approved(
+            metadata.server,
+            options,
+            approval,
+        );
+        const scope: string | undefined =
+            metadata.challengeScope ?? options.scope ?? metadata.scope;
+        if (options.grantType === McpOAuthGrant.Client) {
+            if (options.clientId === undefined || authentication === undefined) {
+                throw new Error(
+                    'OAuth client credentials require a registered confidential client',
+                );
+            }
+            const client: oauth.Client = {
+                client_id: options.clientId,
+                token_endpoint_auth_method: authentication.method,
+            };
+            const tokens: oauth.TokenEndpointResponse = await HostMcpOAuthClient.accountToken(
+                metadata.server,
+                client,
+                authentication,
+                this.#tokenOptions(metadata.resource.href, signal),
+                scope,
+            );
+            await using directory = await this.#store.open(true);
+            signal.throwIfAborted();
+            await this.#store.save(
+                directory,
+                metadata.resource.href,
+                metadata.server,
+                client,
+                tokens,
+                {
+                    authentication,
+                    grantType: McpOAuthGrant.Client,
+                    ...(scope === undefined ? {} : { scope }),
+                },
+            );
+            return;
+        }
         const state: string = oauth.generateRandomState();
         const codeVerifier: string = oauth.generateRandomCodeVerifier();
         const received: PromiseWithResolvers<URLSearchParams> =
@@ -71,11 +132,12 @@ export class HostMcpOAuth {
             }
             const redirect: string =
                 options.redirectUri ?? 'http://127.0.0.1:' + address.port.toString() + callbackPath;
-            const client: oauth.Client = await this.#client(
+            const client: oauth.Client = await HostMcpOAuthClient.register(
                 metadata.server,
                 redirect,
                 options,
                 signal,
+                authentication,
             );
             const authorization: URL = HostMcpOAuthDiscovery.url(
                 metadata.server.authorization_endpoint ?? '',
@@ -122,7 +184,7 @@ export class HostMcpOAuth {
                 const reply: Response = await oauth.authorizationCodeGrantRequest(
                     metadata.server,
                     client,
-                    oauth.None(),
+                    HostMcpOAuthClient.authenticate(authentication),
                     callback,
                     redirect,
                     codeVerifier,
@@ -138,6 +200,7 @@ export class HostMcpOAuth {
                     metadata.server,
                     client,
                     tokens,
+                    authentication === undefined ? {} : { authentication },
                 );
             } finally {
                 callbackSignal.removeEventListener('abort', abort);
@@ -159,7 +222,10 @@ export class HostMcpOAuth {
             if (credential.expiresAt === undefined || credential.expiresAt > Date.now() + 15000) {
                 return 'Bearer ' + credential.accessToken;
             }
-            if (credential.refreshToken === undefined) {
+            if (
+                credential.refreshToken === undefined &&
+                credential.grantType !== McpOAuthGrant.Client
+            ) {
                 if (credential.expiresAt > Date.now()) {
                     return 'Bearer ' + credential.accessToken;
                 }
@@ -171,19 +237,13 @@ export class HostMcpOAuth {
             };
             const client: oauth.Client = {
                 client_id: credential.clientId,
-                token_endpoint_auth_method: 'none',
+                token_endpoint_auth_method: credential.authentication?.method ?? 'none',
             };
-            const response: Response = await oauth.refreshTokenGrantRequest(
+            const token: oauth.TokenEndpointResponse = await this.#renew(
                 issuer,
                 client,
-                oauth.None(),
-                credential.refreshToken,
-                this.#tokenOptions(credential.resource, signal),
-            );
-            const token: oauth.TokenEndpointResponse = await oauth.processRefreshTokenResponse(
-                issuer,
-                client,
-                response,
+                credential,
+                signal,
             );
             const next: HostMcpOAuthCredential = await this.#store.save(
                 directory,
@@ -191,6 +251,7 @@ export class HostMcpOAuth {
                 issuer,
                 client,
                 token,
+                credential,
                 credential,
             );
             return 'Bearer ' + next.accessToken;
@@ -215,39 +276,39 @@ export class HostMcpOAuth {
         }
     }
 
-    async #client(
+    async #renew(
         issuer: oauth.AuthorizationServer,
-        redirect: string,
-        options: HostMcpOAuthLogin,
-        signal: AbortSignal,
-    ): Promise<oauth.Client> {
-        const clientId: string | undefined = options.clientId ?? options.clientMetadataUrl;
-        if (clientId !== undefined) {
-            return { client_id: clientId, token_endpoint_auth_method: 'none' };
-        }
-        if (issuer.registration_endpoint === undefined) {
-            throw new Error('The authorization server requires a registered public OAuth client');
-        }
-        const reply: Response = await oauth.dynamicClientRegistrationRequest(
-            issuer,
-            {
-                client_name: 'Nerva Connector',
-                redirect_uris: [redirect],
-                grant_types: ['authorization_code', 'refresh_token'],
-                response_types: ['code'],
-                token_endpoint_auth_method: 'none',
-            },
-            {
-                [oauth.customFetch]: HostMcpOAuthDiscovery.fetch.bind(HostMcpOAuthDiscovery),
-                signal,
-            },
+        client: oauth.Client,
+        credential: HostMcpOAuthCredential,
+        signal?: AbortSignal,
+    ): Promise<oauth.TokenEndpointResponse> {
+        const options: oauth.TokenEndpointRequestOptions = this.#tokenOptions(
+            credential.resource,
+            signal,
         );
-        const registered: oauth.Client =
-            await oauth.processDynamicClientRegistrationResponse(reply);
-        if (registered.token_endpoint_auth_method !== 'none') {
-            throw new Error('The authorization server did not register a public client');
+        if (
+            credential.grantType === McpOAuthGrant.Client &&
+            credential.authentication !== undefined
+        ) {
+            return await HostMcpOAuthClient.accountToken(
+                issuer,
+                client,
+                credential.authentication,
+                options,
+                credential.scope,
+            );
         }
-        return registered;
+        if (credential.refreshToken === undefined) {
+            throw new Error('No MCP OAuth refresh token is available');
+        }
+        const response: Response = await oauth.refreshTokenGrantRequest(
+            issuer,
+            client,
+            HostMcpOAuthClient.authenticate(credential.authentication),
+            credential.refreshToken,
+            options,
+        );
+        return await oauth.processRefreshTokenResponse(issuer, client, response);
     }
 
     #tokenOptions(resource: string, signal?: AbortSignal): oauth.TokenEndpointRequestOptions {

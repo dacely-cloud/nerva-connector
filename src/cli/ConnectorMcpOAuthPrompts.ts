@@ -1,7 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { McpOAuthGrant } from 'nerva-connector-protocol/protocol/McpConfigOAuth.js';
 import { ConnectorMcpOAuthProcess } from '../host/ConnectorMcpOAuthProcess.js';
+import {
+    HostMcpOAuthApprovalCodec,
+    type HostMcpOAuthApproval,
+    type HostMcpOAuthProvider,
+} from '../host/HostMcpOAuthApproval.js';
 import { HostMcpOAuthOptions, type HostMcpOAuthLogin } from '../host/HostMcpOAuthOptions.js';
 import type { HostJsonObject } from '../host/HostMcpProtocol.js';
 import { ConnectorMcpCatalog } from '../runtime/ConnectorMcpCatalog.js';
@@ -66,12 +72,40 @@ export class ConnectorMcpOAuthPrompts {
         if (options === null) {
             return ConnectorMcpOAuthResult.Canceled;
         }
+        let approval: HostMcpOAuthApproval | undefined;
+        if (options.clientAuth !== undefined) {
+            const discovered: PromiseWithResolvers<HostMcpOAuthProvider> =
+                Promise.withResolvers<HostMcpOAuthProvider>();
+            questions.show({
+                context: 'MCP',
+                title: 'OAuth provider',
+                description: [endpoint.host],
+            });
+            const inspected: ConnectorMcpOAuthResult = await this.#wait(
+                questions,
+                signal,
+                'Checking the authorization provider',
+                async (active: AbortSignal): Promise<void> => {
+                    discovered.resolve(await this.worker.provider(endpoint, options, active));
+                },
+            );
+            if (inspected !== ConnectorMcpOAuthResult.Completed) {
+                return inspected;
+            }
+            const provider: HostMcpOAuthProvider = await discovered.promise;
+            const secret: string | null = await this.#secret(questions, provider);
+            if (secret === null) {
+                return ConnectorMcpOAuthResult.Canceled;
+            }
+            approval = { provider, secret };
+        }
+        const browser: boolean = options.grantType !== McpOAuthGrant.Client;
         questions.show({
             context: 'MCP',
-            title: 'Browser sign-in',
+            title: browser ? 'Browser sign-in' : 'Client credentials',
             description: [endpoint.host],
             status: {
-                text: 'Preparing the authorization page…',
+                text: browser ? 'Preparing the authorization page…' : 'Requesting an access token…',
                 tone: ConnectorPromptTone.Neutral,
                 busy: true,
             },
@@ -79,7 +113,7 @@ export class ConnectorMcpOAuthPrompts {
         return await this.#wait(
             questions,
             signal,
-            'Waiting for browser approval',
+            browser ? 'Waiting for browser approval' : 'Requesting an access token',
             async (active: AbortSignal): Promise<void> => {
                 await this.worker.login(
                     endpoint,
@@ -101,6 +135,7 @@ export class ConnectorMcpOAuthPrompts {
                         void this.#browser(url, questions, active);
                     },
                     active,
+                    approval,
                 );
             },
         );
@@ -203,6 +238,44 @@ export class ConnectorMcpOAuthPrompts {
         return await work;
     }
 
+    async #secret(
+        questions: ConnectorPermissionQuestions,
+        provider: HostMcpOAuthProvider,
+    ): Promise<string | null> {
+        let error: string | null = null;
+        for (;;) {
+            questions.show({
+                context: 'MCP',
+                title: 'OAuth client secret',
+                description: ['Enter the credential issued by this authorization provider.'],
+                details: [
+                    { label: 'Issuer', value: provider.issuer },
+                    { label: 'Token endpoint', value: provider.tokenEndpoint },
+                ],
+                ...(error === null
+                    ? {}
+                    : { status: { text: error, tone: ConnectorPromptTone.Error, busy: false } }),
+            });
+            const answer: ConnectorPromptResult = await questions.text({
+                kind: ConnectorPromptKind.Text,
+                id: 'mcp-oauth-secret',
+                label: 'Client secret',
+                initialValue: '',
+                masked: true,
+                maximumLength: HostMcpOAuthApprovalCodec.maximumSecretBytes,
+                hint: 'Enter sign in  Esc cancel',
+            });
+            if (answer.action !== ConnectorPromptAction.Submit) {
+                return null;
+            }
+            try {
+                return HostMcpOAuthApprovalCodec.secret(answer.value);
+            } catch {
+                error = 'Enter a nonempty, single-line client secret.';
+            }
+        }
+    }
+
     async #options(
         questions: ConnectorPermissionQuestions,
         defaults: HostMcpOAuthLogin,
@@ -214,7 +287,7 @@ export class ConnectorMcpOAuthPrompts {
                 context: 'MCP',
                 title: 'OAuth options',
                 description: [
-                    'Enter public OAuth settings as JSON: scope, clientId, clientMetadataUrl, callbackPort or redirectUri.',
+                    'Enter OAuth settings as JSON: scope, clientId, clientMetadataUrl, callbackPort, redirectUri, clientAuth or grantType.',
                 ],
                 ...(error === null
                     ? {}
@@ -223,7 +296,7 @@ export class ConnectorMcpOAuthPrompts {
             const answer: ConnectorPromptResult = await questions.text({
                 kind: ConnectorPromptKind.Text,
                 id: 'mcp-oauth-options',
-                label: 'Public client settings',
+                label: 'Client settings',
                 initialValue,
                 configurationPaste: true,
                 maximumLength: 16384,
@@ -236,7 +309,7 @@ export class ConnectorMcpOAuthPrompts {
             try {
                 return HostMcpOAuthOptions.read(JSON.parse(initialValue));
             } catch {
-                error = 'Enter valid JSON with public OAuth settings';
+                error = 'Enter valid JSON with OAuth client settings';
             }
         }
     }
