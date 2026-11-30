@@ -72,7 +72,7 @@ jobs:
                   sh build/Nerva-Connector-Setup-*-${{ matrix.architecture }}.run --destination "$destination" --no-shortcuts
                   "$destination/nerva-connector" --help
                   "$destination/node" -e 'if(process.arch!=="${{ matrix.architecture }}")process.exit(1)'
-                  NERVA_HOST_MCP_TEST_LAUNCHER="$destination/nerva-connector" npx vitest run test/HostMcpCli.test.ts --maxWorkers=1
+                  NERVA_MCP_OAUTH_TEST_APP="$destination/nerva-connector.mjs" NERVA_HOST_MCP_TEST_LAUNCHER="$destination/nerva-connector" npx vitest run test/HostMcpCli.test.ts test/HostMcpOAuth.test.ts --maxWorkers=1
             - name: Mount and launch the real macOS package
               if: matrix.platform == 'macos'
               shell: bash
@@ -85,7 +85,7 @@ jobs:
                   codesign --verify --deep --strict "$app"
                   "$app/Contents/Resources/app/nerva-connector" --help
                   "$app/Contents/Resources/app/node" -e 'if(process.arch!=="${{ matrix.architecture }}")process.exit(1)'
-                  NERVA_HOST_MCP_TEST_LAUNCHER="$app/Contents/Resources/app/nerva-connector" npx vitest run test/HostMcpCli.test.ts --maxWorkers=1
+                  NERVA_MCP_OAUTH_TEST_APP="$app/Contents/Resources/app/nerva-connector.mjs" NERVA_HOST_MCP_TEST_LAUNCHER="$app/Contents/Resources/app/nerva-connector" npx vitest run test/HostMcpCli.test.ts test/HostMcpOAuth.test.ts --maxWorkers=1
             - name: Retain only the installer and checksum
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
               with:

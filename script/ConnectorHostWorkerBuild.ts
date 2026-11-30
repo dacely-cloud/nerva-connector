@@ -4,15 +4,29 @@
 import { isBuiltin } from 'node:module';
 import { resolve } from 'node:path';
 import { rolldown, type RolldownBuild, type OutputChunk, type OutputAsset } from 'rolldown';
+import { readFile } from 'node:fs/promises';
+import type { WindowsStateArtifact } from '../src/windows/WindowsStateArtifact.ts';
+import { ConnectorWindowsArtifact } from './ConnectorWindowsArtifact.ts';
 import { ConnectorBuildArtifact } from './ConnectorBuildArtifact.ts';
 
 /** One stable process-owner worker is part of the intentional connector application assets. */
 export class ConnectorHostWorkerBuild {
     /** Bundle only local runtime code and builtin imports, pruning no outputs belonging to other tasks. */
-    public static async build(destination: string): Promise<void> {
+    public static async build(
+        destination: string,
+        windows: WindowsStateArtifact | null,
+    ): Promise<void> {
+        const license: string = await readFile(
+            resolve('node_modules/oauth4webapi/LICENSE.md'),
+            'utf8',
+        );
+        if (license.includes('*/')) {
+            throw new Error('Unsupported OAuth license notice');
+        }
         const bundle: RolldownBuild = await rolldown({
             input: resolve('src/host/HostProcessWorker.ts'),
             platform: 'node',
+            plugins: [ConnectorWindowsArtifact.plugin(windows)],
             external: (id: string): boolean => isBuiltin(id),
         });
         try {
@@ -21,6 +35,7 @@ export class ConnectorHostWorkerBuild {
                 codeSplitting: false,
                 minify: true,
                 sourcemap: false,
+                banner: '/** oauth4webapi license:\n' + license + '\n*/',
             });
             const chunk: OutputChunk | OutputAsset | undefined = result.output[0];
             if (

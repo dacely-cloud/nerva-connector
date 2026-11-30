@@ -437,7 +437,9 @@ public static partial class NexaConnectorStateOwner
     private static bool IsKey(string name)
     {
         return String.Equals(name, "device-key.json", StringComparison.OrdinalIgnoreCase)
-            || String.Equals(name, "device-key.json.partial", StringComparison.OrdinalIgnoreCase);
+            || String.Equals(name, "device-key.json.partial", StringComparison.OrdinalIgnoreCase)
+            || String.Equals(name, "mcp-oauth-credential", StringComparison.OrdinalIgnoreCase)
+            || String.Equals(name, "mcp-oauth-credential.partial", StringComparison.OrdinalIgnoreCase);
     }
 
     private static Lease GetLease(Owner owner, string token)

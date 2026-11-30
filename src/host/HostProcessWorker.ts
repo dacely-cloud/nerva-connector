@@ -208,10 +208,35 @@ class HostProcessWorker {
 
 try {
     if (process.argv[2] === 'mcp-http') {
-        await new HostMcpHttpBridge(process.argv[3] ?? '').run();
+        await new HostMcpHttpBridge(
+            process.argv[3] ?? '',
+            process.argv[4],
+            process.argv[5] === 'sse',
+        ).run();
+    } else if (process.argv[2] === 'mcp-auth') {
+        const control: AbortController = new AbortController();
+        process.once('SIGINT', (): void => control.abort());
+        process.once('SIGTERM', (): void => control.abort());
+        const { HostMcpOAuthCommand }: typeof import('./HostMcpOAuthCommand.ts') =
+            await import('./HostMcpOAuthCommand.ts');
+        await HostMcpOAuthCommand.run(process.argv.slice(3), control.signal);
     } else {
         await new HostProcessWorker().run();
     }
 } catch {
+    if (process.argv[2] === 'mcp-auth') {
+        process.stderr.write(
+            'MCP sign-in failed. Check the server URL, OAuth client registration, and browser approval.\n',
+        );
+    }
     process.exitCode = 70;
+} finally {
+    if (
+        process.platform === 'win32' &&
+        (process.argv[2] === 'mcp-auth' || process.argv[4] !== undefined)
+    ) {
+        const { WindowsStateOwner }: typeof import('../windows/WindowsStateOwner.ts') =
+            await import('../windows/WindowsStateOwner.ts');
+        await WindowsStateOwner.close();
+    }
 }

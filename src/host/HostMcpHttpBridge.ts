@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { ExecutionMachineBoundary as MachineBoundary } from 'nerva-connector-protocol/execution/ExecutionMachineBoundary.js';
+import type { HostMcpOAuth } from './HostMcpOAuth.ts';
 import { HostMcpHeaderEnvironment } from './HostMcpHeaderEnvironment.ts';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
 
@@ -18,13 +19,29 @@ export class HostMcpHttpBridge {
     static readonly #chunkLimit: number = 16384;
     readonly #requests: Map<number, HostMcpRequest> = new Map();
     readonly #origin: string;
+    readonly #authenticatedEndpoint: URL | null;
+    #authorization: Promise<HostMcpOAuth> | null = null;
+    readonly #legacySse: boolean;
 
-    public constructor(origin: string) {
+    public constructor(origin: string, authenticatedEndpoint?: string, legacySse: boolean = false) {
         const url: URL = new URL(origin);
         if (url.origin !== origin || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
             throw new Error('Invalid MCP HTTP origin');
         }
         this.#origin = origin;
+        this.#legacySse = legacySse;
+        const endpoint: URL | null =
+            authenticatedEndpoint === undefined ? null : new URL(authenticatedEndpoint);
+        if (endpoint !== null && endpoint.origin !== origin) {
+            throw new Error('Invalid MCP OAuth endpoint');
+        }
+        this.#authenticatedEndpoint = endpoint;
+    }
+
+    async #oauth(endpoint: URL): Promise<HostMcpOAuth> {
+        const { HostMcpOAuth }: typeof import('./HostMcpOAuth.ts') =
+            await import('./HostMcpOAuth.ts');
+        return new HostMcpOAuth(endpoint);
     }
 
     public async run(): Promise<void> {
@@ -142,10 +159,33 @@ export class HostMcpHttpBridge {
             reading: false,
         };
         this.#requests.set(id, request);
-        void this.#open(id, request, url, { method, headers, body });
+        void this.#open(id, request, url, { method, headers, body }, headers);
     }
 
-    async #open(id: number, request: HostMcpRequest, url: URL, init: RequestInit): Promise<void> {
+    async #open(
+        id: number,
+        request: HostMcpRequest,
+        url: URL,
+        init: RequestInit,
+        headers: Headers,
+    ): Promise<void> {
+        if (this.#authenticatedEndpoint !== null) {
+            if (url.href !== this.#authenticatedEndpoint.href && !this.#legacySse) {
+                this.#requests.delete(id);
+                await this.#send(JSON.stringify({ id, kind: 'error', code: 'oauth' }));
+                return;
+            }
+            try {
+                this.#authorization ??= this.#oauth(this.#authenticatedEndpoint);
+                headers.set('authorization', await (await this.#authorization).authorization());
+            } catch {
+                this.#requests.delete(id);
+                if (!request.abort.signal.aborted) {
+                    await this.#send(JSON.stringify({ id, kind: 'error', code: 'oauth' }));
+                }
+                return;
+            }
+        }
         try {
             const response: Response = await fetch(url, {
                 ...init,

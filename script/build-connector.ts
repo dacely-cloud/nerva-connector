@@ -43,9 +43,6 @@ if (!destination.endsWith('.mjs')) {
 if (args.length === 0) {
     await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
 }
-await ConnectorHostWorkerBuild.build(
-    resolve(dirname(destination), 'nerva-connector-host-worker.mjs'),
-);
 const packages: readonly string[] = [
     '@dacely/noble-post-quantum',
     '@noble/hashes',
@@ -107,6 +104,10 @@ if (windows) {
         );
     }
 }
+await ConnectorHostWorkerBuild.build(
+    resolve(dirname(destination), 'nerva-connector-host-worker.mjs'),
+    windowsArtifact,
+);
 const bundle: RolldownBuild = await rolldown({
     input: resolve('src/cli/Main.ts'),
     platform: 'node',

@@ -166,6 +166,14 @@ You can paste OpenCode’s `mcp.servers` section directly, including command arr
 
 For Roblox Studio, open Studio on the paired Windows or Mac computer and enable Studio as an MCP server under **Assistant → Manage MCP Servers**. Copy the configuration for that computer from the [Roblox Studio MCP guide](https://create.roblox.com/docs/studio/mcp). On Linux, use an MCP server with a Linux executable, or select a Windows or Mac connector to use Studio remotely.
 
+### Sign in to an OAuth MCP server
+
+On the computer that runs the connector, run `nerva-connector mcp-auth login https://example.com/mcp` using the installed launcher. On Windows, run the installed `node.exe` with the adjacent `nerva-connector.mjs` and append `mcp-auth login https://example.com/mcp`. Open the printed link in a browser on that computer and approve access.
+
+In Nexa chat, select that computer and paste the server config with the same `url` and `"oauth": true`. Then ask Nexa to list or call the tools. The connector stores the credential locally and refreshes it before making requests.
+
+For a pre-registered public client, add `--client-id ID` and its registered `--callback-port PORT`. To use a hosted public client metadata document, pass `--client-metadata-url URL`. Use `--scope "scope1 scope2"` to select scopes. To clear the local sign-in, run `mcp-auth logout` with the same server URL.
+
 ### Use Nerva Connector as an MCP server in another client
 
 Add this stdio entry to the MCP client on the computer you want to control. Set `command` to the absolute path to the executable and `--directory` to your working folder. The explicit access flag grants the client this OS user's computer access for the lifetime of the process.

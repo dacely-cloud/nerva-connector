@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { spawnSync } from 'node:child_process';
+import { HostProcessLaunch } from '../host/HostProcessLaunch.js';
 import { ProtectedFiles } from '../local/ProtectedFiles.js';
 import { WindowsUpdateFetch } from '../windows/WindowsUpdateFetch.js';
 import { WindowsUpdateFetchError } from '../windows/WindowsUpdateFetchError.js';
@@ -167,6 +169,11 @@ try {
     ConnectorNodeRuntime.assertCurrent();
     if (args.length === 1 && args[0] === ConnectorLocalCommand.WindowsUpdateFetch.valueOf()) {
         await WindowsUpdateFetch.command(process.stdin, process.stdout, stop.signal);
+    } else if (args[0] === 'mcp-auth') {
+        process.exitCode =
+            spawnSync(process.execPath, [HostProcessLaunch.worker(), ...args], {
+                stdio: 'inherit',
+            }).status ?? 1;
     } else if (args[0] === ConnectorLocalCommand.HostMcp.valueOf()) {
         await HostMcpCommand.run(args, stop.signal);
     } else if (args[0] === ConnectorLocalCommand.HostAccess.valueOf()) {
@@ -214,6 +221,7 @@ try {
                     'setup [--name N] [--folder DIR] [--access pairing-only|full-computer]',
                     'permissions    Approve local Linux file access',
                     HostMcpCommand.usage,
+                    'mcp-auth login|logout URL',
                     ...[
                         ['host-access', ' --directory <existing tasks> --full-computer-access'],
                         ['host-access', ' --disable'],
@@ -265,9 +273,7 @@ try {
                 typeof value === 'bigint' ? value.toString() : value,
             ) + '\n',
         );
-        process.stderr.write(
-            'Migration plan saved. Keep the connector stopped until the authority approves this exact plan.\n',
-        );
+        process.stderr.write('Keep the connector stopped until this migration plan is approved.\n');
     } else if (
         invocation[0] === ConnectorLocalCommand.Connector.valueOf() &&
         (args.length === 3 ||
@@ -313,7 +319,7 @@ try {
             ) + '\n',
         );
         process.stderr.write(
-            'Local preparation does not authorize a policy change; keep the original configuration until server work is acknowledged.\n',
+            'Keep the original policy until the server acknowledges the change.\n',
         );
         if (!report.localReady) {
             process.exitCode = 1;
@@ -580,7 +586,7 @@ try {
                 caught instanceof Error
               ? caught.message
               : args[0] === ConnectorLocalCommand.Logout.valueOf()
-                ? 'Unpairing is not confirmed. Your pairing is preserved. Retry nexa connector logout when connected.'
+                ? 'Pairing preserved. Retry nexa connector logout when connected.'
                 : 'Connector configuration or runtime failed';
     if (consoleSource !== null && !stop.signal.aborted) {
         const log: ConnectorConnectionLog = new ConnectorConnectionLog(
