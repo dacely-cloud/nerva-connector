@@ -196,6 +196,7 @@ internal sealed class NexaConnectorHostDesktopWindow : INexaConnectorHostKeyboar
             return;
         if (IsIconic(window))
             ShowWindow(window, 9);
+        AllowForeground();
         SetForegroundWindow(window);
         Stopwatch elapsed = Stopwatch.StartNew();
         do
@@ -266,6 +267,35 @@ internal sealed class NexaConnectorHostDesktopWindow : INexaConnectorHostKeyboar
             throw new Win32Exception(Marshal.GetLastWin32Error(), "keyboard-target-unavailable");
         return ((ulong)created.High << 32) | created.Low;
     }
+
+    /// <summary>Windows lets only the process that received the last input change the foreground window. One empty mouse input (no movement, no buttons) gives this helper that right without any visible effect.</summary>
+    internal static void AllowForeground()
+    {
+        EmptyInput[] input = { new EmptyInput() };
+        SendInput(1, input, Marshal.SizeOf(typeof(EmptyInput)));
+    }
+
+    /// <summary>A mouse INPUT. MOUSEINPUT is the union's largest and most aligned member, so this matches the native size: 40 bytes on 64-bit, 28 on 32-bit.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct EmptyInput
+    {
+        internal uint Type;
+        internal EmptyMouseInput Mouse;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct EmptyMouseInput
+    {
+        internal int X;
+        internal int Y;
+        internal uint Data;
+        internal uint Flags;
+        internal uint Time;
+        internal UIntPtr Extra;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern uint SendInput(uint count, EmptyInput[] input, int size);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct FileTime

@@ -39,13 +39,6 @@ internal static partial class NexaConnectorHostDesktop
         }
     }
 
-    /// <summary>Windows lets only the process that received the last input change the foreground window. One empty mouse input (no movement, no buttons) gives this helper that right without any visible effect.</summary>
-    internal static void AllowForeground()
-    {
-        Input[] input = new Input[] { new Input { Type = 0 } };
-        SendInput(1, input, Marshal.SizeOf(typeof(Input)));
-    }
-
     [StructLayout(LayoutKind.Sequential)]
     private struct Input
     {

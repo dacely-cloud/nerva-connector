@@ -16,7 +16,7 @@ import { HostApplication, type HostDesktopFrame } from '../src/host/HostApplicat
 it.skipIf(
     process.platform !== 'win32' && !(process.platform === 'linux' && existsSync('/usr/bin/mcs')),
 )(
-    'keeps 4K desktop text at native resolution, bounds dense images and matches the Win32 INPUT ABI',
+    'keeps 4K desktop text at native resolution, bounds dense images and matches the Win32 INPUT ABI, including the foreground grant input',
     async (): Promise<void> => {
         const directory: string = await mkdtemp(join(homedir(), 'nerva-frame-test-'));
         try {
@@ -41,6 +41,7 @@ it.skipIf(
                 'text',
                 'dense',
                 'inputBytes',
+                'foregroundInputBytes',
                 'unionOffset',
                 'pointerBytes',
             ]);
@@ -59,6 +60,7 @@ it.skipIf(
                 expect(Buffer.from(frame.data, 'base64').byteLength).toBeLessThanOrEqual(640000);
             }
             expect(value['inputBytes']).toBe(value['pointerBytes'] === 8 ? 40 : 28);
+            expect(value['foregroundInputBytes']).toBe(value['inputBytes']);
             expect(value['unionOffset']).toBe(value['pointerBytes'] === 8 ? 8 : 4);
         } finally {
             await rm(directory, { recursive: true, force: true });

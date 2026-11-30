@@ -115,7 +115,7 @@ internal static class NexaConnectorHostApplication
             if (packaged && window != IntPtr.Zero)
             {
                 ShowWindow(window, 9);
-                NexaConnectorHostDesktop.AllowForeground();
+                NexaConnectorHostDesktopWindow.AllowForeground();
                 SetForegroundWindow(window);
                 if (GetForegroundWindow() != window)
                     window = IntPtr.Zero;
@@ -160,7 +160,7 @@ internal static class NexaConnectorHostApplication
         {
             ShowWindow(window, 9);
         }
-        NexaConnectorHostDesktop.AllowForeground();
+        NexaConnectorHostDesktopWindow.AllowForeground();
         SetForegroundWindow(window);
         Stopwatch elapsed = Stopwatch.StartNew();
         do
@@ -318,7 +318,7 @@ internal static class NexaConnectorHostApplication
                     return true;
                 }
                 ShowWindow(window, 9);
-                NexaConnectorHostDesktop.AllowForeground();
+                NexaConnectorHostDesktopWindow.AllowForeground();
                 SetForegroundWindow(window);
                 if (GetForegroundWindow() != window)
                 {

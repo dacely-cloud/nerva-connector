@@ -83,6 +83,15 @@ internal static class NexaConnectorDesktopFrameFixture
                     { "text", text },
                     { "dense", dense },
                     { "inputBytes", Marshal.SizeOf(input) },
+                    {
+                        "foregroundInputBytes",
+                        Marshal.SizeOf(
+                            typeof(NexaConnectorHostDesktopWindow).GetNestedType(
+                                "EmptyInput",
+                                BindingFlags.NonPublic
+                            )
+                        )
+                    },
                     { "unionOffset", Marshal.OffsetOf(input, "Value").ToInt32() },
                     { "pointerBytes", IntPtr.Size },
                 }
