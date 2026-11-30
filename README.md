@@ -166,6 +166,8 @@ You can paste OpenCode’s `mcp.servers` section directly, including command arr
 
 WebSocket entries use a `ws://` or `wss://` URL. Add `headers` for authentication and `protocols` if the server requires a WebSocket subprotocol. Each WebSocket text message carries one JSON-RPC object. Closing a connector MCP server closes its socket, and request cancellation uses MCP’s `notifications/cancelled` message.
 
+On Windows, a standard stdio entry such as `"command": "npx"` can resolve its installed `.cmd` shim through the connector's PATH. For an explicit batch file in your workspace, use a path such as `.\mcp.bat`. Use a native executable as the command when an argument needs literal percent signs or double quotes.
+
 For Roblox Studio, open Studio on the paired Windows or Mac computer and enable Studio as an MCP server under **Assistant → Manage MCP Servers**. Copy the configuration for that computer from the [Roblox Studio MCP guide](https://create.roblox.com/docs/studio/mcp). On Linux, use an MCP server with a Linux executable, or select a Windows or Mac connector to use Studio remotely.
 
 ### Sign in to an OAuth MCP server

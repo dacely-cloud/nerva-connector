@@ -105,6 +105,6 @@ it('the isolated MCP peer completes initialize, list, two calls and EOF without 
         });
     }
     expect(WindowsHostMcpPeer.batch).toBe(
-        '@echo off\r\n"%NERVA_WINDOWS_MCP_NODE%" "%~dp0peer.mjs"\r\n',
+        '@echo off\r\n"%NERVA_WINDOWS_MCP_NODE%" "%~dp0peer.mjs" %*\r\n',
     );
 });

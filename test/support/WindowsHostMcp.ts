@@ -3,7 +3,7 @@
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { HostWorkspace } from '../../src/host/HostWorkspace.js';
 import { HostWindowsBuild } from '../../src/host/HostWindowsBuild.js';
@@ -26,6 +26,14 @@ export const WindowsHostMcpMethod = {
 } as const;
 /** Request method values remain closed independently from the notification lifecycle. */
 export type WindowsHostMcpMethod = (typeof WindowsHostMcpMethod)[keyof typeof WindowsHostMcpMethod];
+
+export const WindowsHostMcpLaunch = {
+    RobloxCommand: 'roblox-command',
+    ExplicitBatch: 'explicit-batch',
+    PathShim: 'path-shim',
+    Npx: 'npx',
+} as const;
+export type WindowsHostMcpLaunch = (typeof WindowsHostMcpLaunch)[keyof typeof WindowsHostMcpLaunch];
 
 /** Actual native pipes, one verified Windows Job owner and a single bounded protocol reply belong to this fixture. */
 export class WindowsHostMcp implements AsyncDisposable, HostWorkspaceAuthorization {
@@ -50,7 +58,10 @@ export class WindowsHostMcp implements AsyncDisposable, HostWorkspaceAuthorizati
         return join(this.localAppData, 'Roblox');
     }
     /** Only the current built broker verified against its source/executable commitment can launch the test. */
-    public static async create(): Promise<WindowsHostMcp> {
+    public static async create(
+        launch: WindowsHostMcpLaunch = WindowsHostMcpLaunch.RobloxCommand,
+        argv: readonly string[] = [],
+    ): Promise<WindowsHostMcp> {
         const fixture: WindowsHostMcp = new WindowsHostMcp(
             await mkdtemp(join(tmpdir(), 'nerva-win-mcp-')),
         );
@@ -67,19 +78,54 @@ export class WindowsHostMcp implements AsyncDisposable, HostWorkspaceAuthorizati
             await writeFile(join(fixture.robloxDirectory, 'mcp.bat'), WindowsHostMcpPeer.batch, {
                 flag: 'wx',
             });
-            const localKey: string =
-                Object.keys(process.env).find(
-                    (key: string): boolean => key.toLowerCase() === 'localappdata',
-                ) ?? 'LOCALAPPDATA';
+            const shimDirectory: string = join(fixture.robloxDirectory, 'shim bin & 日本');
+            await mkdir(shimDirectory);
+            await writeFile(
+                join(shimDirectory, 'mcp.CMD'),
+                '@echo off\r\n"%NERVA_WINDOWS_MCP_NODE%" "%~dp0..\\peer.mjs" %*\r\n',
+                { flag: 'wx' },
+            );
+            const localKey: string = this.#environmentKey('LOCALAPPDATA');
+            const pathKey: string = this.#environmentKey('PATH');
+            let executable: string;
+            let arguments_: readonly string[];
+            const directory: string =
+                launch === WindowsHostMcpLaunch.RobloxCommand
+                    ? fixture.directory
+                    : fixture.robloxDirectory;
+            switch (launch) {
+                case WindowsHostMcpLaunch.RobloxCommand:
+                    executable = 'cmd.exe';
+                    arguments_ = ['/c', 'cd /d %LOCALAPPDATA%\\Roblox && .\\mcp.bat'];
+                    break;
+                case WindowsHostMcpLaunch.ExplicitBatch:
+                    executable = join(fixture.robloxDirectory, 'mcp.bat');
+                    arguments_ = argv;
+                    break;
+                case WindowsHostMcpLaunch.PathShim:
+                    executable = 'mcp';
+                    arguments_ = argv;
+                    break;
+                case WindowsHostMcpLaunch.Npx:
+                    executable = 'npx';
+                    arguments_ = ['--offline', '--call', 'node peer.mjs'];
+                    break;
+            }
             const started: HostProcessSnapshot = await fixture.#workspace.start({
-                executable: 'cmd.exe',
-                arguments: ['/c', 'cd /d %LOCALAPPDATA%\\Roblox && .\\mcp.bat'],
+                executable,
+                arguments: arguments_,
                 shell: null,
                 command: null,
-                directory: fixture.directory,
+                directory,
                 environment: {
                     [localKey]: fixture.localAppData,
+                    [pathKey]: [shimDirectory, dirname(process.execPath), process.env[pathKey]]
+                        .filter((value: string | undefined): value is string => value !== undefined)
+                        .join(';'),
+                    [this.#environmentKey('PATHEXT')]: '.COM;.EXE;.CMD;.BAT',
                     NERVA_WINDOWS_MCP_NODE: process.execPath,
+                    npm_config_cache: join(fixture.directory, 'npm-cache'),
+                    npm_config_loglevel: 'silent',
                 },
                 timeoutMs: 45000,
             });
@@ -90,6 +136,13 @@ export class WindowsHostMcp implements AsyncDisposable, HostWorkspaceAuthorizati
             throw error;
         }
     }
+    static #environmentKey(name: string): string {
+        return (
+            Object.keys(process.env).find((key: string): boolean => key.toUpperCase() === name) ??
+            name
+        );
+    }
+
     /** Explicit local fixture authority is checked by every actual process read, write, stop and release. */
     public authorize(access: HostWorkspaceAccess): Promise<void> {
         if (access.operation === HostOperation.Start) {

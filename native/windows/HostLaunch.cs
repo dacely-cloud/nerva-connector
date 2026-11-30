@@ -4,6 +4,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -109,18 +110,34 @@ public static partial class NexaConnectorHostProcess
                 {
                     throw new InvalidOperationException("launch-contract");
                 }
-                bool verbatim = (bool)launch["windowsVerbatimArguments"];
-                StringBuilder command = new StringBuilder(NexaConnectorHostJob.Quote(executable));
-                foreach (object value in argv)
+                string[] arguments = new string[argv.Length];
+                for (int index = 0; index < argv.Length; index++)
                 {
-                    string argument = value as string;
+                    string argument = argv[index] as string;
                     if (argument == null || argument.IndexOf('\0') >= 0 || argument.Length > 32767)
                     {
                         throw new InvalidOperationException("launch-argument");
                     }
-                    command
-                        .Append(' ')
-                        .Append(verbatim ? argument : NexaConnectorHostJob.Quote(argument));
+                    arguments[index] = argument;
+                }
+                bool verbatim = (bool)launch["windowsVerbatimArguments"];
+                string applicationName = null;
+                StringBuilder command;
+                string batch = verbatim ? null : NexaConnectorHostBatchCommand.Resolve(executable);
+                if (batch == null)
+                {
+                    command = new StringBuilder(NexaConnectorHostJob.Quote(executable));
+                    foreach (string argument in arguments)
+                    {
+                        command
+                            .Append(' ')
+                            .Append(verbatim ? argument : NexaConnectorHostJob.Quote(argument));
+                    }
+                }
+                else
+                {
+                    applicationName = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+                    command = NexaConnectorHostBatchCommand.Build(applicationName, batch, arguments);
                 }
                 if (command.Length > 32766)
                 {
@@ -150,7 +167,7 @@ public static partial class NexaConnectorHostProcess
                 stderr = new HostOutputPump(errorRead, Console.OpenStandardError());
                 errorRead = null;
                 job.Launch(
-                    null,
+                    applicationName,
                     command,
                     null,
                     IntPtr.Zero,

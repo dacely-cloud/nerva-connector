@@ -50,6 +50,7 @@ export class ConnectorWindowsSources {
         'HostProcess.cs',
         'HostProcessStreams.cs',
         'HostLaunch.cs',
+        'HostBatchCommand.cs',
     ].map((name: string): string => resolve('native/windows', name));
 
     /** Interactive desktop operations and their native input layouts. */

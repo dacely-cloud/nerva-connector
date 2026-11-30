@@ -55,6 +55,7 @@ internal sealed class NexaConnectorHostCreateException : InvalidOperationExcepti
             case 1150:
                 return "unsupported";
             case 10:
+            case 87:
             case 206:
                 return "invalid-request";
             case 267:
@@ -399,13 +400,13 @@ internal sealed partial class NexaConnectorHostJob : IDisposable
     }
 
     /// <summary>Windows argument quoting preserves literal quotes and trailing backslashes without a shell; text that needs no quotes stays verbatim for non-CRT parsers such as cmd.exe.</summary>
-    internal static string Quote(string value)
+    internal static string Quote(string value, bool force = false)
     {
         if (value == null || value.Length > 32766 || value.IndexOf('\0') >= 0)
         {
             throw Invalid();
         }
-        if (value.Length != 0 && value.IndexOfAny(QuotedCharacters) < 0)
+        if (!force && value.Length != 0 && value.IndexOfAny(QuotedCharacters) < 0)
         {
             return value;
         }

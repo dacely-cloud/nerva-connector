@@ -5,7 +5,7 @@
 export class WindowsHostMcpPeer {
     /** ASCII batch text lets cmd expand native Unicode environment and directory values itself. */
     public static readonly batch: string =
-        '@echo off\r\n"%NERVA_WINDOWS_MCP_NODE%" "%~dp0peer.mjs"\r\n';
+        '@echo off\r\n"%NERVA_WINDOWS_MCP_NODE%" "%~dp0peer.mjs" %*\r\n';
     /** One explicit EOF marker proves stderr closure independently from the stdout protocol stream. */
     public static readonly completed: string = 'fixture-stdio-complete\n';
     /** No caller text is interpreted as source; bounded newline JSON arrives only through stdin. */
@@ -25,7 +25,7 @@ for await (const line of createInterface({input:process.stdin,crlfDelay:Infinity
     if (request.method==='initialize') {
         if (initialized||request.params?.protocolVersion!=='2025-11-25') throw Error('fixture initialize');
         initialized=true;
-        result={protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'windows-cmd-stdio-fixture',version:'1'},_meta:{pid:String(process.pid),directory:process.cwd(),localAppData:process.env.LOCALAPPDATA}};
+        result={protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'windows-cmd-stdio-fixture',version:'1'},_meta:{pid:String(process.pid),directory:process.cwd(),localAppData:process.env.LOCALAPPDATA,argv:process.argv.slice(2)}};
     } else if (request.method==='tools/list') {
         if (!notified) throw Error('fixture list before initialization');
         result={tools:[{name:'inspect',description:'Echo inert fixture input.',inputSchema:{type:'object',properties:{text:{type:'string'}},required:['text'],additionalProperties:false}}]};
