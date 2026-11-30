@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { McpConfigLimits } from 'nerva-connector-protocol/protocol/McpConfigInput.js';
 import { ConnectorMcpCatalog, type ConnectorMcpEntries } from '../runtime/ConnectorMcpCatalog.js';
 import { ConnectorMcpCheck, type ConnectorMcpCheckResult } from '../host/ConnectorMcpCheck.js';
 import type { HostJsonObject, HostJsonValue } from '../host/HostMcpProtocol.js';
@@ -206,7 +207,7 @@ export class ConnectorMcpWizard {
             questions.show({
                 context: 'MCP',
                 title: selected === undefined ? 'Add MCP server' : `Edit ${selected}`,
-                description: ['Paste an MCP URL or JSON with an mcpServers object.'],
+                description: ['Paste an MCP server URL or configuration.'],
                 ...(error === null
                     ? {}
                     : { status: { text: error, tone: ConnectorPromptTone.Error, busy: false } }),
@@ -217,7 +218,7 @@ export class ConnectorMcpWizard {
                 label: 'URL or JSON',
                 configurationPaste: true,
                 initialValue: input,
-                maximumLength: 32768,
+                maximumLength: McpConfigLimits.Bytes,
                 hint: 'Paste  Enter save  Ctrl+U clear  Esc back',
             });
             if (answer.action !== ConnectorPromptAction.Submit) {
@@ -255,7 +256,7 @@ export class ConnectorMcpWizard {
                     }
                 }
                 const updated: ConnectorMcpEntries = { ...catalog, ...imported };
-                if (Object.keys(updated).length > 4) {
+                if (Object.keys(updated).length > McpConfigLimits.Servers) {
                     throw new Error('This computer can store up to four MCP servers.');
                 }
                 return updated;
@@ -319,7 +320,11 @@ export class ConnectorMcpWizard {
         const checking: Promise<ConnectorMcpCheckResult | null> =
             (async (): Promise<ConnectorMcpCheckResult | null> => {
                 try {
-                    return await ConnectorMcpCheck.run(store.directory, server, signal);
+                    return await ConnectorMcpCheck.run(
+                        store.directory,
+                        ConnectorMcpCatalog.forCheck(server),
+                        signal,
+                    );
                 } catch {
                     return null;
                 } finally {

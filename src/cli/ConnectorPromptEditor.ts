@@ -102,9 +102,11 @@ export class ConnectorPromptEditor {
                         this.#notice = 'This field is full.';
                     }
                 } else if (text !== undefined && text.isWellFormed()) {
-                    const clean: string = text
-                        .replace(/[\r\n\t]/gu, ' ')
-                        .replace(/[\p{Cc}\p{Cf}]/gu, '');
+                    const clean: string = text.replace(/\p{Cc}/gu, (character: string): string =>
+                        character === '\n' || character === '\r' || character === '\t'
+                            ? character
+                            : '',
+                    );
                     this.#pasteLength += clean.length;
                     if (clean !== '' && this.#pasteLength <= question.maximumLength) {
                         this.#paste.push(clean);

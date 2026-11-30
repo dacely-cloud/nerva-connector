@@ -14,6 +14,7 @@ import { ConnectorMcpCheck } from '../src/host/ConnectorMcpCheck.js';
 import {
     HostMcpProtocol,
     HostMcpRevision,
+    type HostJsonObject,
     type HostMcpRequest,
 } from '../src/host/HostMcpProtocol.js';
 import { ConnectorHostFixture } from './support/ConnectorHostFixture.js';
@@ -75,6 +76,44 @@ class McpQuestions implements ConnectorMcpQuestions {
 function submit(value: string): ConnectorPromptResult {
     return { action: ConnectorPromptAction.Submit, value };
 }
+
+it('imports the published JSONC catalog shape without changing literal arguments or credentials', (): void => {
+    const input: string = `// import with its defaults
+        { "$schema": "https://opencode.ai/config.json",
+          "mcp": { "timeout": { "startup": 15000 }, "servers": {
+            "local": { "type": "local", "command": ["node", "with spaces.mjs", "https://literal/*x*/", "",],
+              "environment": {"TOKEN": "{env:KEY}"}, "cwd": ".", "disabled": true, },
+            "remote": { "type": "remote", "url": "https://example.invalid/mcp", "protocol": "legacy", },
+          }, }, }
+    `;
+    const result: ConnectorMcpEntries = ConnectorMcpCatalog.parse(input);
+    expect(result).toEqual({
+        local: {
+            command: 'node',
+            args: ['with spaces.mjs', 'https://literal/*x*/', ''],
+            env: { TOKEN: '{env:KEY}' },
+            cwd: '.',
+            disabled: true,
+            timeout: { startup: 15000 },
+        },
+        remote: {
+            url: 'https://example.invalid/mcp',
+            transport: 'http',
+            protocol: 'legacy',
+            timeout: { startup: 15000 },
+        },
+    });
+    expect(ConnectorMcpCatalog.parse(JSON.stringify({ mcpServers: result }))).toEqual(result);
+    for (const invalid of [
+        '{"__proto__": "value", "mcpServers":{"a":{"command":"node"}}}',
+        '{"servers":{"a":{"command":"node","args":[,]}}}',
+        '{"servers":{"a":{"command":"node","args":["one",,]}}}',
+        '{"servers":{"a":{"url":"https://example.invalid/","headers":{"Authorization":"${input:secret}"}}}}',
+        '{"servers":{"a":{"command":"node"}}} /* unterminated',
+    ]) {
+        expect((): ConnectorMcpEntries => ConnectorMcpCatalog.parse(invalid)).toThrow();
+    }
+});
 
 async function readRequest(request: IncomingMessage): Promise<HostMcpRequest> {
     const chunks: Buffer[] = [];
@@ -149,11 +188,12 @@ it.skipIf(process.platform !== 'linux')(
         }
         const url: string = `http://127.0.0.1:${address.port.toString()}/mcp`;
         const backupUrl: string = url + '-backup';
-        const config: string = JSON.stringify(
-            { mcpServers: { tools: { url }, backup: { url: backupUrl } } },
-            null,
-            2,
-        );
+        const config: string = `// paste the whole MCP section
+            { "mcp": { "servers": {
+                "tools": { "url": ${JSON.stringify(url)} },
+                "backup": { "url": ${JSON.stringify(backupUrl)} },
+            }, }, }
+        `;
         const wizard: ConnectorMcpWizard = new ConnectorMcpWizard();
         const question: McpQuestions = new McpQuestions([
             submit(config),
@@ -198,6 +238,14 @@ it.skipIf(process.platform !== 'linux')(
             ),
         ).toBe(true);
         expect(await store.list()).toEqual({ backup: { url: backupUrl } });
+        const previous: ConnectorMcpEntries = await store.list();
+        const incompatible: HostJsonObject = { command: 'node', unsupportedOption: true };
+        await store.save(previous, { ...previous, older: incompatible }, question.signal);
+        const saved: ConnectorMcpEntries = await store.list();
+        expect(saved['older']).toEqual(incompatible);
+        expect((): HostJsonObject => ConnectorMcpCatalog.forCheck(incompatible)).toThrow();
+        await store.save(saved, previous, question.signal);
+        expect(await store.list()).toEqual(previous);
     },
 );
 
@@ -224,15 +272,13 @@ it.each([200, 400, 401])(
                     expect(meta).toMatchObject({ [Version]: Modern, [ClientCapabilities]: {} });
                     expect([Discover, 'tools/list']).toContain(frame.method);
                     if (status !== 200) {
-                        response
-                            .writeHead(status, { 'content-type': 'application/json' })
-                            .end(
-                                JSON.stringify({
-                                    jsonrpc: '2.0',
-                                    id: frame.id,
-                                    error: { code: -32020, message: 'Header mismatch' },
-                                }),
-                            );
+                        response.writeHead(status, { 'content-type': 'application/json' }).end(
+                            JSON.stringify({
+                                jsonrpc: '2.0',
+                                id: frame.id,
+                                error: { code: -32020, message: 'Header mismatch' },
+                            }),
+                        );
                         return;
                     }
                     const result =

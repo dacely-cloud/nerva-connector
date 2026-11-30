@@ -48,8 +48,8 @@ it('keeps a multiline MCP clipboard value intact and masks it in the prompt', ()
         configurationPaste: true,
     });
     editor.press(undefined, { name: 'paste-start' });
-    editor.press('{\r\n', {});
-    editor.press(' "mcpServers": {"test": {"command": "private-token"}}', {});
+    editor.press('{\r\n // A configuration comment\r\n', {});
+    editor.press(' "mcpServers": {"test": {"command": "private-token"}},', {});
     editor.press('\r\n}', {});
     expect(editor.pasting).toBe(true);
     editor.press(undefined, { name: 'paste-end' });
@@ -60,9 +60,9 @@ it('keeps a multiline MCP clipboard value intact and masks it in the prompt', ()
     if (answer?.action !== ConnectorPromptAction.Submit) {
         throw new Error('Expected the complete configuration');
     }
-    expect(JSON.parse(answer.value)).toEqual({
-        mcpServers: { test: { command: 'private-token' } },
-    });
+    expect(answer.value).toBe(
+        '{\r\n // A configuration comment\r\n "mcpServers": {"test": {"command": "private-token"}},\r\n}',
+    );
 
     editor.press(undefined, { name: 'u', ctrl: true });
     editor.press('{', {});

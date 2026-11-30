@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { on, once } from 'node:events';
+import {
+    McpConfigHeaderEnvironment,
+    type McpConfigHeaderPart,
+} from 'nerva-connector-protocol/protocol/McpConfigHeaderEnvironment.js';
 import WebSocket from 'ws';
 import {
     HostMcpProtocol,
@@ -48,28 +52,29 @@ export class ConnectorMcpCheckNetwork implements HostMcpDiagnosticPeer {
             if (typeof raw !== 'string') {
                 throw new Error('MCP header values must be strings.');
             }
+            const parts: readonly McpConfigHeaderPart[] | null =
+                McpConfigHeaderEnvironment.parts(raw);
             headers.set(
                 name,
-                raw.replace(
-                    /\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|\{env:([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/gu,
-                    (
-                        _match: string,
-                        first: string | undefined,
-                        firstFallback: string | undefined,
-                        second: string | undefined,
-                        secondFallback: string | undefined,
-                    ): string => {
-                        const name: string = first ?? second ?? '';
-                        const value: string | undefined = Object.hasOwn(process.env, name)
-                            ? process.env[name]
-                            : undefined;
-                        const fallback: string | undefined = firstFallback ?? secondFallback;
-                        if (value === undefined && fallback === undefined) {
-                            throw new Error('An MCP header environment variable is missing.');
-                        }
-                        return value || fallback || '';
-                    },
-                ),
+                parts === null
+                    ? raw
+                    : parts
+                          .map((part: McpConfigHeaderPart): string => {
+                              if (typeof part === 'string') {
+                                  return part;
+                              }
+                              const value: string | undefined = Object.hasOwn(
+                                  process.env,
+                                  part.name,
+                              )
+                                  ? process.env[part.name]
+                                  : undefined;
+                              if (value === undefined && part.fallback === undefined) {
+                                  throw new Error('An MCP header environment variable is missing.');
+                              }
+                              return value || part.fallback || '';
+                          })
+                          .join(''),
             );
         }
         if (target.protocol === 'ws:' || target.protocol === 'wss:') {
