@@ -10,7 +10,11 @@ import {
     type ConnectorMcpImport,
 } from '../runtime/ConnectorMcpCatalog.js';
 import { ConnectorMcpCheck, type ConnectorMcpCheckResult } from '../host/ConnectorMcpCheck.js';
-import { ConnectorMcpCheckFailure } from '../host/ConnectorMcpCheckFailure.js';
+import {
+    ConnectorMcpCheckFailure,
+    ConnectorMcpCheckStage,
+} from '../host/ConnectorMcpCheckFailure.js';
+import type { ConnectorMcpCheckProgress } from '../host/ConnectorMcpCheckTrace.js';
 import type { HostMcpInputRecord } from '../host/HostMcpInputStore.js';
 import { ConnectorMcpOAuthPrompts, ConnectorMcpOAuthResult } from './ConnectorMcpOAuthPrompts.js';
 import { ConnectorMcpInputPrompts } from './ConnectorMcpInputPrompts.js';
@@ -22,6 +26,7 @@ import {
     ConnectorPromptTone,
     type ConnectorPromptChoice,
     type ConnectorPromptDetail,
+    type ConnectorPromptPanel,
     type ConnectorPromptResult,
 } from './ConnectorPromptTypes.js';
 
@@ -196,18 +201,16 @@ export class ConnectorMcpWizard {
             },
         ];
         while (!questions.signal.aborted) {
-            const status: McpCheckStatus | undefined = this.#checks.get(id);
-            const checked: ConnectorMcpCheckResult | null | undefined = status?.result;
-            const failure: ConnectorMcpCheckFailure | null = this.#current(id, server)
-                ? (status?.failure ?? null)
-                : null;
+            const status: McpCheckStatus | undefined = this.#current(id, server)
+                ? this.#checks.get(id)
+                : undefined;
+            const failure: ConnectorMcpCheckFailure | null = status?.failure ?? null;
+            const details: readonly ConnectorPromptDetail[] = this.#details(status);
             questions.show({
                 context: 'MCP',
                 title: id,
                 description: [
-                    failure === null
-                        ? this.#status(id, server)
-                        : 'Connection failed: ' + failure.message,
+                    this.#outcome(id, server, status),
                     ...(authNotice === null ? [] : [authNotice]),
                     ...(failure !== null
                         ? [
@@ -219,33 +222,7 @@ export class ConnectorMcpWizard {
                           ]
                         : []),
                 ],
-                ...(checked == null && failure === null
-                    ? {}
-                    : {
-                          details: [
-                              ...(checked == null
-                                  ? []
-                                  : [
-                                        {
-                                            label: 'Last checked',
-                                            value: new Date(checked.checkedAt).toLocaleTimeString(),
-                                        },
-                                    ]),
-                              ...(failure === null
-                                  ? []
-                                  : failure.details
-                                        .slice(-5)
-                                        .map(
-                                            (
-                                                line: string,
-                                                index: number,
-                                            ): ConnectorPromptDetail => ({
-                                                label: index === 0 ? 'Program output' : '',
-                                                value: line,
-                                            }),
-                                        )),
-                          ],
-                      }),
+                ...(details.length === 0 ? {} : { details }),
             });
             const answer: ConnectorPromptResult = await questions.select({
                 kind: ConnectorPromptKind.Select,
@@ -461,16 +438,7 @@ export class ConnectorMcpWizard {
         const active: AbortController = new AbortController();
         const release: AbortController = new AbortController();
         const signal: AbortSignal = AbortSignal.any([active.signal, questions.signal]);
-        questions.show({
-            context: 'MCP',
-            title: `Testing ${id}`,
-            description: [],
-            status: {
-                text: 'Waiting for the MCP catalog…',
-                busy: true,
-                tone: ConnectorPromptTone.Neutral,
-            },
-        });
+        questions.show(this.#testing(id, 'Starting the check…'));
         const checking: Promise<McpCheckStatus> = (async (): Promise<McpCheckStatus> => {
             const config: string = JSON.stringify(server);
             try {
@@ -480,6 +448,13 @@ export class ConnectorMcpWizard {
                         store.directory,
                         ConnectorMcpCatalog.forCheck(server),
                         signal,
+                        (progress: ConnectorMcpCheckProgress): void => {
+                            if (!release.signal.aborted) {
+                                questions.show(
+                                    this.#testing(id, ConnectorMcpWizard.#waiting(progress)),
+                                );
+                            }
+                        },
                     ),
                     failure: null,
                 };
@@ -523,6 +498,80 @@ export class ConnectorMcpWizard {
         }
     }
 
+    /** The live screen of a running check; the status line names the step it is waiting on. */
+    #testing(id: string, text: string): ConnectorPromptPanel {
+        return {
+            context: 'MCP',
+            title: `Testing ${id}`,
+            description: [],
+            status: { text, busy: true, tone: ConnectorPromptTone.Neutral },
+        };
+    }
+
+    static #waiting(progress: ConnectorMcpCheckProgress): string {
+        const limit: string =
+            progress.timeoutMs % 1000 === 0
+                ? (progress.timeoutMs / 1000).toString() + ' s'
+                : progress.timeoutMs.toString() + ' ms';
+        switch (progress.stage) {
+            case ConnectorMcpCheckStage.Start:
+                return `Starting the server (up to ${limit})…`;
+            case ConnectorMcpCheckStage.Discover:
+            case ConnectorMcpCheckStage.Initialize:
+                return `Waiting for the server to initialize (up to ${limit})…`;
+            case ConnectorMcpCheckStage.List:
+                return `Waiting for the server's tool list (up to ${limit})…`;
+        }
+    }
+
+    /** The first line of a server's screen: the last check's outcome for this exact configuration. */
+    #outcome(id: string, server: HostJsonObject, status: McpCheckStatus | undefined): string {
+        if (status?.failure != null) {
+            return 'Connection failed: ' + status.failure.message;
+        }
+        const result: ConnectorMcpCheckResult | null | undefined = status?.result;
+        if (result == null || result.tools !== 0 || this.#disabled(server)) {
+            return this.#status(id, server);
+        }
+        if (result.offered !== 0) {
+            return `Connected, but this entry's tool filter allows none of the server's ${result.offered.toString()} ${result.offered === 1 ? 'tool' : 'tools'}.`;
+        }
+        return 'Connected, but the server lists no tools yet. If it bridges an application (for example Roblox Studio), open that application, sign in, open a place/project and enable its MCP server, then test again.';
+    }
+
+    /** When the last check ran, which tools it found, or what the program wrote to its error output. */
+    #details(status: McpCheckStatus | undefined): readonly ConnectorPromptDetail[] {
+        if (status === undefined) {
+            return [];
+        }
+        if (status.failure !== null) {
+            return status.failure.details
+                .slice(-5)
+                .map((line: string, index: number): ConnectorPromptDetail => ({
+                    label: index === 0 ? 'Program output' : '',
+                    value: line,
+                }));
+        }
+        const result: ConnectorMcpCheckResult | null = status.result;
+        if (result === null) {
+            return [];
+        }
+        const shown: readonly string[] = result.names.slice(0, 8);
+        const more: number = result.tools - shown.length;
+        return [
+            { label: 'Last checked', value: new Date(result.checkedAt).toLocaleTimeString() },
+            ...(shown.length === 0
+                ? []
+                : [
+                      {
+                          label: 'Tools',
+                          value:
+                              shown.join(', ') + (more > 0 ? ` and ${more.toString()} more` : ''),
+                      },
+                  ]),
+        ];
+    }
+
     #status(id: string, server: HostJsonObject): string {
         if (this.#disabled(server)) {
             return 'Disabled';
@@ -533,6 +582,9 @@ export class ConnectorMcpWizard {
         }
         if (checked.result === null) {
             return 'Connection failed';
+        }
+        if (checked.result.tools === 0) {
+            return 'Connected, no tools';
         }
         return `Working (${checked.result.tools.toString()} ${checked.result.tools === 1 ? 'tool' : 'tools'})`;
     }

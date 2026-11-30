@@ -34,8 +34,8 @@ export interface ConnectorMcpCheckObservation {
     readonly program: ConnectorMcpCheckProgram | null;
     /** The program closed its output before replying. */
     readonly closed: boolean;
-    /** The check's own deadline ended it. */
-    readonly timedOut: boolean;
+    /** The time limit of the phase whose deadline ended the check, or null when none did. */
+    readonly timeoutMs: number | null;
     /** The server was reached by URL rather than started as a program. */
     readonly network: boolean;
 }
@@ -108,17 +108,27 @@ export class ConnectorMcpCheckFailure extends Error {
                 ' before answering ' +
                 step +
                 '.';
-        } else if (observed.timedOut) {
+        } else if (observed.timeoutMs !== null) {
+            const limit: string = this.#duration(observed.timeoutMs);
             message =
                 observed.stage === ConnectorMcpCheckStage.Start
-                    ? 'Timed out ' + step + '.'
-                    : 'No answer to ' + step + ' within 10 seconds.';
+                    ? 'Timed out ' + step + ' after ' + limit + '.'
+                    : 'No answer to ' + step + ' within ' + limit + '.';
         } else if (observed.stage === ConnectorMcpCheckStage.Start && !observed.network) {
             message = 'Could not start the MCP program: ' + cause;
         } else {
             message = cause;
         }
         return new ConnectorMcpCheckFailure(message, program?.stderr ?? [], { cause: caught });
+    }
+
+    /** Whole seconds when exact, otherwise milliseconds. */
+    static #duration(milliseconds: number): string {
+        if (milliseconds % 1000 !== 0) {
+            return milliseconds.toString() + ' ms';
+        }
+        const seconds: number = milliseconds / 1000;
+        return seconds.toString() + (seconds === 1 ? ' second' : ' seconds');
     }
 
     /** Keep one bounded line of printable text. */

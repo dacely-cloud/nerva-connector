@@ -15,11 +15,20 @@ import {
 import { ConnectorMcpCheckProcess } from './ConnectorMcpCheckProcess.js';
 import { ConnectorMcpCheckStdio, ConnectorMcpCheckStdioClosed } from './ConnectorMcpCheckStdio.js';
 import { ConnectorMcpCheckFailure } from './ConnectorMcpCheckFailure.js';
-import { ConnectorMcpCheckTrace } from './ConnectorMcpCheckTrace.js';
+import {
+    ConnectorMcpCheckTrace,
+    type ConnectorMcpCheckProgress,
+    type ConnectorMcpCheckTimeouts,
+} from './ConnectorMcpCheckTrace.js';
 
 /** One check reads the server's advertised catalog and never calls a tool. */
 export interface ConnectorMcpCheckResult {
+    /** Tools the configuration allows. */
     readonly tools: number;
+    /** Tools the server advertised before the configuration's filter. */
+    readonly offered: number;
+    /** The first allowed tool names, in the server's order. */
+    readonly names: readonly string[];
     readonly checkedAt: number;
 }
 
@@ -35,36 +44,63 @@ export class ConnectorMcpCheck {
         [HostMcpRevision.ClientCapabilities]: {},
     };
 
+    static readonly #names: number = 32;
+
+    /**
+     * The phase limits Nexa itself uses for this entry.
+     *
+     * @param configuration - One parsed server configuration
+     * @returns The entry's own startup and catalog timeouts, or 30 seconds to start and 120 seconds to list tools
+     */
+    public static timeouts(configuration: McpConfigServer): ConnectorMcpCheckTimeouts {
+        return {
+            startupMs: configuration.timeout?.startup ?? 30000,
+            catalogMs: configuration.timeout?.catalog ?? configuration.timeout?.execution ?? 120000,
+        };
+    }
+
     /**
      * Connect to one configured server and count the tools it offers.
      *
      * @param directory - The workspace a stdio program starts in
      * @param server - One server configuration
      * @param signal - Cancels the check; a cancellation is rethrown as is
-     * @returns The number of offered tools that the configuration allows
+     * @param progress - Told each time the check starts waiting on a new step and that step's time limit
+     * @returns The offered tools that the configuration allows
      * @throws {ConnectorMcpCheckFailure} With the concrete cause and the program's last error output
      */
     public static async run(
         directory: string,
         server: HostJsonObject,
         signal: AbortSignal,
+        progress: (progress: ConnectorMcpCheckProgress) => void = (): void => undefined,
     ): Promise<ConnectorMcpCheckResult> {
-        const timeout: AbortSignal = AbortSignal.timeout(10000);
-        const deadline: AbortSignal = AbortSignal.any([signal, timeout]);
-        const trace: ConnectorMcpCheckTrace = new ConnectorMcpCheckTrace();
-        let network: boolean = false;
+        let configuration: McpConfigServer;
         try {
-            const configuration: McpConfigServer = McpConfigInput.server(server);
-            network = 'url' in configuration;
-            return await this.#check(directory, configuration, deadline, trace);
+            configuration = McpConfigInput.server(server);
+        } catch (caught: unknown) {
+            throw new ConnectorMcpCheckFailure(
+                'The MCP configuration is invalid: ' +
+                    (caught instanceof Error ? caught.message : 'unreadable entry'),
+                [],
+                { cause: caught },
+            );
+        }
+        const trace: ConnectorMcpCheckTrace = new ConnectorMcpCheckTrace(
+            signal,
+            this.timeouts(configuration),
+            progress,
+        );
+        try {
+            return await this.#check(directory, configuration, trace);
         } catch (caught: unknown) {
             signal.throwIfAborted();
             throw ConnectorMcpCheckFailure.describe(caught, {
                 stage: trace.stage,
                 program: trace.program,
                 closed: caught instanceof ConnectorMcpCheckStdioClosed,
-                timedOut: timeout.aborted,
-                network,
+                timeoutMs: trace.expiredMs,
+                network: 'url' in configuration,
             });
         }
     }
@@ -72,9 +108,9 @@ export class ConnectorMcpCheck {
     static async #check(
         directory: string,
         configuration: McpConfigServer,
-        deadline: AbortSignal,
         trace: ConnectorMcpCheckTrace,
     ): Promise<ConnectorMcpCheckResult> {
+        const deadline: AbortSignal = trace.startup;
         const selection: McpToolSelection = new McpToolSelection(
             configuration.tools,
             configuration.excludeTools,
@@ -99,29 +135,36 @@ export class ConnectorMcpCheck {
                                   oauth: configuration.oauth !== undefined,
                               },
                               deadline,
+                              trace.timeouts.startupMs + trace.timeouts.catalogMs,
                           )
-                        : await ConnectorMcpCheckStdio.open(directory, configuration, deadline),
+                        : await ConnectorMcpCheckStdio.open(
+                              directory,
+                              configuration,
+                              trace.lifetime,
+                              trace.timeouts.startupMs + trace.timeouts.catalogMs,
+                          ),
                 );
             };
         {
             await using peer: HostMcpDiagnosticPeer = await connect();
             const modern: ConnectorMcpCheckResult | typeof ReopenForInitialize | null = discover
-                ? await this.#modern(peer, deadline, selection, !network && pin === undefined)
+                ? await this.#modern(peer, trace, selection, !network && pin === undefined)
                 : null;
             if (modern !== ReopenForInitialize) {
-                return modern ?? (await this.#legacy(peer, pin, deadline, selection));
+                return modern ?? (await this.#legacy(peer, pin, trace, selection));
             }
         }
         await using peer: HostMcpDiagnosticPeer = await connect();
-        return await this.#legacy(peer, undefined, deadline, selection);
+        return await this.#legacy(peer, undefined, trace, selection);
     }
 
     static async #modern(
         peer: HostMcpDiagnosticPeer,
-        signal: AbortSignal,
+        trace: ConnectorMcpCheckTrace,
         selection: McpToolSelection,
         stdioFallback: boolean,
     ): Promise<ConnectorMcpCheckResult | typeof ReopenForInitialize | null> {
+        const signal: AbortSignal = trace.startup;
         const { Modern, Discover, DiscoveryErrors }: typeof HostMcpRevision = HostMcpRevision;
         const probeTimeout: AbortSignal | undefined = stdioFallback
             ? AbortSignal.timeout(2000)
@@ -168,15 +211,16 @@ export class ConnectorMcpCheck {
         if (!Array.isArray(versions) || !versions.includes(Modern)) {
             throw new Error('The MCP server returned no supported current protocol version.');
         }
-        return await this.#list(peer, result, Modern, signal, selection, { _meta: this.#metadata });
+        return await this.#list(peer, result, Modern, trace, selection, { _meta: this.#metadata });
     }
 
     static async #legacy(
         peer: HostMcpDiagnosticPeer,
         pin: string | undefined,
-        signal: AbortSignal,
+        trace: ConnectorMcpCheckTrace,
         selection: McpToolSelection,
     ): Promise<ConnectorMcpCheckResult> {
+        const signal: AbortSignal = trace.startup;
         if (pin === HostMcpRevision.Modern) {
             throw new Error('The MCP server does not offer the requested current protocol.');
         }
@@ -211,14 +255,14 @@ export class ConnectorMcpCheck {
             throw new Error('The MCP server returned an unsupported protocol version.');
         }
         await peer.send({ jsonrpc: '2.0', method: 'notifications/initialized' }, signal, chosen);
-        return await this.#list(peer, initialized, chosen, signal, selection, {});
+        return await this.#list(peer, initialized, chosen, trace, selection, {});
     }
 
     static async #list(
         peer: HostMcpDiagnosticPeer,
         connection: Readonly<Record<string, unknown>>,
         version: string,
-        signal: AbortSignal,
+        trace: ConnectorMcpCheckTrace,
         selection: McpToolSelection,
         params: HostJsonObject,
     ): Promise<ConnectorMcpCheckResult> {
@@ -226,11 +270,14 @@ export class ConnectorMcpCheck {
             connection['capabilities'],
         );
         if (capabilities['tools'] === undefined) {
-            return { tools: 0, checkedAt: Date.now() };
+            return { tools: 0, offered: 0, names: [], checkedAt: Date.now() };
         }
+        const signal: AbortSignal = trace.catalog();
         const seen: Set<string> = new Set();
+        const names: string[] = [];
         let cursor: string | undefined;
         let toolCount: number = 0;
+        let offered: number = 0;
         do {
             signal.throwIfAborted();
             const response: Readonly<Record<string, unknown>> = this.#object(
@@ -255,8 +302,12 @@ export class ConnectorMcpCheck {
                 if (typeof name !== 'string') {
                     throw new Error('The MCP server returned an invalid tool catalog.');
                 }
+                offered += 1;
                 if (selection.allows(name)) {
                     toolCount += 1;
+                    if (names.length < ConnectorMcpCheck.#names) {
+                        names.push(name);
+                    }
                 }
             }
             const next: unknown = result['nextCursor'];
@@ -268,7 +319,7 @@ export class ConnectorMcpCheck {
             }
             cursor = next;
         } while (cursor !== undefined);
-        return { tools: toolCount, checkedAt: Date.now() };
+        return { tools: toolCount, offered, names, checkedAt: Date.now() };
     }
 
     static #object(value: unknown): Readonly<Record<string, unknown>> {

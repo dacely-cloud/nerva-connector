@@ -3,6 +3,7 @@
 
 import { on } from 'node:events';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
+import { McpConfigLimits } from 'nerva-connector-protocol/protocol/McpConfigInput.js';
 import { ConnectorMcpCheckNetwork } from './ConnectorMcpCheckNetwork.ts';
 import {
     HostMcpProtocol,
@@ -16,13 +17,11 @@ export class ConnectorMcpCheckWorker {
         if (!process.connected) {
             throw new Error('MCP network diagnostics require private IPC.');
         }
-        const disconnected: AbortController = new AbortController();
-        process.once('disconnect', (): void => disconnected.abort());
-        process.once('error', (): void => disconnected.abort());
-        const signal: AbortSignal = AbortSignal.any([
-            disconnected.signal,
-            AbortSignal.timeout(11000),
-        ]);
+        const stop: AbortController = new AbortController();
+        process.once('disconnect', (): void => stop.abort());
+        process.once('error', (): void => stop.abort());
+        let limit: NodeJS.Timeout = setTimeout((): void => stop.abort(), 15000);
+        const signal: AbortSignal = stop.signal;
         const requests: NodeJS.AsyncIterator<unknown[]> = on(process, 'message', { signal });
         try {
             const initial: IteratorResult<unknown[]> = await requests.next();
@@ -31,7 +30,17 @@ export class ConnectorMcpCheckWorker {
             }
             const options: Readonly<Record<string, unknown>> = Boundary.record(initial.value[0], [
                 'server',
+                'lifetimeMs',
             ]);
+            const lifetimeMs: number = Boundary.count(
+                options['lifetimeMs'],
+                2 * McpConfigLimits.TimeoutMs,
+            );
+            if (lifetimeMs < 1) {
+                throw new Error('MCP check lifetime required.');
+            }
+            clearTimeout(limit);
+            limit = setTimeout((): void => stop.abort(), lifetimeMs + 1000);
             const server: HostJsonObject = this.#object(options['server']);
             const url: unknown = server['url'];
             if (typeof url !== 'string') {
@@ -62,6 +71,7 @@ export class ConnectorMcpCheckWorker {
                 process.send?.({ ok: false, error: this.#reason(caught) });
             }
         } finally {
+            clearTimeout(limit);
             await requests.return?.();
             if (process.connected) {
                 process.disconnect?.();

@@ -45,9 +45,18 @@ export class ConnectorMcpCheckProcess implements HostMcpDiagnosticPeer {
         });
     }
 
+    /**
+     * Start the network check worker and connect it to the server.
+     *
+     * @param server - The server's URL, transport, headers, protocols and whether it uses OAuth
+     * @param signal - Cancels connecting
+     * @param lifetimeMs - How long the worker may run before it gives up on its own
+     * @returns A peer that relays requests through the worker
+     */
     public static async connect(
         server: HostJsonObject,
         signal: AbortSignal,
+        lifetimeMs: number,
     ): Promise<ConnectorMcpCheckProcess> {
         signal.throwIfAborted();
         const child: ChildProcess = spawn(
@@ -60,7 +69,7 @@ export class ConnectorMcpCheckProcess implements HostMcpDiagnosticPeer {
         );
         const peer: ConnectorMcpCheckProcess = new ConnectorMcpCheckProcess(child);
         try {
-            await peer.#request({ server }, signal);
+            await peer.#request({ server, lifetimeMs }, signal);
             return peer;
         } catch (error: unknown) {
             await peer[Symbol.asyncDispose]();

@@ -19,6 +19,7 @@ import {
 } from '../src/runtime/ConnectorMcpCatalog.js';
 import type { ConnectorMcpInputPrompt } from '../src/runtime/ConnectorMcpInputPlan.js';
 import { ConnectorMcpCheck } from '../src/host/ConnectorMcpCheck.js';
+import type { ConnectorMcpCheckProgress } from '../src/host/ConnectorMcpCheckTrace.js';
 import { ConnectorMcpCheckStdio } from '../src/host/ConnectorMcpCheckStdio.js';
 import {
     ConnectorDirectoryPurpose,
@@ -41,6 +42,7 @@ import {
 import { ConnectorHostFixture } from './support/ConnectorHostFixture.js';
 import {
     ConnectorPromptAction,
+    type ConnectorPromptDetail,
     type ConnectorPromptPanel,
     type ConnectorPromptResult,
 } from '../src/cli/ConnectorPromptTypes.js';
@@ -297,6 +299,7 @@ it('loads, overrides, removes and rotates variables through the owned stdio laun
             store.directory,
             entry,
             signal,
+            30000,
         );
         const result: unknown = await peer.send(
             {
@@ -352,18 +355,19 @@ it('loads, overrides, removes and rotates variables through the owned stdio laun
         await write(rotated, false);
         await invoke(configuration, rotated);
         await expect(
-            ConnectorMcpCheckStdio.open(fixture.directory, configuration, signal),
+            ConnectorMcpCheckStdio.open(fixture.directory, configuration, signal, 30000),
         ).rejects.toThrow('different server');
         await expect(
             ConnectorMcpCheckStdio.open(
                 store.directory,
                 { ...configuration, args: ['-e', program + ' '] },
                 signal,
+                30000,
             ),
         ).rejects.toThrow('different server');
         await store.save(saved, {}, signal);
         await expect(
-            ConnectorMcpCheckStdio.open(store.directory, configuration, signal),
+            ConnectorMcpCheckStdio.open(store.directory, configuration, signal, 30000),
         ).rejects.toThrow();
     } finally {
         vi.unstubAllEnvs();
@@ -920,11 +924,16 @@ it('a failed check names the exit code, the step, the program output and the sta
     await expect(
         ConnectorMcpCheck.run(
             process.cwd(),
-            { command: process.execPath, args: ['-e', silent], protocol: 'legacy' },
+            {
+                command: process.execPath,
+                args: ['-e', silent],
+                protocol: 'legacy',
+                timeout: { startup: 2000 },
+            },
             signal,
         ),
     ).rejects.toMatchObject({
-        message: 'No answer to the initialize request within 10 seconds.',
+        message: 'No answer to the initialize request within 2 seconds.',
         details: ['waiting for studio'],
     });
 }, 30000);
@@ -967,6 +976,130 @@ it.skipIf(process.platform !== 'linux')(
         expect(
             questions.choices.flatMap((screen) => screen.choices.map((choice) => choice.badge)),
         ).toContain('Connection failed');
+    },
+    30000,
+);
+
+/** A stdio MCP fixture that answers initialize at once and tools/list after a delay, or never. */
+function slowCatalog(delayMs: number | null, tools: readonly string[]): string {
+    return `require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+        const frame = JSON.parse(line);
+        if (frame.id === undefined) return;
+        const reply = result => console.log(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }));
+        if (frame.method === 'initialize') {
+            reply({ protocolVersion: '2025-06-18', capabilities: { tools: {} } });
+        } else if (frame.method === 'tools/list' && ${JSON.stringify(delayMs)} !== null) {
+            setTimeout(() => reply({ tools: ${JSON.stringify(tools)}.map(name => ({ name })) }), ${JSON.stringify(delayMs ?? 0)});
+        }
+    });`;
+}
+
+it('a slow tool list gets its own catalog deadline, reported progress and an empty-catalog result', async (): Promise<void> => {
+    const signal: AbortSignal = new AbortController().signal;
+    const progress: ConnectorMcpCheckProgress[] = [];
+    await expect(
+        ConnectorMcpCheck.run(
+            process.cwd(),
+            {
+                command: process.execPath,
+                args: ['-e', slowCatalog(2500, [])],
+                protocol: 'legacy',
+                timeout: { startup: 1500 },
+            },
+            signal,
+            (step: ConnectorMcpCheckProgress): void => {
+                progress.push(step);
+            },
+        ),
+    ).resolves.toMatchObject({ tools: 0, offered: 0, names: [] });
+    expect(progress).toEqual([
+        { stage: 'start', timeoutMs: 1500 },
+        { stage: 'initialize', timeoutMs: 1500 },
+        { stage: 'list', timeoutMs: 120000 },
+    ]);
+    await expect(
+        ConnectorMcpCheck.run(
+            process.cwd(),
+            {
+                command: process.execPath,
+                args: ['-e', slowCatalog(null, [])],
+                protocol: 'legacy',
+                timeout: { startup: 5000, catalog: 1000 },
+            },
+            signal,
+        ),
+    ).rejects.toMatchObject({
+        message: 'No answer to the tools/list request within 1 second.',
+    });
+    await expect(
+        ConnectorMcpCheck.run(
+            process.cwd(),
+            {
+                command: process.execPath,
+                args: ['-e', slowCatalog(0, ['inspect', 'write', 'other'])],
+                protocol: 'legacy',
+                tools: ['inspect', 'other'],
+            },
+            signal,
+        ),
+    ).resolves.toMatchObject({ tools: 2, offered: 3, names: ['inspect', 'other'] });
+}, 30000);
+
+it.skipIf(process.platform !== 'linux')(
+    'the MCP manager explains an empty tool list and names the tools of a working server',
+    async (): Promise<void> => {
+        await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
+        await fixture.persist();
+        await fixture.grant();
+        const store: ConnectorMcpCatalog = await ConnectorMcpCatalog.open(
+            fixture.identity.configurationFile,
+        );
+        const back: ConnectorPromptResult = { action: ConnectorPromptAction.Back };
+        const entry = (tools: readonly string[]): HostJsonObject => ({
+            command: process.execPath,
+            args: ['-e', slowCatalog(0, tools)],
+            protocol: 'legacy',
+        });
+        const questions: McpQuestions = new McpQuestions([
+            submit(
+                JSON.stringify({
+                    mcpServers: { bridge: entry([]), working: entry(['inspect', 'write']) },
+                }),
+            ),
+            submit('bridge'),
+            submit('test'),
+            back,
+            submit('working'),
+            submit('test'),
+            back,
+            back,
+        ]);
+        await new ConnectorMcpWizard().run(store, questions);
+        const last = (title: string): ConnectorPromptPanel | undefined =>
+            questions.panels.findLast(
+                (panel: ConnectorPromptPanel): boolean => panel.title === title,
+            );
+        expect(last('bridge')?.description[0]).toBe(
+            'Connected, but the server lists no tools yet. If it bridges an application (for example Roblox Studio), open that application, sign in, open a place/project and enable its MCP server, then test again.',
+        );
+        expect(last('working')?.description[0]).toBe('Working (2 tools)');
+        expect(
+            last('working')?.details?.map((detail: ConnectorPromptDetail): string => detail.label),
+        ).toEqual(['Last checked', 'Tools']);
+        expect(last('working')?.details?.[1]?.value).toBe('inspect, write');
+        expect(
+            questions.panels
+                .filter((panel: ConnectorPromptPanel): boolean => panel.title === 'Testing working')
+                .map((panel: ConnectorPromptPanel): string | undefined => panel.status?.text),
+        ).toEqual([
+            'Starting the check…',
+            'Starting the server (up to 30 s)…',
+            'Waiting for the server to initialize (up to 30 s)…',
+            "Waiting for the server's tool list (up to 120 s)…",
+        ]);
+        expect(
+            questions.choices.flatMap((screen) => screen.choices.map((choice) => choice.badge)),
+        ).toEqual(expect.arrayContaining(['Connected, no tools', 'Working (2 tools)']));
     },
     30000,
 );

@@ -44,10 +44,20 @@ export class ConnectorMcpCheckStdio implements HostMcpDiagnosticPeer {
         public readonly processId: string,
     ) {}
 
+    /**
+     * Start the configured program under this computer's process ownership.
+     *
+     * @param directory - The workspace the program starts in
+     * @param configuration - One stdio server configuration
+     * @param signal - Cancels the check; every later read and write is refused once it aborts
+     * @param timeoutMs - How long the program may run before it is stopped
+     * @returns A peer that exchanges JSON-RPC lines with the program
+     */
     public static async open(
         directory: string,
         configuration: McpConfigStdio,
         signal: AbortSignal,
+        timeoutMs: number,
     ): Promise<ConnectorMcpCheckStdio> {
         if (configuration.envFile !== undefined) {
             throw new Error(HostMcpInputReference.environmentFileImport);
@@ -84,7 +94,7 @@ export class ConnectorMcpCheckStdio implements HostMcpDiagnosticPeer {
                 environment: launch.env,
                 shell: null,
                 command: null,
-                timeoutMs: 10000,
+                timeoutMs,
             });
             return new ConnectorMcpCheckStdio(workspace, start.processId);
         } catch (error: unknown) {
