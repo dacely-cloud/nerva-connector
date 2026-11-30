@@ -11,7 +11,11 @@ import {
     type ConnectorMcpEntries,
 } from '../src/runtime/ConnectorMcpCatalog.js';
 import { ConnectorMcpCheck } from '../src/host/ConnectorMcpCheck.js';
-import { HostMcpProtocol, type HostMcpRequest } from '../src/host/HostMcpProtocol.js';
+import {
+    HostMcpProtocol,
+    HostMcpRevision,
+    type HostMcpRequest,
+} from '../src/host/HostMcpProtocol.js';
 import { ConnectorHostFixture } from './support/ConnectorHostFixture.js';
 import {
     ConnectorPromptAction,
@@ -72,6 +76,18 @@ function submit(value: string): ConnectorPromptResult {
     return { action: ConnectorPromptAction.Submit, value };
 }
 
+async function readRequest(request: IncomingMessage): Promise<HostMcpRequest> {
+    const chunks: Buffer[] = [];
+    for await (const part of request) {
+        if (!Buffer.isBuffer(part)) {
+            throw new Error('Expected fixture request bytes');
+        }
+        chunks.push(part);
+    }
+    const raw: unknown = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
+    return HostMcpProtocol.request(raw);
+}
+
 async function respond(
     request: IncomingMessage,
     response: ServerResponse,
@@ -82,16 +98,12 @@ async function respond(
         response.writeHead(204).end();
         return;
     }
-    const chunks: Buffer[] = [];
-    for await (const part of request) {
-        if (!Buffer.isBuffer(part)) {
-            throw new Error('Expected fixture request bytes');
-        }
-        chunks.push(part);
-    }
-    const raw: unknown = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
-    const frame: HostMcpRequest = HostMcpProtocol.request(raw);
+    const frame: HostMcpRequest = await readRequest(request);
     methods.push(frame.method);
+    if (frame.method === HostMcpRevision.Discover) {
+        response.writeHead(400).end('Legacy endpoint requires initialization');
+        return;
+    }
     if (frame.notification) {
         response.writeHead(202).end();
         return;
@@ -159,6 +171,7 @@ it.skipIf(process.platform !== 'linux')(
             ),
         ).toEqual(expect.arrayContaining(['Not tested', 'Working (1 tool)', 'Disabled']));
         expect(methods).toEqual([
+            HostMcpRevision.Discover,
             'initialize',
             'notifications/initialized',
             'tools/list',
@@ -188,20 +201,107 @@ it.skipIf(process.platform !== 'linux')(
     },
 );
 
-it.skipIf(process.platform === 'win32')(
-    'checks an MCP stdio executable without sending tool calls',
-    async (): Promise<void> => {
+it.each([200, 400, 401])(
+    'checks an unpinned stateless HTTP server with discovery status %s',
+    async (status: number): Promise<void> => {
+        const calls: string[] = [];
+        await using http: Server = createServer(
+            async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+                try {
+                    const frame: HostMcpRequest = await readRequest(request);
+                    calls.push(frame.method);
+                    const {
+                        Modern,
+                        Discover,
+                        Version,
+                        ClientCapabilities,
+                    }: typeof HostMcpRevision = HostMcpRevision;
+                    const meta: unknown = frame.params['_meta'];
+                    expect(request.method).toBe('POST');
+                    expect(request.headers['mcp-protocol-version']).toBe(Modern);
+                    expect(request.headers['mcp-method']).toBe(frame.method);
+                    expect(request.headers['mcp-session-id']).toBeUndefined();
+                    expect(meta).toMatchObject({ [Version]: Modern, [ClientCapabilities]: {} });
+                    expect([Discover, 'tools/list']).toContain(frame.method);
+                    if (status !== 200) {
+                        response
+                            .writeHead(status, { 'content-type': 'application/json' })
+                            .end(
+                                JSON.stringify({
+                                    jsonrpc: '2.0',
+                                    id: frame.id,
+                                    error: { code: -32020, message: 'Header mismatch' },
+                                }),
+                            );
+                        return;
+                    }
+                    const result =
+                        frame.method === Discover
+                            ? { supportedVersions: [Modern], capabilities: { tools: {} } }
+                            : { tools: [{ name: 'inspect' }] };
+                    response
+                        .writeHead(200, { 'content-type': 'application/json' })
+                        .end(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }));
+                } catch (error: unknown) {
+                    response.destroy(error instanceof Error ? error : undefined);
+                }
+            },
+        );
+        http.listen(0, '127.0.0.1');
+        await once(http, 'listening');
+        const address: string | AddressInfo | null = http.address();
+        if (address === null || typeof address === 'string') {
+            throw new Error('Missing fixture address');
+        }
+        const check: ReturnType<typeof ConnectorMcpCheck.run> = ConnectorMcpCheck.run(
+            process.cwd(),
+            { url: `http://127.0.0.1:${address.port.toString()}/mcp` },
+            new AbortController().signal,
+        );
+        if (status === 200) {
+            await expect(check).resolves.toMatchObject({ tools: 1 });
+            expect(calls).toEqual([HostMcpRevision.Discover, 'tools/list']);
+        } else {
+            await expect(check).rejects.toThrow(
+                status === 400 ? 'refused discovery' : 'check failed',
+            );
+            expect(calls).toEqual([HostMcpRevision.Discover]);
+        }
+    },
+);
+
+it.skipIf(process.platform === 'win32').each(['modern', 'exit', 'ignore'])(
+    'checks the %s stdio peer without calling tools',
+    async (mode: string): Promise<void> => {
+        const { ClientCapabilities, Discover, Modern, Version }: typeof HostMcpRevision =
+            HostMcpRevision;
         const program: string = `
         const readline = require('node:readline');
+        const mode = process.argv[1];
+        let ready = false;
         if (process.env.MCP_FIXTURE_TARGET !== process.env.MCP_FIXTURE_SOURCE
             || process.env.MCP_FIXTURE_TARGET === undefined) process.exit(5);
         readline.createInterface({ input: process.stdin }).on('line', (line) => {
             const frame = JSON.parse(line);
-            if (frame.method === 'notifications/initialized') return;
-            if (frame.method !== 'initialize' && frame.method !== 'tools/list') process.exit(4);
-            const result = frame.method === 'initialize'
-                ? { protocolVersion: '2025-06-18', capabilities: { tools: {} } }
-                : { tools: [{ name: 'inspect' }] };
+            const modern = mode === 'modern';
+            if (modern && (frame.params?._meta?.[${JSON.stringify(Version)}] !== ${JSON.stringify(Modern)}
+                || typeof frame.params?._meta?.[${JSON.stringify(ClientCapabilities)}] !== 'object')) process.exit(7);
+            let result;
+            if (frame.method === ${JSON.stringify(Discover)}) {
+                if (mode === 'exit') process.exit(4);
+                if (mode === 'ignore') return;
+                ready = true;
+                result = { supportedVersions: [${JSON.stringify(Modern)}], capabilities: { tools: {} } };
+            } else if (!modern && frame.method === 'initialize') {
+                result = { protocolVersion: '2025-06-18', capabilities: { tools: {} } };
+            } else if (!modern && frame.method === 'notifications/initialized') {
+                ready = true;
+                return;
+            } else if (ready && frame.method === 'tools/list') {
+                result = { tools: [{ name: 'inspect' }] };
+            } else {
+                process.exit(6);
+            }
             console.log(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }));
         });`;
         vi.stubEnv('MCP_FIXTURE_SOURCE', 'local diagnostic fixture');
@@ -211,7 +311,7 @@ it.skipIf(process.platform === 'win32')(
                     process.cwd(),
                     {
                         command: process.execPath,
-                        args: ['-e', program],
+                        args: ['-e', program, mode],
                         env: { MCP_FIXTURE_TARGET: '${env:MCP_FIXTURE_SOURCE}' },
                     },
                     new AbortController().signal,

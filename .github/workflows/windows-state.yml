@@ -47,7 +47,7 @@ jobs:
             - name: Exercise standalone and packaged MCP on Windows
               env:
                   NERVA_MCP_TEST_APP: build/nerva-connector.mjs
-              run: npx vitest run test/HostMcpCli.test.ts test/HostMcpHttpBridge.test.ts test/HostMcpOAuth.test.ts test/HostMcpWebSocket.test.ts test/WindowsBootstrapProcess.test.ts
+              run: npx vitest run test/HostMcpCli.test.ts test/HostMcpHttpBridge.test.ts test/HostMcpOAuth.test.ts test/HostMcpWebSocket.test.ts test/WindowsBootstrapProcess.test.ts test/ConnectorMcpManager.test.ts
             - name: Exercise native custom installation directory policy
               run: npx vitest run test/WindowsInstaller.test.ts -t "custom installation directories"
             - name: Qualify native screen encoding, physical input and manual updates

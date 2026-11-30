@@ -35,6 +35,8 @@ export const HostMcpRevision = {
     Modern: '2026-07-28',
     Handshake: '2025-11-25',
     Supported: ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'],
+    Discover: 'server/discover',
+    DiscoveryErrors: [-32020, -32021, -32022],
     Version: 'io.modelcontextprotocol/protocolVersion',
     ClientCapabilities: 'io.modelcontextprotocol/clientCapabilities',
     ClientInfo: 'io.modelcontextprotocol/clientInfo',

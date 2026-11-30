@@ -5,6 +5,7 @@ import { on, once } from 'node:events';
 import WebSocket from 'ws';
 import {
     HostMcpProtocol,
+    HostMcpRevision,
     type HostJsonObject,
     type HostJsonValue,
     type HostMcpDiagnosticPeer,
@@ -144,14 +145,15 @@ export class ConnectorMcpCheckNetwork implements HostMcpDiagnosticPeer {
         headers.set('accept', 'application/json, text/event-stream');
         headers.set('content-type', 'application/json');
         const stream: AsyncGenerator<ConnectorMcpCheckEvent> | null = this.#events;
+        const modern: boolean = version === HostMcpRevision.Modern;
         if (stream === null) {
             if (version !== undefined) {
                 headers.set('mcp-protocol-version', version);
             }
-            if (this.#session !== null) {
+            if (!modern && this.#session !== null) {
                 headers.set('mcp-session-id', this.#session);
             }
-            if (version === '2026-07-28' && typeof message['method'] === 'string') {
+            if (modern && typeof message['method'] === 'string') {
                 headers.set('mcp-method', message['method']);
             }
         }
@@ -163,6 +165,15 @@ export class ConnectorMcpCheckNetwork implements HostMcpDiagnosticPeer {
             signal,
         });
         const id: HostJsonValue | undefined = message['id'];
+        if (
+            modern &&
+            stream === null &&
+            message['method'] === HostMcpRevision.Discover &&
+            id !== undefined &&
+            [400, 404, 405, 415].includes(reply.status)
+        ) {
+            return await ConnectorMcpCheckNetwork.#rejectedDiscovery(reply, id);
+        }
         if (!reply.ok || id === undefined || stream !== null) {
             await reply.body?.cancel();
             if (!reply.ok) {
@@ -172,8 +183,10 @@ export class ConnectorMcpCheckNetwork implements HostMcpDiagnosticPeer {
                 ? undefined
                 : await ConnectorMcpCheckNetwork.#matching(stream, id);
         }
-        this.#session ??= reply.headers.get('mcp-session-id');
-        this.#version = version ?? this.#version;
+        if (!modern) {
+            this.#session ??= reply.headers.get('mcp-session-id');
+            this.#version = version ?? this.#version;
+        }
         if (reply.headers.get('content-type')?.startsWith('text/event-stream') === true) {
             const events: AsyncGenerator<ConnectorMcpCheckEvent> =
                 ConnectorMcpCheckNetwork.#receiveEvents(ConnectorMcpCheckNetwork.#body(reply));
@@ -183,17 +196,31 @@ export class ConnectorMcpCheckNetwork implements HostMcpDiagnosticPeer {
                 await events.return(undefined);
             }
         }
-        const chunks: Buffer[] = [];
-        for await (const bytes of ConnectorMcpCheckNetwork.#body(reply)) {
-            chunks.push(bytes);
-        }
-        const result: unknown = JSON.parse(
-            new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)),
-        );
+        const result: unknown = await ConnectorMcpCheckNetwork.#json(reply);
         if (!HostMcpProtocol.matches(result, id)) {
             throw new Error('The MCP server replied to a different request.');
         }
         return result;
+    }
+
+    /** Legacy HTTP handlers can reject discovery at HTTP level. Preserve explicit modern RPC errors. */
+    static async #rejectedDiscovery(reply: Response, id: HostJsonValue): Promise<unknown> {
+        if (
+            reply.status !== 400 ||
+            reply.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/json'
+        ) {
+            await reply.body?.cancel();
+            return null;
+        }
+        try {
+            const result: unknown = await this.#json(reply, true);
+            return HostMcpProtocol.matches(result, id) ? result : null;
+        } catch (error: unknown) {
+            if (error instanceof SyntaxError) {
+                return null;
+            }
+            throw error;
+        }
     }
 
     public async [Symbol.asyncDispose](): Promise<void> {
@@ -237,8 +264,16 @@ export class ConnectorMcpCheckNetwork implements HostMcpDiagnosticPeer {
         }
     }
 
-    static async *#body(reply: Response): AsyncGenerator<Buffer> {
-        if (!reply.ok || reply.body === null) {
+    static async #json(reply: Response, acceptFailure: boolean = false): Promise<unknown> {
+        const chunks: Buffer[] = [];
+        for await (const bytes of this.#body(reply, acceptFailure)) {
+            chunks.push(bytes);
+        }
+        return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+    }
+
+    static async *#body(reply: Response, acceptFailure: boolean = false): AsyncGenerator<Buffer> {
+        if ((!reply.ok && !acceptFailure) || reply.body === null) {
             await reply.body?.cancel();
             throw new Error(`The MCP server returned HTTP ${reply.status.toString()}.`);
         }

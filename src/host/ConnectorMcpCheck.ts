@@ -8,7 +8,7 @@ import {
     type HostMcpDiagnosticPeer,
 } from './HostMcpProtocol.js';
 import { ConnectorMcpCheckProcess } from './ConnectorMcpCheckProcess.js';
-import { ConnectorMcpCheckStdio } from './ConnectorMcpCheckStdio.js';
+import { ConnectorMcpCheckStdio, ConnectorMcpCheckStdioClosed } from './ConnectorMcpCheckStdio.js';
 
 /** One check reads the server's advertised catalog and never calls a tool. */
 export interface ConnectorMcpCheckResult {
@@ -16,130 +16,208 @@ export interface ConnectorMcpCheckResult {
     readonly checkedAt: number;
 }
 
-/** Verify JSON-RPC initialization and tool discovery under a bounded, disposable diagnostic session. */
+/** A legacy stdio server can exit when it receives a request before initialize. */
+const ReopenForInitialize: unique symbol = Symbol('MCP diagnostic legacy reconnect');
+
+/** Discover current MCP peers first, keeping the handshake and exact pins for older servers. */
 export class ConnectorMcpCheck {
+    static readonly #client: HostJsonObject = { name: 'Nerva Connector check', version: '1' };
+    static readonly #metadata: HostJsonObject = {
+        [HostMcpRevision.Version]: HostMcpRevision.Modern,
+        [HostMcpRevision.ClientInfo]: ConnectorMcpCheck.#client,
+        [HostMcpRevision.ClientCapabilities]: {},
+    };
+
     public static async run(
         directory: string,
         server: HostJsonObject,
         signal: AbortSignal,
     ): Promise<ConnectorMcpCheckResult> {
         const deadline: AbortSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
-        await using peer: HostMcpDiagnosticPeer =
-            typeof server['url'] === 'string'
-                ? await ConnectorMcpCheckProcess.connect(server, deadline)
-                : await ConnectorMcpCheckStdio.open(directory, server, deadline);
         const requested: HostJsonValue | undefined =
             server['protocolVersion'] ?? server['protocol'];
-        const client: HostJsonObject = { name: 'Nerva Connector check', version: '1' };
-        const properties: HostJsonObject = {
-            [HostMcpRevision.Version]: HostMcpRevision.Modern,
-            [HostMcpRevision.ClientInfo]: client,
-            [HostMcpRevision.ClientCapabilities]: {},
-        };
-        let tools: readonly unknown[];
-        if (requested === HostMcpRevision.Modern) {
-            const discovery: Readonly<Record<string, unknown>> = this.#object(
-                await peer.send(
-                    {
-                        jsonrpc: '2.0',
-                        id: 1,
-                        method: 'server/discover',
-                        params: { _meta: properties },
-                    },
-                    deadline,
-                    requested,
-                ),
+        const pin: string | undefined = HostMcpRevision.Supported.find(
+            (version: string): boolean => version === requested,
+        );
+        if (
+            requested !== undefined &&
+            requested !== 'auto' &&
+            requested !== 'legacy' &&
+            pin === undefined
+        ) {
+            throw new Error('The MCP configuration requests an unsupported protocol version.');
+        }
+        const legacy: boolean =
+            server['legacyHandshake'] === true ||
+            requested === 'legacy' ||
+            server['transport'] === 'sse' ||
+            server['type'] === 'sse';
+        const discover: boolean = pin === HostMcpRevision.Modern || (pin === undefined && !legacy);
+        if (typeof server['url'] === 'string') {
+            await using peer: HostMcpDiagnosticPeer = await ConnectorMcpCheckProcess.connect(
+                server,
+                deadline,
             );
-            if (discovery['error'] !== undefined) {
+            const modern: ConnectorMcpCheckResult | null = discover
+                ? await this.#modern(peer, deadline)
+                : null;
+            return modern ?? (await this.#legacy(peer, pin, deadline));
+        }
+        {
+            await using peer: HostMcpDiagnosticPeer = await ConnectorMcpCheckStdio.open(
+                directory,
+                server,
+                deadline,
+            );
+            const modern: ConnectorMcpCheckResult | typeof ReopenForInitialize | null = discover
+                ? await this.#modern(peer, deadline, pin === undefined)
+                : null;
+            if (modern !== ReopenForInitialize) {
+                return modern ?? (await this.#legacy(peer, pin, deadline));
+            }
+        }
+        await using peer: HostMcpDiagnosticPeer = await ConnectorMcpCheckStdio.open(
+            directory,
+            server,
+            deadline,
+        );
+        return await this.#legacy(peer, undefined, deadline);
+    }
+
+    static async #modern(
+        peer: HostMcpDiagnosticPeer,
+        signal: AbortSignal,
+    ): Promise<ConnectorMcpCheckResult | null>;
+    static async #modern(
+        peer: HostMcpDiagnosticPeer,
+        signal: AbortSignal,
+        stdioFallback: boolean,
+    ): Promise<ConnectorMcpCheckResult | typeof ReopenForInitialize | null>;
+    static async #modern(
+        peer: HostMcpDiagnosticPeer,
+        signal: AbortSignal,
+        stdioFallback: boolean = false,
+    ): Promise<ConnectorMcpCheckResult | typeof ReopenForInitialize | null> {
+        const { Modern, Discover, DiscoveryErrors }: typeof HostMcpRevision = HostMcpRevision;
+        const probeTimeout: AbortSignal | undefined = stdioFallback
+            ? AbortSignal.timeout(2000)
+            : undefined;
+        const probe: AbortSignal =
+            probeTimeout === undefined ? signal : AbortSignal.any([signal, probeTimeout]);
+        let response: unknown;
+        try {
+            response = await peer.send(
+                { jsonrpc: '2.0', id: 1, method: Discover, params: { _meta: this.#metadata } },
+                probe,
+                Modern,
+            );
+        } catch (error: unknown) {
+            signal.throwIfAborted();
+            if (stdioFallback && error instanceof ConnectorMcpCheckStdioClosed) {
+                return ReopenForInitialize;
+            }
+            if (
+                probeTimeout?.aborted === true &&
+                (error === probeTimeout.reason ||
+                    (error instanceof Error && error.cause === probeTimeout.reason))
+            ) {
+                return null;
+            }
+            throw error;
+        }
+        if (response === null) {
+            return null;
+        }
+        const discovery: Readonly<Record<string, unknown>> = this.#object(response);
+        if (discovery['error'] !== undefined) {
+            const code: unknown = this.#object(discovery['error'])['code'];
+            if (typeof code !== 'number' || (DiscoveryErrors as readonly number[]).includes(code)) {
                 throw new Error('The MCP server refused discovery.');
             }
-            const discovered: Readonly<Record<string, unknown>> = this.#object(discovery['result']);
-            const capabilities: Readonly<Record<string, unknown>> = this.#object(
-                discovered['capabilities'],
-            );
-            if (capabilities['tools'] === undefined) {
-                return { tools: 0, checkedAt: Date.now() };
-            }
-            tools = this.#tools(
-                await peer.send(
-                    {
-                        jsonrpc: '2.0',
-                        id: 2,
-                        method: 'tools/list',
-                        params: { _meta: properties },
-                    },
-                    deadline,
-                    requested,
-                ),
-            );
-        } else {
-            const version: string =
-                typeof requested === 'string' &&
-                (HostMcpRevision.Supported as readonly string[]).includes(requested)
-                    ? requested
-                    : '2025-06-18';
-            const hello: Readonly<Record<string, unknown>> = this.#object(
-                await peer.send(
-                    {
-                        jsonrpc: '2.0',
-                        id: 1,
-                        method: 'initialize',
-                        params: { protocolVersion: version, capabilities: {}, clientInfo: client },
-                    },
-                    deadline,
-                ),
-            );
-            if (hello['error'] !== undefined) {
-                throw new Error('The MCP server refused initialization.');
-            }
-            const initialized: Readonly<Record<string, unknown>> = this.#object(hello['result']);
-            const chosen: unknown = initialized['protocolVersion'];
-            if (
-                typeof chosen !== 'string' ||
-                !(HostMcpRevision.Supported as readonly string[]).includes(chosen)
-            ) {
-                throw new Error('The MCP server returned an unsupported protocol version.');
-            }
-            await peer.send(
-                { jsonrpc: '2.0', method: 'notifications/initialized' },
-                deadline,
-                chosen,
-            );
-            const capabilities: Readonly<Record<string, unknown>> = this.#object(
-                initialized['capabilities'],
-            );
-            if (capabilities['tools'] === undefined) {
-                return { tools: 0, checkedAt: Date.now() };
-            }
-            tools = this.#tools(
-                await peer.send(
-                    {
-                        jsonrpc: '2.0',
-                        id: 2,
-                        method: 'tools/list',
-                        params: {},
-                    },
-                    deadline,
-                    chosen,
-                ),
-            );
+            return null;
         }
+        const result: Readonly<Record<string, unknown>> = this.#object(discovery['result']);
+        const versions: unknown = result['supportedVersions'];
+        if (versions === undefined) {
+            return null;
+        }
+        if (!Array.isArray(versions) || !versions.includes(Modern)) {
+            throw new Error('The MCP server returned no supported current protocol version.');
+        }
+        return await this.#list(peer, result, Modern, signal, { _meta: this.#metadata });
+    }
+
+    static async #legacy(
+        peer: HostMcpDiagnosticPeer,
+        pin: string | undefined,
+        signal: AbortSignal,
+    ): Promise<ConnectorMcpCheckResult> {
+        if (pin === HostMcpRevision.Modern) {
+            throw new Error('The MCP server does not offer the requested current protocol.');
+        }
+        const version: string = pin ?? '2025-06-18';
+        const hello: Readonly<Record<string, unknown>> = this.#object(
+            await peer.send(
+                {
+                    jsonrpc: '2.0',
+                    id: 2,
+                    method: 'initialize',
+                    params: {
+                        protocolVersion: version,
+                        capabilities: {},
+                        clientInfo: this.#client,
+                    },
+                },
+                signal,
+                version,
+            ),
+        );
+        if (hello['error'] !== undefined) {
+            throw new Error('The MCP server refused initialization.');
+        }
+        const initialized: Readonly<Record<string, unknown>> = this.#object(hello['result']);
+        const chosen: unknown = initialized['protocolVersion'];
         if (
+            typeof chosen !== 'string' ||
+            chosen === HostMcpRevision.Modern ||
+            !(HostMcpRevision.Supported as readonly string[]).includes(chosen) ||
+            (pin !== undefined && chosen !== pin)
+        ) {
+            throw new Error('The MCP server returned an unsupported protocol version.');
+        }
+        await peer.send({ jsonrpc: '2.0', method: 'notifications/initialized' }, signal, chosen);
+        return await this.#list(peer, initialized, chosen, signal, {});
+    }
+
+    static async #list(
+        peer: HostMcpDiagnosticPeer,
+        connection: Readonly<Record<string, unknown>>,
+        version: string,
+        signal: AbortSignal,
+        params: HostJsonObject,
+    ): Promise<ConnectorMcpCheckResult> {
+        const capabilities: Readonly<Record<string, unknown>> = this.#object(
+            connection['capabilities'],
+        );
+        if (capabilities['tools'] === undefined) {
+            return { tools: 0, checkedAt: Date.now() };
+        }
+        const response: Readonly<Record<string, unknown>> = this.#object(
+            await peer.send(
+                { jsonrpc: '2.0', id: 3, method: 'tools/list', params },
+                signal,
+                version,
+            ),
+        );
+        const result: Readonly<Record<string, unknown>> = this.#object(response['result']);
+        const tools: unknown = result['tools'];
+        if (
+            !Array.isArray(tools) ||
             tools.some((entry: unknown): boolean => typeof this.#object(entry)['name'] !== 'string')
         ) {
             throw new Error('The MCP server returned an invalid tool catalog.');
         }
         return { tools: tools.length, checkedAt: Date.now() };
-    }
-
-    static #tools(reply: unknown): readonly unknown[] {
-        const result: Readonly<Record<string, unknown>> = this.#object(
-            this.#object(reply)['result'],
-        );
-        if (!Array.isArray(result['tools'])) {
-            throw new Error('The MCP server returned an invalid tool catalog.');
-        }
-        return result['tools'];
     }
 
     static #object(value: unknown): Readonly<Record<string, unknown>> {

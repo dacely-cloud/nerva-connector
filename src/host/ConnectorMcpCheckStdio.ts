@@ -16,6 +16,13 @@ import {
 } from './HostMcpProtocol.js';
 import type { HostProcessSnapshot } from './HostWorkspaceTypes.js';
 
+/** The owned process closed its output before returning the requested response. */
+export class ConnectorMcpCheckStdioClosed extends Error {
+    public constructor() {
+        super('The MCP program closed before replying.');
+    }
+}
+
 /** Reuse native Job Object and process-group ownership for temporary stdio checks. */
 export class ConnectorMcpCheckStdio implements HostMcpDiagnosticPeer {
     #stdout: bigint = 0n;
@@ -135,7 +142,7 @@ export class ConnectorMcpCheckStdio implements HostMcpDiagnosticPeer {
                 newline = this.#pending.indexOf(10);
             }
             if (!output.running && this.#stdout === output.stdout.endOffset) {
-                throw new Error('The MCP program closed before replying.');
+                throw new ConnectorMcpCheckStdioClosed();
             }
             await delay(25, undefined, { signal });
         }
