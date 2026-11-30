@@ -30,6 +30,7 @@ export type WindowsHostMcpMethod = (typeof WindowsHostMcpMethod)[keyof typeof Wi
 export const WindowsHostMcpLaunch = {
     RobloxCommand: 'roblox-command',
     RobloxPublished: 'roblox-published',
+    EnvironmentBatch: 'environment-batch',
     ExplicitBatch: 'explicit-batch',
     PathShim: 'path-shim',
     Npx: 'npx',
@@ -102,7 +103,8 @@ export class WindowsHostMcp implements AsyncDisposable, HostWorkspaceAuthorizati
             let arguments_: readonly string[];
             const directory: string =
                 launch === WindowsHostMcpLaunch.RobloxCommand ||
-                launch === WindowsHostMcpLaunch.RobloxPublished
+                launch === WindowsHostMcpLaunch.RobloxPublished ||
+                launch === WindowsHostMcpLaunch.EnvironmentBatch
                     ? fixture.directory
                     : fixture.robloxDirectory;
             switch (launch) {
@@ -113,6 +115,10 @@ export class WindowsHostMcp implements AsyncDisposable, HostWorkspaceAuthorizati
                 case WindowsHostMcpLaunch.RobloxPublished:
                     executable = this.robloxPublished.command;
                     arguments_ = this.robloxPublished.args;
+                    break;
+                case WindowsHostMcpLaunch.EnvironmentBatch:
+                    executable = 'cmd';
+                    arguments_ = ['/C', '"%NERVA_WINDOWS_MCP_HOME%\\mcp.CMD"'];
                     break;
                 case WindowsHostMcpLaunch.ExplicitBatch:
                     executable = join(fixture.robloxDirectory, 'mcp.bat');
@@ -135,6 +141,7 @@ export class WindowsHostMcp implements AsyncDisposable, HostWorkspaceAuthorizati
                 directory,
                 environment: {
                     ...fixture.studioEnvironment,
+                    NERVA_WINDOWS_MCP_HOME: shimDirectory,
                     [pathKey]: [shimDirectory, dirname(process.execPath), process.env[pathKey]]
                         .filter((value: string | undefined): value is string => value !== undefined)
                         .join(';'),

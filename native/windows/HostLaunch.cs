@@ -123,7 +123,9 @@ public static partial class NexaConnectorHostProcess
                 bool verbatim = (bool)launch["windowsVerbatimArguments"];
                 string applicationName = null;
                 StringBuilder command;
-                string batch = verbatim ? null : NexaConnectorHostBatchCommand.ResolveRobloxCommand(executable, arguments);
+                string batch = verbatim
+                    ? null
+                    : NexaConnectorHostBatchCommand.ResolveInterpreterCommand(executable, arguments);
                 if (batch != null)
                 {
                     arguments = new string[0];

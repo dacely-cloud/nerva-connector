@@ -15,36 +15,51 @@ internal static class NexaConnectorHostBatchCommand
     private const uint InvalidArgument = 87;
     private const uint FilenameTooLong = 206;
     private const string DefaultExtensions = ".COM;.EXE;.BAT;.CMD";
-    private const string RobloxBatch = @"%LOCALAPPDATA%\Roblox\mcp.bat";
     private static readonly char[] CmdSeparators = { '&', '|', '<', '>', '(', ')', '^', '=', ',', ';' };
     private static readonly char[] InvalidPathCharacters = Path.GetInvalidPathChars();
     private static readonly char[] PathQualifiers = { '\\', '/', ':' };
 
-    /// <summary>Resolve the published Roblox Studio command on this device before cmd parses the expanded path.</summary>
-    internal static string ResolveRobloxCommand(string executable, string[] arguments)
+    /// <summary>Resolve a single absolute batch operand before cmd parses its device-local path.</summary>
+    internal static string ResolveInterpreterCommand(string executable, string[] arguments)
     {
         if (
-            !String.Equals(executable, "cmd.exe", StringComparison.OrdinalIgnoreCase)
+            (!String.Equals(executable, "cmd.exe", StringComparison.OrdinalIgnoreCase)
+                && !String.Equals(executable, "cmd", StringComparison.OrdinalIgnoreCase))
             || arguments.Length != 2
             || !String.Equals(arguments[0], "/c", StringComparison.OrdinalIgnoreCase)
-            || (!String.Equals(arguments[1], RobloxBatch, StringComparison.OrdinalIgnoreCase)
-                && !String.Equals(arguments[1], "\"" + RobloxBatch + "\"", StringComparison.OrdinalIgnoreCase))
         )
         {
             return null;
         }
-
-        string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        string operand = arguments[1].Trim();
+        bool quoted = operand.Length >= 2 && operand[0] == '"' && operand[operand.Length - 1] == '"';
+        string path = quoted ? operand.Substring(1, operand.Length - 2) : operand;
         if (
-            String.IsNullOrEmpty(local)
-            || local.IndexOfAny(InvalidPathCharacters) >= 0
-            || !Path.IsPathRooted(local)
-            || Path.GetPathRoot(local).Length < 3
+            path.Length == 0
+            || path.IndexOfAny(InvalidPathCharacters) >= 0
+            || (!quoted && path.IndexOfAny(CmdSeparators) >= 0)
+            || !IsBatch(Path.GetExtension(path))
         )
         {
-            throw new NexaConnectorHostCreateException(FileNotFound);
+            return null;
         }
-        return Resolve(Path.Combine(local, "Roblox", "mcp.bat"));
+        if (path.Length > PathLength)
+        {
+            throw new NexaConnectorHostCreateException(FilenameTooLong);
+        }
+        // Resolve environment syntax exactly once; the batch launcher quotes the resulting path as data.
+        string expanded = Environment.ExpandEnvironmentVariables(path);
+        if (expanded.Length > PathLength)
+        {
+            throw new NexaConnectorHostCreateException(FilenameTooLong);
+        }
+        if (expanded.IndexOfAny(InvalidPathCharacters) >= 0 || expanded.IndexOf('%') >= 0)
+        {
+            throw new NexaConnectorHostCreateException(InvalidArgument);
+        }
+        return Path.IsPathRooted(expanded) && Path.GetPathRoot(expanded).Length >= 3
+            ? Resolve(expanded)
+            : null;
     }
 
     /// <summary>Keep Windows executable precedence. Only explicit paths and absolute PATH entries can select a shim.</summary>

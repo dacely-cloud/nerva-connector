@@ -76,7 +76,8 @@ async function exercise(
         throw new Error('Native MCP working directory is missing');
     }
     const expectedDirectory: string =
-        launch === WindowsHostMcpLaunch.RobloxPublished
+        launch === WindowsHostMcpLaunch.RobloxPublished ||
+        launch === WindowsHostMcpLaunch.EnvironmentBatch
             ? fixture.directory
             : fixture.robloxDirectory;
     expect(await realpath(directory)).toBe(await realpath(expectedDirectory));
@@ -115,6 +116,11 @@ nativeMcp(
 nativeMcp(
     'actual Windows published Roblox Studio JSON passes the Connector check and retains stdio',
     (): Promise<void> => exercise(WindowsHostMcpLaunch.RobloxPublished, []),
+    60000,
+);
+nativeMcp(
+    'actual Windows resolves a vendor-neutral environment batch path without treating spaces or ampersands as syntax',
+    (): Promise<void> => exercise(WindowsHostMcpLaunch.EnvironmentBatch, []),
     60000,
 );
 nativeMcp(
