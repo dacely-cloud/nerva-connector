@@ -3,6 +3,8 @@
 
 import { expect, it } from 'vitest';
 import { realpath } from 'node:fs/promises';
+import { ConnectorMcpCheck } from '../src/host/ConnectorMcpCheck.js';
+import { ConnectorMcpCatalog } from '../src/runtime/ConnectorMcpCatalog.js';
 import {
     HostMcpProtocol,
     type HostJsonObject,
@@ -31,6 +33,25 @@ async function exercise(
 ): Promise<void> {
     const originalLocal: string | undefined = process.env['LOCALAPPDATA'];
     await using fixture: WindowsHostMcp = await WindowsHostMcp.create(launch, arguments_);
+    if (launch === WindowsHostMcpLaunch.RobloxPublished) {
+        const servers = ConnectorMcpCatalog.parse(
+            JSON.stringify({
+                mcpServers: {
+                    Roblox_Studio: {
+                        ...WindowsHostMcp.robloxPublished,
+                        env: fixture.studioEnvironment,
+                    },
+                },
+            }),
+        );
+        const server: HostJsonObject | undefined = servers['Roblox_Studio'];
+        if (server === undefined) {
+            throw new Error('Missing imported Roblox Studio server');
+        }
+        await expect(
+            ConnectorMcpCheck.run(fixture.directory, server, new AbortController().signal),
+        ).resolves.toMatchObject({ tools: 1 });
+    }
     const initialized: HostJsonObject = await fixture.request(WindowsHostMcpMethod.Initialize, {
         protocolVersion: HostMcpProtocol.version,
         capabilities: {},
@@ -54,7 +75,11 @@ async function exercise(
     if (typeof directory !== 'string') {
         throw new Error('Native MCP working directory is missing');
     }
-    expect(await realpath(directory)).toBe(await realpath(fixture.robloxDirectory));
+    const expectedDirectory: string =
+        launch === WindowsHostMcpLaunch.RobloxPublished
+            ? fixture.directory
+            : fixture.robloxDirectory;
+    expect(await realpath(directory)).toBe(await realpath(expectedDirectory));
     await fixture.notifyInitialized();
     expect(await fixture.request(WindowsHostMcpMethod.List, {})).toMatchObject({
         tools: [{ name: 'inspect', inputSchema: { type: 'object' } }],
@@ -85,6 +110,11 @@ async function exercise(
 nativeMcp(
     'actual Windows cmd.exe standard MCP config preserves environment, persistent stdio and verified Job EOF release',
     (): Promise<void> => exercise(WindowsHostMcpLaunch.RobloxCommand, []),
+    60000,
+);
+nativeMcp(
+    'actual Windows published Roblox Studio JSON passes the Connector check and retains stdio',
+    (): Promise<void> => exercise(WindowsHostMcpLaunch.RobloxPublished, []),
     60000,
 );
 nativeMcp(

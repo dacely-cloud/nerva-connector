@@ -25,7 +25,7 @@ export class WindowsRuntimeQualification {
         'HostProcessLifetime.test.ts': 6,
         'WindowsHostTerminal.real.test.ts': 2,
         'HostHttp.test.ts': 12,
-        'WindowsHostMcp.real.test.ts': 5,
+        'WindowsHostMcp.real.test.ts': 6,
         'WindowsHostWorkspace.real.test.ts': 3,
         'ConnectorDesktopReceipt.test.ts': 2,
     };
@@ -66,6 +66,7 @@ export class WindowsRuntimeQualification {
         ],
         'WindowsHostMcp.real.test.ts': [
             'actual Windows cmd.exe standard MCP config preserves environment, persistent stdio and verified Job EOF release',
+            'actual Windows published Roblox Studio JSON passes the Connector check and retains stdio',
             'actual Windows explicit batch MCP path keeps structured arguments and native Job ownership',
             'actual Windows PATH and PATHEXT resolve a vendor MCP shim without changing structured arguments',
             'actual Windows bare npx command launches a stdio MCP peer offline',

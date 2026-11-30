@@ -15,9 +15,37 @@ internal static class NexaConnectorHostBatchCommand
     private const uint InvalidArgument = 87;
     private const uint FilenameTooLong = 206;
     private const string DefaultExtensions = ".COM;.EXE;.BAT;.CMD";
+    private const string RobloxBatch = @"%LOCALAPPDATA%\Roblox\mcp.bat";
     private static readonly char[] CmdSeparators = { '&', '|', '<', '>', '(', ')', '^', '=', ',', ';' };
     private static readonly char[] InvalidPathCharacters = Path.GetInvalidPathChars();
     private static readonly char[] PathQualifiers = { '\\', '/', ':' };
+
+    /// <summary>Resolve the published Roblox Studio command on this device before cmd parses the expanded path.</summary>
+    internal static string ResolveRobloxCommand(string executable, string[] arguments)
+    {
+        if (
+            !String.Equals(executable, "cmd.exe", StringComparison.OrdinalIgnoreCase)
+            || arguments.Length != 2
+            || !String.Equals(arguments[0], "/c", StringComparison.OrdinalIgnoreCase)
+            || (!String.Equals(arguments[1], RobloxBatch, StringComparison.OrdinalIgnoreCase)
+                && !String.Equals(arguments[1], "\"" + RobloxBatch + "\"", StringComparison.OrdinalIgnoreCase))
+        )
+        {
+            return null;
+        }
+
+        string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        if (
+            String.IsNullOrEmpty(local)
+            || local.IndexOfAny(InvalidPathCharacters) >= 0
+            || !Path.IsPathRooted(local)
+            || Path.GetPathRoot(local).Length < 3
+        )
+        {
+            throw new NexaConnectorHostCreateException(FileNotFound);
+        }
+        return Resolve(Path.Combine(local, "Roblox", "mcp.bat"));
+    }
 
     /// <summary>Keep Windows executable precedence. Only explicit paths and absolute PATH entries can select a shim.</summary>
     internal static string Resolve(string executable)

@@ -29,6 +29,7 @@ export type WindowsHostMcpMethod = (typeof WindowsHostMcpMethod)[keyof typeof Wi
 
 export const WindowsHostMcpLaunch = {
     RobloxCommand: 'roblox-command',
+    RobloxPublished: 'roblox-published',
     ExplicitBatch: 'explicit-batch',
     PathShim: 'path-shim',
     Npx: 'npx',
@@ -37,6 +38,10 @@ export type WindowsHostMcpLaunch = (typeof WindowsHostMcpLaunch)[keyof typeof Wi
 
 /** Actual native pipes, one verified Windows Job owner and a single bounded protocol reply belong to this fixture. */
 export class WindowsHostMcp implements AsyncDisposable, HostWorkspaceAuthorization {
+    public static readonly robloxPublished = {
+        command: 'cmd.exe',
+        args: ['/c', '%LOCALAPPDATA%\\Roblox\\mcp.bat'],
+    } as const;
     #workspace: HostWorkspace | null = null;
     #processId: string | null = null;
     #stdout: bigint = 0n;
@@ -56,6 +61,13 @@ export class WindowsHostMcp implements AsyncDisposable, HostWorkspaceAuthorizati
     /** The persistent batch peer must run from the directory selected by the exact requested cmd text. */
     public get robloxDirectory(): string {
         return join(this.localAppData, 'Roblox');
+    }
+    /** Overrides stay in the native child and exercise the profile of the selected Windows user. */
+    public get studioEnvironment(): Readonly<Record<string, string>> {
+        return {
+            [WindowsHostMcp.#environmentKey('LOCALAPPDATA')]: this.localAppData,
+            NERVA_WINDOWS_MCP_NODE: process.execPath,
+        };
     }
     /** Only the current built broker verified against its source/executable commitment can launch the test. */
     public static async create(
@@ -85,18 +97,22 @@ export class WindowsHostMcp implements AsyncDisposable, HostWorkspaceAuthorizati
                 '@echo off\r\n"%NERVA_WINDOWS_MCP_NODE%" "%~dp0..\\peer.mjs" %*\r\n',
                 { flag: 'wx' },
             );
-            const localKey: string = this.#environmentKey('LOCALAPPDATA');
             const pathKey: string = this.#environmentKey('PATH');
             let executable: string;
             let arguments_: readonly string[];
             const directory: string =
-                launch === WindowsHostMcpLaunch.RobloxCommand
+                launch === WindowsHostMcpLaunch.RobloxCommand ||
+                launch === WindowsHostMcpLaunch.RobloxPublished
                     ? fixture.directory
                     : fixture.robloxDirectory;
             switch (launch) {
                 case WindowsHostMcpLaunch.RobloxCommand:
                     executable = 'cmd.exe';
                     arguments_ = ['/c', 'cd /d %LOCALAPPDATA%\\Roblox && .\\mcp.bat'];
+                    break;
+                case WindowsHostMcpLaunch.RobloxPublished:
+                    executable = this.robloxPublished.command;
+                    arguments_ = this.robloxPublished.args;
                     break;
                 case WindowsHostMcpLaunch.ExplicitBatch:
                     executable = join(fixture.robloxDirectory, 'mcp.bat');
@@ -118,12 +134,11 @@ export class WindowsHostMcp implements AsyncDisposable, HostWorkspaceAuthorizati
                 command: null,
                 directory,
                 environment: {
-                    [localKey]: fixture.localAppData,
+                    ...fixture.studioEnvironment,
                     [pathKey]: [shimDirectory, dirname(process.execPath), process.env[pathKey]]
                         .filter((value: string | undefined): value is string => value !== undefined)
                         .join(';'),
                     [this.#environmentKey('PATHEXT')]: '.COM;.EXE;.CMD;.BAT',
-                    NERVA_WINDOWS_MCP_NODE: process.execPath,
                     npm_config_cache: join(fixture.directory, 'npm-cache'),
                     npm_config_loglevel: 'silent',
                 },

@@ -23,7 +23,7 @@ for await (const line of createInterface({input:process.stdin,crlfDelay:Infinity
     if (!Number.isSafeInteger(request.id)||request.id<1||request.id>8) throw Error('fixture identity');
     let result;
     if (request.method==='initialize') {
-        if (initialized||request.params?.protocolVersion!=='2025-11-25') throw Error('fixture initialize');
+        if (initialized||!['2025-06-18','2025-11-25'].includes(request.params?.protocolVersion)) throw Error('fixture initialize');
         initialized=true;
         result={protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'windows-cmd-stdio-fixture',version:'1'},_meta:{pid:String(process.pid),directory:process.cwd(),localAppData:process.env.LOCALAPPDATA,argv:process.argv.slice(2)}};
     } else if (request.method==='tools/list') {
