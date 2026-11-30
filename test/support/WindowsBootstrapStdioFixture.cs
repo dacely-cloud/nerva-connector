@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 using System;
+using System.Text;
 using System.Threading;
 
 /// <summary>Exercises the real bootstrap input boundary and Windows child handle inheritance.</summary>
@@ -9,6 +10,7 @@ public static class WindowsBootstrapStdioFixture
 {
     public static int Main(string[] args)
     {
+        Console.InputEncoding = new UTF8Encoding(false, true);
         if (NexaConnectorStateOwner.ReadBootstrapHeader() != "{\"header\":\"\u20ac\"}")
         {
             throw new InvalidOperationException("unexpected-header");

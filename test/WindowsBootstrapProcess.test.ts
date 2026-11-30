@@ -38,7 +38,7 @@ it.skipIf(process.platform !== 'win32')(
                 },
             );
             expect(result.error).toBeUndefined();
-            expect(result.status).toBe(0);
+            expect(result.status, result.stderr).toBe(0);
             expect(result.stdout).toBe(payload);
             expect(result.stderr).toBe('');
         } finally {
