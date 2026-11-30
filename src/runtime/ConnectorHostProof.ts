@@ -20,11 +20,9 @@ export class ConnectorHostProof {
     public static digest(value: string): string {
         return createHash('sha256').update(value).digest('hex');
     }
-    /** Responses include the outcome as well as their exact result JSON. */
+    /** Responses commit to their outcome, exact result JSON and any failure explanation. */
     public static responseHash(value: ConnectorHostResponse): string {
-        return this.digest(
-            ConnectorHostCodec.encode([value.outcome, value.errorCode, value.resultJson]),
-        );
+        return this.digest(ConnectorHostCodec.responseCommitment(value));
     }
     /** A profile has its full content inside the signed publication. */
     public static publication(value: Omit<ConnectorHostPublication, 'signature'>): Buffer {

@@ -39,7 +39,7 @@ it('rejection before wait is immediately observed and retains the same definitiv
         const startup: HostProcessStartup = new HostProcessStartup(true);
         const error: HostOperationError = new HostOperationError(
             ConnectorHostErrorCode.NotFound,
-            'Private Win32 2',
+            'Windows reported that the program was not found (Win32 2)',
             true,
         );
         startup.failed(error);
@@ -51,6 +51,7 @@ it('rejection before wait is immediately observed and retains the same definitiv
             outcome: 'failed',
             errorCode: 'not-found',
             resultJson: null,
+            reason: 'Windows reported that the program was not found (Win32 2)',
         });
     } finally {
         process.off('unhandledRejection', record);
@@ -73,6 +74,7 @@ it('native creation timeout is canceled, stays indeterminate and cannot later be
             outcome: 'indeterminate',
             errorCode: 'canceled',
             resultJson: null,
+            reason: 'The job launcher did not confirm process creation within 15 seconds',
         });
         expect((): void => startup.started()).toThrow('decision changed');
         expect(vi.getTimerCount()).toBe(0);

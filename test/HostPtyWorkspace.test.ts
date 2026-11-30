@@ -89,7 +89,9 @@ it.skipIf(process.platform === 'win32')(
             definitive: true,
             message: 'Host terminals require their reviewed native build',
         });
-        expect(ConnectorHostFailure.response(ConnectorHostTool.TerminalStart, failure)).toEqual({
+        expect(
+            ConnectorHostFailure.response(ConnectorHostTool.TerminalStart, failure),
+        ).toMatchObject({
             outcome: 'failed',
             resultJson: null,
             errorCode: 'unsupported',

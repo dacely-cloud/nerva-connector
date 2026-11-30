@@ -10,6 +10,7 @@ import type { ConnectorHostServerFrame } from '../protocol/ConnectorTransport.js
 import type { ExecutionDeliveryLink } from '../execution/ExecutionDeliveryLink.js';
 import { SystemInfo } from '../system/SystemInfo.js';
 import type { SystemSpecification } from 'nerva-connector-protocol/system/SystemSpecification.js';
+import type { McpServerSummary } from 'nerva-connector-protocol/system/McpServerSummary.js';
 import { ConnectorClientSession } from './ConnectorClientSession.js';
 import type {
     ConnectorDeviceProof,
@@ -589,10 +590,14 @@ export class ConnectorClientConnection {
         signal: AbortSignal,
     ): Promise<void> {
         try {
-            const specification: SystemSpecification = await SystemInfo.read(
+            const system: SystemSpecification = await SystemInfo.read(
                 signal,
                 ConnectorClientConnection.#inventoryDetailMs,
             );
+            const mcpServers: readonly McpServerSummary[] | null =
+                (await this.host?.mcpServers()) ?? null;
+            const specification: SystemSpecification =
+                mcpServers === null ? system : { ...system, mcpServers };
             if (
                 !signal.aborted &&
                 !this.#pendingHandshake &&

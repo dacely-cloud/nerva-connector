@@ -72,6 +72,11 @@ export class ConnectorActivityArguments {
         return items;
     }
 
+    /** Whether the field is present, whatever its value. */
+    public has(name: string): boolean {
+        return this.#field(name) !== undefined;
+    }
+
     /** True only for an explicit JSON `true`. */
     public flag(name: string): boolean {
         return this.#field(name) === true;

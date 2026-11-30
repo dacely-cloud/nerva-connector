@@ -4,6 +4,8 @@
 import { ConnectorClock } from '../protocol/ConnectorClock.js';
 import { SignaturePurpose } from 'nerva-connector-protocol/identity/IdentityFormat.js';
 import { ConnectorHostCodec } from 'nerva-connector-protocol/protocol/ConnectorHostCodec.js';
+import { ConnectorHostLogs } from 'nerva-connector-protocol/protocol/ConnectorHostLogs.js';
+import type { McpServerSummary } from 'nerva-connector-protocol/system/McpServerSummary.js';
 import {
     ConnectorHostLimits,
     ConnectorHostTool,
@@ -31,6 +33,7 @@ import { type ConnectorHostLocalGrant } from './ConnectorHostGrantTypes.js';
 import { ConnectorHostJournal } from './ConnectorHostJournal.js';
 import { ConnectorHostProof } from './ConnectorHostProof.js';
 import { ConnectorHostFailure } from './ConnectorHostFailure.js';
+import { ConnectorHostDiagnostics } from './ConnectorHostDiagnostics.js';
 import { ConnectorHostObservationAccess } from './ConnectorHostObservationAccess.js';
 import { HostOperationError } from '../host/HostOperationError.js';
 import { ConnectorHostObservedStart } from 'nerva-connector-protocol/protocol/ConnectorHostObservationProtocol.js';
@@ -77,6 +80,7 @@ export class ConnectorClientHost implements AsyncDisposable {
     readonly #activity: ConnectorActivitySink | null;
     #workspace: HostWorkspace | null = null;
     #tools: HostMcpWorkspaceTools | null = null;
+    #diagnostics: ConnectorHostDiagnostics | null = null;
     #permit: ConnectorHostPermit | null = null;
     #task: Promise<ConnectorHostResponse> | null = null;
     #closed: boolean = false;
@@ -173,6 +177,7 @@ export class ConnectorClientHost implements AsyncDisposable {
                     ...(windowsLauncher !== undefined ? { windowsLauncher } : {}),
                     ended: (processId: string): void => activity?.ended(processId),
                 });
+                host.#diagnostics = new ConnectorHostDiagnostics(grant.profile.directory);
                 host.#tools = new HostMcpWorkspaceTools(
                     host.#workspace,
                     host.#stop.signal,
@@ -196,6 +201,14 @@ export class ConnectorClientHost implements AsyncDisposable {
             }
             throw caught;
         }
+    }
+    /**
+     * The servers saved in this computer's `/mcp`, for the inventory report.
+     *
+     * @returns Their summaries, or null when full computer access is off or the catalog cannot be read now
+     */
+    public async mcpServers(): Promise<readonly McpServerSummary[] | null> {
+        return (await this.#diagnostics?.mcpServers()) ?? null;
     }
     /** Durability or consent failures retire this owner and the connection that published it. */
     public get failed(): boolean {
@@ -489,6 +502,7 @@ export class ConnectorClientHost implements AsyncDisposable {
                 outcome: ConnectorHostOutcome.Failed,
                 resultJson: null,
                 errorCode: ConnectorHostErrorCode.AdmissionDenied,
+                ...ConnectorHostFailure.explain(caught),
             };
             activity?.finish(false, null);
             this.log?.record('host-operation-failed', {
@@ -535,11 +549,22 @@ export class ConnectorClientHost implements AsyncDisposable {
                 );
             }
             const argumentsValue: HostJsonObject = ConnectorClientHost.#arguments(argumentsJson);
-            const resultJson: string = await this.#tools.call(
-                permit.request.toolName,
-                argumentsValue,
-                observation?.binding,
-            );
+            const resultJson: string =
+                permit.request.toolName === ConnectorHostTool.ComputerInfo &&
+                ConnectorHostLogs.requested(argumentsValue) &&
+                this.#diagnostics !== null &&
+                this.#workspace !== null
+                    ? await this.#diagnostics.read(
+                          argumentsValue,
+                          this.#workspace,
+                          this.grant.profile.tools,
+                      )
+                    : await this.#tools.call(
+                          permit.request.toolName,
+                          argumentsValue,
+                          observation?.binding,
+                      );
+            this.#diagnostics?.observe(permit.request.toolName, argumentsValue, resultJson);
             response = ConnectorHostCodec.response({
                 outcome: ConnectorHostOutcome.Succeeded,
                 resultJson,
@@ -681,12 +706,18 @@ export class ConnectorClientHost implements AsyncDisposable {
             current.journalId !== this.grant.journalId ||
             current.profile.grantId !== permit.request.grantId ||
             current.profile.grantRevision !== permit.request.grantRevision ||
-            !current.profile.tools.includes(permit.request.toolName) ||
             permit.expiresAtMs <= BigInt(Date.now())
         ) {
             throw new HostOperationError(
                 ConnectorHostErrorCode.AdmissionDenied,
                 'Full-computer consent changed or expired before the operation',
+                true,
+            );
+        }
+        if (!current.profile.tools.includes(permit.request.toolName)) {
+            throw new HostOperationError(
+                ConnectorHostErrorCode.AdmissionDenied,
+                'This operation is not in the full computer approval on this computer. Approve the current tool list in /settings on that computer.',
                 true,
             );
         }

@@ -199,7 +199,9 @@ it.skipIf(process.platform !== 'win32')(
                 failure = error;
             }
             expect(failure).toBeInstanceOf(HostOperationError);
-            expect(ConnectorHostFailure.response(ConnectorHostTool.ProcessStart, failure)).toEqual({
+            expect(
+                ConnectorHostFailure.response(ConnectorHostTool.ProcessStart, failure),
+            ).toMatchObject({
                 outcome: 'failed',
                 errorCode: expected,
                 resultJson: null,

@@ -200,6 +200,7 @@ it.skipIf(process.platform !== 'linux')(
             outcome: Outcome.Failed,
             errorCode: ConnectorHostErrorCode.Unsupported,
             resultJson: null,
+            reason: 'Host observation support is inactive',
         });
         expect(factory).not.toHaveBeenCalled();
     },

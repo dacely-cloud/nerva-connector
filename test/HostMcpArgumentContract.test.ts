@@ -12,6 +12,7 @@ import type { HostWorkspace } from '../src/host/HostWorkspace.js';
 import type { HostJsonObject } from '../src/host/HostMcpProtocol.js';
 import { HostMcpWorkspaceTools } from '../src/host/HostMcpWorkspaceTools.js';
 import { ConnectorHostFailure } from '../src/runtime/ConnectorHostFailure.js';
+import { ConnectorHostCodec } from 'nerva-connector-protocol/protocol/ConnectorHostCodec.js';
 import { HostWorkspaceFixture } from './support/HostWorkspaceFixture.js';
 
 /** One argument-contract refusal: the tool, its arguments and the local message that names the field. */
@@ -118,7 +119,11 @@ it.each<ShapeCase>([
             outcome: 'failed',
             resultJson: null,
             errorCode: 'invalid-request',
+            reason: message,
         });
+        expect(
+            ConnectorHostCodec.response(JSON.parse(ConnectorHostCodec.encode(response))),
+        ).toEqual(response);
         expect(fixture.checks).toEqual([]);
         await expect(stat(join(fixture.directory, 'new.txt'))).rejects.toThrow();
     },
@@ -150,6 +155,8 @@ it('null stays an absent optional field, so a mode-exclusive launch still reache
             outcome: 'indeterminate',
             resultJson: null,
             errorCode: 'permission-denied',
+            reason: 'The operating system reported EACCES.',
+            detail: 'EACCES',
         });
     } finally {
         start.mockRestore();

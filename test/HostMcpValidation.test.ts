@@ -39,7 +39,9 @@ it.each<HostJsonObject>([
                 failure = caught;
             }
             expect(failure).toMatchObject({ code: 'invalid-request', definitive: true });
-            expect(ConnectorHostFailure.response(ConnectorHostTool.ProcessStart, failure)).toEqual({
+            expect(
+                ConnectorHostFailure.response(ConnectorHostTool.ProcessStart, failure),
+            ).toMatchObject({
                 outcome: 'failed',
                 resultJson: null,
                 errorCode: 'invalid-request',
@@ -85,7 +87,9 @@ it('a failure after invoking the operation owner retains uncertainty rather than
             65536,
             undefined,
         );
-        expect(ConnectorHostFailure.response(ConnectorHostTool.ProcessStart, failure)).toEqual({
+        expect(
+            ConnectorHostFailure.response(ConnectorHostTool.ProcessStart, failure),
+        ).toMatchObject({
             outcome: 'indeterminate',
             resultJson: null,
             errorCode: 'not-found',

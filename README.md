@@ -200,7 +200,7 @@ For Roblox Studio, open Studio on the paired Windows or Mac computer and enable 
 
 ### Sign in to an OAuth MCP server
 
-On the paired computer, open **`/mcp` → Add server** and paste the server URL or configuration. Select the saved server, choose **Sign in with browser**, and approve access in your browser. If the browser does not open, paste the local address shown in the terminal into a browser on the same computer. Then choose **Test connection** to list its tools. In Nexa chat, select that computer and ask Nexa to use the server's tools.
+On the paired computer, open **`/mcp` → Add server** and paste the server URL or configuration. Select the saved server, choose **Sign in with browser**, and approve access in your browser. If the browser does not open, paste the local address shown in the terminal into a browser on the same computer. Then choose **Test connection** to list its tools. In Nexa chat, select that computer and ask Nexa to use the server's tools. Nexa sees each saved server's name, transport and whether it is turned on without asking; it never receives the commands, addresses, headers or environment values from `/mcp`.
 
 Connector imports public OAuth client settings from VS Code's `oauth.clientId` and Copilot CLI's `oauthClientId` and `oauthScopes`. **Sign in with browser** uses the imported settings. For a client registered with an exact loopback callback, add `redirectUri` to the `oauth` object or enter it under **Sign in with OAuth options**. The options screen also accepts `scope`, `clientId` or `clientMetadataUrl`, and `callbackPort` as an alternative to `redirectUri`. The connector stores the credential on this computer, refreshes it before requests, and clears it when you choose **Sign out**.
 
@@ -271,8 +271,13 @@ On macOS and Linux, the account link and settings stay in `~/.local/share/nerva-
 
 ## Troubleshooting
 
-**A computer action failed or an app did not open.** Type `/log`. Failed native operations include their tool,
-failure reason and Windows error code when available. The log does not include typed text or screenshot bytes.
+**A computer action failed or an app did not open.** Nexa receives the connector's own reason with each failed
+operation, such as a missing window target or a rejected launch, and can read the recent connector log itself with
+`connector_logs` wherever full computer access allows reading files; no extra approval is needed. That log is
+redacted on this computer first: values that look like tokens, keys or passwords, and the environment and header
+values of servers saved in `/mcp`, are replaced with `[redacted]`. Type `/log` to see the same lines here. Failed
+native operations include their tool, failure reason and Windows error code when available. The log does not
+include typed text or screenshot bytes.
 An app is marked as opened only after its window is observed; missing, ambiguous and unconfirmed launches stay
 explicit. Windows application lookup also checks Start menu shortcuts, App Paths and installed-package entries.
 When the app is already running, Windows restores and focuses its existing window instead of starting a second

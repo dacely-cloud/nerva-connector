@@ -202,13 +202,13 @@ it.each<HostJsonObject>([
             code: ConnectorHostErrorCode.InvalidRequest,
             definitive: true,
         });
-        expect(ConnectorHostFailure.response(ConnectorHostTool.EnvironmentInspect, caught)).toEqual(
-            {
-                outcome: 'failed',
-                resultJson: null,
-                errorCode: 'invalid-request',
-            },
-        );
+        expect(
+            ConnectorHostFailure.response(ConnectorHostTool.EnvironmentInspect, caught),
+        ).toMatchObject({
+            outcome: 'failed',
+            resultJson: null,
+            errorCode: 'invalid-request',
+        });
         expect(workspace.checks).toEqual([]);
     },
 );
@@ -216,7 +216,9 @@ it.each<HostJsonObject>([
 it('environment inspection failures after admission remain definitive observations', (): void => {
     const native: NodeJS.ErrnoException = new Error('Private native details');
     native.code = 'EIO';
-    expect(ConnectorHostFailure.response(ConnectorHostTool.EnvironmentInspect, native)).toEqual({
+    expect(
+        ConnectorHostFailure.response(ConnectorHostTool.EnvironmentInspect, native),
+    ).toMatchObject({
         outcome: 'failed',
         resultJson: null,
         errorCode: 'operation-failed',

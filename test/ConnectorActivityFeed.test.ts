@@ -143,6 +143,12 @@ it('groups host tools into the expected kinds and names their subjects', (): voi
     for (const tool of Object.values(ConnectorHostTool)) {
         expect(describe(tool, {}).kind).toBe(expected[tool]);
     }
+    expect(describe(ConnectorHostTool.ComputerInfo, { connectorLogs: {} })).toEqual({
+        kind: ConnectorActivityKind.System,
+        title: 'Reading the connector log',
+        subject: '',
+    });
+    expect(describe(ConnectorHostTool.ComputerInfo, {}).title).toBe('Reading computer details');
     expect(describe(ConnectorHostTool.ApplicationOpen, { name: 'Firefox' })).toEqual({
         kind: ConnectorActivityKind.RunCommand,
         title: 'Opening an application',

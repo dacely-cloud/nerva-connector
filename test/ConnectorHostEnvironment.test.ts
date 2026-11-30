@@ -89,6 +89,7 @@ it.skipIf(process.platform !== 'linux')(
                 outcome: ConnectorHostOutcome.Failed,
                 resultJson: null,
                 errorCode: ConnectorHostErrorCode.InvalidRequest,
+                reason: 'programs[0] must not contain "/" or "\\"',
             });
             await host.acknowledge(fixture.acknowledgment(rejected), invalid.leaseId);
         } finally {
@@ -146,6 +147,7 @@ it.skipIf(process.platform !== 'linux')(
             outcome: ConnectorHostOutcome.Failed,
             resultJson: null,
             errorCode: ConnectorHostErrorCode.AdmissionDenied,
+            reason: 'This operation is not in the full computer approval on this computer. Approve the current tool list in /settings on that computer.',
         });
     },
     30000,

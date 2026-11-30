@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { ConnectorHostTool } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
+import { ConnectorHostLogs } from 'nerva-connector-protocol/protocol/ConnectorHostLogs.js';
 import { ConnectorActivityKind } from './ConnectorActivity.js';
 import { ConnectorActivityArguments } from './ConnectorActivityArguments.js';
 import { ConnectorActivityLaneOperation } from './ConnectorActivityLane.js';
@@ -270,10 +271,14 @@ export class ConnectorActivityDescription {
                 'Closing a web page',
                 '',
             ),
-        [ConnectorHostTool.ComputerInfo]: (): ConnectorActivityDescribed =>
+        [ConnectorHostTool.ComputerInfo]: (
+            args: ConnectorActivityArguments,
+        ): ConnectorActivityDescribed =>
             ConnectorActivityDescription.#entry(
                 ConnectorActivityKind.System,
-                'Reading computer details',
+                args.has(ConnectorHostLogs.field)
+                    ? 'Reading the connector log'
+                    : 'Reading computer details',
                 '',
             ),
         [ConnectorHostTool.EnvironmentInspect]: (

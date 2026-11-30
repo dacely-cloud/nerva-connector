@@ -5,7 +5,13 @@ import { ConnectorHostErrorCode } from 'nerva-connector-protocol/protocol/Connec
 
 /** A bounded native error can prove rejection before an operation had effects. */
 export class HostOperationError extends Error {
-    /** Use fixed diagnostic prose without command arguments or paths. The paired relay receives only the code and effect classification. */
+    /**
+     * Use fixed diagnostic prose without command arguments, paths, typed text, file contents or secrets.
+     *
+     * @remarks
+     * The message is the reason a failed paired response carries to Nexa, beside the code and effect classification,
+     * so the model and the person see why the operation failed. The cause stays local, in the connection log.
+     */
     public constructor(
         public readonly code: ConnectorHostErrorCode,
         message: string,
@@ -22,7 +28,7 @@ export class HostOperationError extends Error {
      * @remarks
      * Call this only where the connector itself established that nothing was attempted yet, such as validation or
      * a native lookup that failed before the effectful call. The public code follows the cause, which stays attached
-     * for the local log and never crosses the paired relay.
+     * for the local log and never crosses the paired relay; the message does, as the response's reason.
      *
      * @param cause - What was thrown before the effect
      * @param message - Fixed prose naming the refused step, without paths or command data

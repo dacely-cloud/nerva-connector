@@ -96,7 +96,7 @@ it('removing a path that does not exist, or a directory without recursive intent
     }
     expect(missing).toMatchObject({ code: 'not-found', definitive: true });
     expect(missing).toMatchObject({ cause: { code: 'ENOENT' } });
-    expect(ConnectorHostFailure.response(ConnectorHostTool.FileRemove, missing)).toEqual({
+    expect(ConnectorHostFailure.response(ConnectorHostTool.FileRemove, missing)).toMatchObject({
         outcome: 'failed',
         resultJson: null,
         errorCode: 'not-found',

@@ -52,6 +52,15 @@ export class ConnectorMcpCatalog {
 
     private constructor(public readonly directory: string) {}
 
+    /**
+     * The catalog of one signed host workspace, for reading only.
+     *
+     * @param directory - The default task directory of the current signed local approval
+     */
+    public static at(directory: string): ConnectorMcpCatalog {
+        return new ConnectorMcpCatalog(directory);
+    }
+
     /** Use the current signed local grant's default workspace, independently of the selected chat folder. */
     public static async open(configurationFile: string): Promise<ConnectorMcpCatalog> {
         const identity: ConnectorClientIdentity =

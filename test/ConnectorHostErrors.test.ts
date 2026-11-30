@@ -36,6 +36,8 @@ it('public codes never turn a possibly partial mutation into definitive failure 
         outcome: ConnectorHostOutcome.Failed,
         errorCode: ConnectorHostErrorCode.NotFound,
         resultJson: null,
+        reason: 'The operating system reported ENOENT.',
+        detail: 'ENOENT',
     });
     const changed: ConnectorHostResponse = ConnectorHostFailure.response(
         ConnectorHostTool.FileWrite,
@@ -130,6 +132,7 @@ it.skipIf(process.platform !== 'linux')(
             },
         ];
         let sequence: bigint = 0n;
+        const responses: ConnectorHostResponse[] = [];
         for (const entry of calls) {
             const permit: ConnectorHostPermit = fixture.permit(
                 grant,
@@ -142,18 +145,30 @@ it.skipIf(process.platform !== 'linux')(
                 permit.leaseId,
                 permit.expiresAtMs,
             );
-            expect(completion.response).toEqual({
+            expect(completion.response).toMatchObject({
                 outcome: ConnectorHostOutcome.Failed,
                 resultJson: null,
                 errorCode: entry.code,
             });
+            expect(completion.response.reason?.length).toBeGreaterThan(0);
+            expect(completion.responseHash).toBe(
+                ConnectorHostProof.responseHash(completion.response),
+            );
             expect(ConnectorHostCodec.encode(completion.response)).not.toContain('private');
+            responses.push(completion.response);
             expect(
                 (await host.execute(permit, permit.leaseId, permit.expiresAtMs)).response,
             ).toEqual(completion.response);
             await host.acknowledge(fixture.acknowledgment(completion), permit.leaseId);
         }
         expect(host.journal.snapshot.acknowledgedSequence).toBe(BigInt(calls.length));
+        expect(responses[6]).toMatchObject({
+            reason: 'Host removal path could not be examined',
+            detail: 'ENOENT',
+        });
+        expect(responses[7]?.reason).toBe(
+            'stdoutOffset must be a decimal integer string such as "0", not a JSON number',
+        );
         expect(await readFile(join(fixture.tasks, 'existing.txt'), 'utf8')).toBe('keep');
         const failures: readonly Readonly<Record<string, unknown>>[] = (
             await log.recent(50)
