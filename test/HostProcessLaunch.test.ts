@@ -204,6 +204,64 @@ it.skipIf(process.platform !== 'win32')(
                 errorCode: expected,
                 resultJson: null,
             });
+            expect(failure instanceof Error ? failure.message : '').toMatch(
+                /^Windows rejected process creation: CreateProcess: Win32 error [1-9][0-9]*$/u,
+            );
+        }
+    },
+);
+
+it.skipIf(process.platform !== 'win32')(
+    'Windows PowerShell, cmd and System32 executables with arguments run through the native job',
+    async (): Promise<void> => {
+        await using fixture: HostWorkspaceFixture = await HostWorkspaceFixture.create();
+        const systemRoot: string | undefined = process.env['SystemRoot'];
+        if (systemRoot === undefined) {
+            throw new Error('Windows SystemRoot is required');
+        }
+        const runs: readonly (readonly [HostProcessRequest, string])[] = [
+            [
+                {
+                    ...command(),
+                    executable: null,
+                    arguments: [],
+                    shell: 'powershell',
+                    command: "[Console]::Out.Write('ps ' + (20 + 22))",
+                },
+                'ps 42',
+            ],
+            [
+                {
+                    ...command(),
+                    executable: null,
+                    arguments: [],
+                    shell: 'cmd',
+                    command: 'echo cmd ok',
+                },
+                'cmd ok\r\n',
+            ],
+            [
+                {
+                    ...command(join(systemRoot, 'System32', 'cmd.exe')),
+                    arguments: ['/d', '/c', 'echo argv ok'],
+                },
+                'argv ok\r\n',
+            ],
+            [
+                {
+                    ...command(join(systemRoot, 'System32', 'where.exe')),
+                    arguments: ['/q', 'cmd.exe'],
+                },
+                '',
+            ],
+        ];
+        for (const [request, expected] of runs) {
+            const started: HostProcessSnapshot = await fixture.host.start(request);
+            const result: HostProcessSnapshot = await completed(fixture, started.processId);
+            expect(result.failure).toBeNull();
+            expect(result.exitCode).toBe(0);
+            expect(result.stdout.bytes.toString('utf8')).toBe(expected);
+            await fixture.host.release(started.processId);
         }
     },
 );

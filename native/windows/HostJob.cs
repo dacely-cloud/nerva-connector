@@ -20,10 +20,14 @@ internal sealed class NexaConnectorHostCreateException : InvalidOperationExcepti
 {
     internal readonly uint NativeError;
 
-    internal NexaConnectorHostCreateException(uint error)
+    /// <summary>The fixed launch step that refused creation: CreateProcess itself or a preceding command check.</summary>
+    internal readonly string Step;
+
+    internal NexaConnectorHostCreateException(uint error, string step = "CreateProcess")
         : base("host-process-create-failed")
     {
         NativeError = error;
+        Step = step;
     }
 
     internal string ErrorCode
@@ -68,6 +72,19 @@ internal sealed class NexaConnectorHostCreateException : InvalidOperationExcepti
     }
 }
 
+/// <summary>A failed Win32 step before CreateProcess keeps its fixed step name and the immediate Win32 error code.</summary>
+internal sealed class NexaConnectorHostStepException : InvalidOperationException
+{
+    internal readonly uint NativeError;
+
+    /// <summary>Construct directly after the failing call so the thread's last Win32 error is still that call's.</summary>
+    internal NexaConnectorHostStepException(string step)
+        : base(step)
+    {
+        NativeError = unchecked((uint)Marshal.GetLastWin32Error());
+    }
+}
+
 /// <summary>One serialized owner launches a root inside its job before code executes and observes actual job emptiness.</summary>
 internal sealed partial class NexaConnectorHostJob : IDisposable
 {
@@ -88,13 +105,16 @@ internal sealed partial class NexaConnectorHostJob : IDisposable
         job = CreateJobObjectW(IntPtr.Zero, null);
         if (job == null || job.IsInvalid)
         {
-            throw Invalid();
+            throw new NexaConnectorHostStepException("job-create");
         }
         JobLimits limits = new JobLimits { Basic = new JobBasicLimits { Flags = 0x2000 } };
         if (!SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf(typeof(JobLimits))))
         {
+            NexaConnectorHostStepException failed = new NexaConnectorHostStepException(
+                "job-limits"
+            );
             job.Dispose();
-            throw Invalid();
+            throw failed;
         }
     }
 
@@ -156,7 +176,7 @@ internal sealed partial class NexaConnectorHostJob : IDisposable
             attributes = Marshal.AllocHGlobal(checked((int)size.ToUInt64()));
             if (!InitializeProcThreadAttributeList(attributes, 2, 0, ref size))
             {
-                throw Invalid();
+                throw new NexaConnectorHostStepException("attribute-list");
             }
             initialized = true;
             jobs = Marshal.AllocHGlobal(IntPtr.Size);
@@ -173,7 +193,7 @@ internal sealed partial class NexaConnectorHostJob : IDisposable
                 )
             )
             {
-                throw Invalid();
+                throw new NexaConnectorHostStepException("attribute-job");
             }
             StartupEx startup = new StartupEx { Attributes = attributes };
             startup.Startup.Size = Marshal.SizeOf(typeof(StartupEx));
@@ -191,7 +211,7 @@ internal sealed partial class NexaConnectorHostJob : IDisposable
                     )
                 )
                 {
-                    throw Invalid();
+                    throw new NexaConnectorHostStepException("attribute-console");
                 }
                 startup.Startup.Flags = 0x100;
             }
@@ -218,7 +238,7 @@ internal sealed partial class NexaConnectorHostJob : IDisposable
                     )
                 )
                 {
-                    throw Invalid();
+                    throw new NexaConnectorHostStepException("attribute-handles");
                 }
                 startup.Startup.Flags = 0x100;
                 startup.Startup.Input = inheritedHandles[0].DangerousGetHandle();
@@ -250,14 +270,23 @@ internal sealed partial class NexaConnectorHostJob : IDisposable
                 throw new NexaConnectorHostCreateException(createError);
             }
             bool member;
-            if (!IsProcessInJob(process, job, out member) || !member)
+            if (!IsProcessInJob(process, job, out member))
             {
-                throw Invalid();
+                throw new NexaConnectorHostStepException("job-membership");
+            }
+            if (!member)
+            {
+                throw new InvalidOperationException("job-membership-missing");
             }
             cancellation.ThrowIfCancellationRequested();
-            if (ResumeThread(thread) != 1)
+            uint suspended = ResumeThread(thread);
+            if (suspended == UInt32.MaxValue)
             {
-                throw Invalid();
+                throw new NexaConnectorHostStepException("resume-thread");
+            }
+            if (suspended != 1)
+            {
+                throw new InvalidOperationException("resume-thread-count");
             }
         }
         catch

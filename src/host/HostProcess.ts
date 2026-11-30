@@ -482,10 +482,7 @@ export class HostProcess implements AsyncDisposable {
         this.#startup.failed(
             new HostOperationError(
                 result.errorCode,
-                'Windows rejected process creation' +
-                    (result.nativeError === null
-                        ? ''
-                        : ' (Win32 ' + result.nativeError.toString() + ')'),
+                'Windows rejected process creation: ' + result.reason,
                 true,
             ),
         );

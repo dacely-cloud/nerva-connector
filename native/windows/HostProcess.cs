@@ -225,7 +225,92 @@ public static partial class NexaConnectorHostProcess
                 : "operation-failed"
             },
             { "nativeError", create != null ? (object)create.NativeError : null },
+            { "reason", RejectionReason(error) },
         };
+    }
+
+    /// <summary>Names why creation was refused without command text, arguments, paths or environment values.</summary>
+    /// <remarks>Fixed step tokens and Win32 codes come from this program. Runtime binding failures name only code
+    /// (types and members). Any other exception contributes its type and HRESULT, never its message.</remarks>
+    internal static string RejectionReason(Exception error)
+    {
+        NexaConnectorHostCreateException create = error as NexaConnectorHostCreateException;
+        if (create != null)
+        {
+            return create.Step
+                + ": Win32 error "
+                + create.NativeError.ToString(CultureInfo.InvariantCulture);
+        }
+        NexaConnectorHostStepException step = error as NexaConnectorHostStepException;
+        if (step != null)
+        {
+            return step.Message
+                + ": Win32 error "
+                + step.NativeError.ToString(CultureInfo.InvariantCulture);
+        }
+        if (error is OperationCanceledException)
+        {
+            return "canceled";
+        }
+        if (error is InvalidOperationException && IsToken(error.Message))
+        {
+            return error.Message;
+        }
+        Exception cause = error;
+        while (cause is TypeInitializationException && cause.InnerException != null)
+        {
+            cause = cause.InnerException;
+        }
+        string site =
+            cause.TargetSite == null || cause.TargetSite.DeclaringType == null
+                ? ""
+                : " in " + cause.TargetSite.DeclaringType.Name + "." + cause.TargetSite.Name;
+        string detail =
+            cause is MissingMemberException || cause is TypeLoadException
+                ? ": " + cause.Message
+                : " (HRESULT 0x" + cause.HResult.ToString("x8", CultureInfo.InvariantCulture) + ")";
+        return Bounded(cause.GetType().Name + site + detail);
+    }
+
+    private static bool IsToken(string value)
+    {
+        if (String.IsNullOrEmpty(value) || value.Length > 64)
+        {
+            return false;
+        }
+        foreach (char character in value)
+        {
+            if (
+                !(
+                    (character >= 'a' && character <= 'z')
+                    || (character >= '0' && character <= '9')
+                    || character == '-'
+                )
+            )
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>Printable ASCII only; characters the JSON writer expands to six bytes become a backtick, so the frame stays bounded.</summary>
+    private static string Bounded(string value)
+    {
+        StringBuilder result = new StringBuilder(Math.Min(value.Length, 256));
+        foreach (char character in value)
+        {
+            if (result.Length == 256)
+            {
+                break;
+            }
+            result.Append(
+                character < ' ' || character > '~' ? '?'
+                : "\"'<>&".IndexOf(character) >= 0 ? '`'
+                : character
+            );
+        }
+        return result.ToString();
     }
 
     private static void Send(Stream channel, Dictionary<string, object> value)

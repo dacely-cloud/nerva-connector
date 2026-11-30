@@ -21,17 +21,18 @@ export class WindowsRuntimeQualification {
         'WindowsStateOwner.test.ts': 2,
         'PairedStateMigration.test.ts': 2,
         'ConnectorLogout.test.ts': 6,
-        'HostProcessLaunch.test.ts': 4,
+        'HostProcessLaunch.test.ts': 5,
         'HostProcessLifetime.test.ts': 6,
         'WindowsHostTerminal.real.test.ts': 2,
         'HostHttp.test.ts': 12,
         'WindowsHostMcp.real.test.ts': 7,
         'WindowsHostWorkspace.real.test.ts': 3,
         'ConnectorDesktopReceipt.test.ts': 2,
+        'WindowsFrameworkBinding.real.test.ts': 1,
     };
     static readonly #maximumCasesPerSuite: number = 256;
 
-    /** These assertions exercise actual native owners, ConPTY, isolated IP-pinned TLS and persistent stdio MCP. */
+    /** These assertions exercise actual native owners, ConPTY, isolated IP-pinned TLS, persistent stdio MCP and Framework binding of the shipped helpers. */
     public static readonly nativeCases: Readonly<Record<string, readonly string[]>> = {
         'ConnectorDesktopReceipt.test.ts': [
             'a maximum inline image survives encrypted completion, process replacement and exact acknowledgment without capturing twice',
@@ -41,6 +42,7 @@ export class WindowsRuntimeQualification {
             'resolves a paired MCP credential after authorization and passes it only to the owned child',
             'Windows native creation acknowledges absolute and PATH executables and preserves literal arguments',
             'Windows missing and invalid executable failures are definitive only after native no-create cleanup',
+            'Windows PowerShell, cmd and System32 executables with arguments run through the native job',
         ],
         'HostProcessLifetime.test.ts': [
             'Windows keeps a launcher-descendant job alive after root exit and observes its eventual empty state',
@@ -72,6 +74,9 @@ export class WindowsRuntimeQualification {
             'actual Windows PATH and PATHEXT resolve a vendor MCP shim without changing structured arguments',
             'actual Windows bare npx command launches a stdio MCP peer offline',
             'actual Windows batch launch rejects expansion syntax before creating the owned root',
+        ],
+        'WindowsFrameworkBinding.real.test.ts': [
+            'actual .NET Framework JIT binds every method of the built host and state helpers',
         ],
         'WindowsHostWorkspace.real.test.ts': [
             'actual Windows host workspace preserves binary files, snapshots, digest and atomic publication',

@@ -9,10 +9,13 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
-import { HostProcessWindowsProtocol } from '../src/host/HostProcessWindowsProtocol.js';
+import {
+    HostProcessWindowsProtocol,
+    type HostProcessWindowsFrame,
+} from '../src/host/HostProcessWindowsProtocol.js';
 
 it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/mcs'))(
-    'actual C# creation failures preserve exact bounded Win32 codes across the private TypeScript decoder',
+    'actual C# creation failures preserve exact bounded Win32 codes and non-secret reasons across the private TypeScript decoder',
     async (): Promise<void> => {
         const directory: string = await mkdtemp(join(homedir(), '.nerva-host-process-native-'));
         try {
@@ -41,13 +44,30 @@ it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/mcs'))(
                 execFile,
             )('/usr/bin/mono', [executable], options);
             const lines: readonly string[] = output.stdout.toString().trim().split(/\r?\n/u);
-            expect(lines).toHaveLength(22);
+            expect(lines).toHaveLength(28);
+            const reasons: string[] = [];
             for (const line of lines) {
                 const raw: unknown = JSON.parse(line);
-                expect(
-                    HostProcessWindowsProtocol.decode(raw, '00000000-0000-0000-0000-000000000000'),
-                ).toMatchObject({ kind: 'launch-rejected' });
+                const frame: HostProcessWindowsFrame = HostProcessWindowsProtocol.decode(
+                    raw,
+                    '00000000-0000-0000-0000-000000000000',
+                );
+                if (frame.kind !== 'launch-rejected') {
+                    throw new Error('Expected a native launch rejection');
+                }
+                reasons.push(frame.reason);
             }
+            expect(reasons).toEqual(
+                expect.arrayContaining([
+                    'CreateProcess: Win32 error 2',
+                    'canceled',
+                    'batch-command: Win32 error 87',
+                    'launch-contract',
+                    'MissingMethodException: Method not found: `System.String[] System.String.Split(Char, System.StringSplitOptions)`.',
+                    'IOException (HRESULT 0x80131620)',
+                ]),
+            );
+            expect(reasons.join('\n')).not.toContain('private');
             expect(output.stderr.toString()).toBe('');
         } finally {
             await rm(directory, { recursive: true, force: true });

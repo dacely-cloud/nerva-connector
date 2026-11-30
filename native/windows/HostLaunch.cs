@@ -156,7 +156,7 @@ public static partial class NexaConnectorHostProcess
                 IntPtr self = GetCurrentProcess();
                 if (!DuplicateHandle(self, GetStdHandle(-10), self, out input, 0, true, 2))
                 {
-                    throw new InvalidOperationException("stdin-duplicate");
+                    throw new NexaConnectorHostStepException("stdin-duplicate");
                 }
                 SecurityAttributes security = new SecurityAttributes
                 {
@@ -170,7 +170,7 @@ public static partial class NexaConnectorHostProcess
                     || !SetHandleInformation(errorRead, 1, 0)
                 )
                 {
-                    throw new InvalidOperationException("output-pipes");
+                    throw new NexaConnectorHostStepException("output-pipes");
                 }
                 stdout = new HostOutputPump(outputRead, Console.OpenStandardOutput());
                 outputRead = null;

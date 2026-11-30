@@ -93,7 +93,12 @@ public static class WindowsHostProcessFixture
             NexaConnectorHostCreateException error = new NexaConnectorHostCreateException(
                 errors[index]
             );
-            if (error.NativeError != errors[index] || error.ErrorCode != expected[index])
+            if (
+                error.NativeError != errors[index]
+                || error.ErrorCode != expected[index]
+                || NexaConnectorHostProcess.RejectionReason(error)
+                    != "CreateProcess: Win32 error " + errors[index]
+            )
             {
                 throw new InvalidOperationException("process-create-error-contract");
             }
@@ -110,11 +115,84 @@ public static class WindowsHostProcessFixture
             "00000000-0000-0000-0000-000000000000",
             new OperationCanceledException()
         );
-        if ((string)canceled["errorCode"] != "canceled" || canceled["nativeError"] != null)
+        if (
+            (string)canceled["errorCode"] != "canceled"
+            || canceled["nativeError"] != null
+            || (string)canceled["reason"] != "canceled"
+        )
         {
             throw new InvalidOperationException("process-cancel-contract");
         }
         Console.WriteLine(json.Serialize(canceled));
+        Reason(
+            json,
+            new NexaConnectorHostCreateException(87, "batch-command"),
+            "invalid-request",
+            "batch-command: Win32 error 87"
+        );
+        Reason(
+            json,
+            new InvalidOperationException("launch-contract"),
+            "operation-failed",
+            "launch-contract"
+        );
+        Reason(
+            json,
+            new MissingMethodException(
+                "Method not found: 'System.String[] System.String.Split(Char, System.StringSplitOptions)'."
+            ),
+            "operation-failed",
+            "MissingMethodException: Method not found: `System.String[] System.String.Split(Char, System.StringSplitOptions)`."
+        );
+        Reason(
+            json,
+            new TypeInitializationException(
+                "NexaConnectorHostBatchCommand",
+                new TypeLoadException("Could not load type 'Missing' <\u00e9>")
+            ),
+            "operation-failed",
+            "TypeLoadException: Could not load type `Missing` `?`"
+        );
+        Reason(
+            json,
+            new System.IO.IOException("C:\\Users\\private\\secret.txt is locked"),
+            "operation-failed",
+            "IOException (HRESULT 0x80131620)"
+        );
+        Reason(
+            json,
+            new InvalidOperationException("The path C:\\Users\\private was not accepted"),
+            "operation-failed",
+            "InvalidOperationException (HRESULT 0x80131509)"
+        );
+        string bounded = NexaConnectorHostProcess.RejectionReason(
+            new MissingFieldException(new String('\'', 400))
+        );
+        if (bounded.Length != 256 || bounded.IndexOf('\'') >= 0)
+        {
+            throw new InvalidOperationException("process-reason-bound-contract");
+        }
+    }
+
+    /// <summary>Each reason names only code-owned text and fits the private frame after JSON escaping.</summary>
+    private static void Reason(
+        JavaScriptSerializer json,
+        Exception error,
+        string code,
+        string reason
+    )
+    {
+        Dictionary<string, object> rejected = NexaConnectorHostProcess.Rejection(
+            "00000000-0000-0000-0000-000000000000",
+            error
+        );
+        if ((string)rejected["errorCode"] != code || (string)rejected["reason"] != reason)
+        {
+            throw new InvalidOperationException(
+                "process-reason-contract " + (string)rejected["reason"]
+            );
+        }
+        Console.WriteLine(json.Serialize(rejected));
     }
 }
 

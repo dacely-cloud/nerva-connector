@@ -26,6 +26,8 @@ export interface HostProcessWindowsRejectedFrame {
     readonly kind: typeof HostProcessWindowsFrameKind.LaunchRejected;
     readonly errorCode: ConnectorHostErrorCode;
     readonly nativeError: number | null;
+    /** The refusing launch step and its Win32 code, or the runtime fault, as printable ASCII without command data. */
+    readonly reason: string;
 }
 /** A root exit can arrive while the job still contains GUI descendants. */
 export interface HostProcessWindowsReportFrame {
@@ -59,6 +61,7 @@ export class HostProcessWindowsProtocol {
             'treeRunning',
             'stdoutFinalBytes',
             'stderrFinalBytes',
+            'reason',
         ]);
         if (frame['token'] !== token) {
             throw new Error('Invalid Windows host process token');
@@ -72,7 +75,7 @@ export class HostProcessWindowsProtocol {
             return { kind: frame['kind'] };
         }
         if (frame['kind'] === HostProcessWindowsFrameKind.LaunchRejected) {
-            Boundary.record(raw, ['token', 'kind', 'errorCode', 'nativeError']);
+            Boundary.record(raw, ['token', 'kind', 'errorCode', 'nativeError', 'reason']);
             const errorCode: ConnectorHostErrorCode | undefined = [
                 ConnectorHostErrorCode.NotFound,
                 ConnectorHostErrorCode.PermissionDenied,
@@ -84,17 +87,25 @@ export class HostProcessWindowsProtocol {
                 ConnectorHostErrorCode.OperationFailed,
             ].find((code: ConnectorHostErrorCode): boolean => code === frame['errorCode']);
             const nativeError: unknown = frame['nativeError'];
+            const reason: unknown = frame['reason'];
             if (
                 errorCode === undefined ||
                 (nativeError !== null &&
                     (typeof nativeError !== 'number' ||
                         !Number.isSafeInteger(nativeError) ||
                         nativeError < 0 ||
-                        nativeError > 4294967295))
+                        nativeError > 4294967295)) ||
+                typeof reason !== 'string' ||
+                !/^[\x20-\x7e]{1,256}$/u.test(reason)
             ) {
                 throw new Error('Invalid Windows launch rejection');
             }
-            return { kind: HostProcessWindowsFrameKind.LaunchRejected, errorCode, nativeError };
+            return {
+                kind: HostProcessWindowsFrameKind.LaunchRejected,
+                errorCode,
+                nativeError,
+                reason,
+            };
         }
         if (frame['kind'] !== HostProcessWindowsFrameKind.Report) {
             throw new Error('Invalid Windows host report kind');

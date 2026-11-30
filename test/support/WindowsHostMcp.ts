@@ -43,6 +43,11 @@ export class WindowsHostMcp implements AsyncDisposable, HostWorkspaceAuthorizati
         command: 'cmd.exe',
         args: ['/c', '%LOCALAPPDATA%\\Roblox\\mcp.bat'],
     } as const;
+    /** The current Roblox Studio guide's entry: a compound cmd line that changes directory first. */
+    public static readonly robloxCommand = {
+        command: 'cmd.exe',
+        args: ['/c', 'cd /d %LOCALAPPDATA%\\Roblox && .\\mcp.bat'],
+    } as const;
     #workspace: HostWorkspace | null = null;
     #processId: string | null = null;
     #stdout: bigint = 0n;
@@ -109,8 +114,8 @@ export class WindowsHostMcp implements AsyncDisposable, HostWorkspaceAuthorizati
                     : fixture.robloxDirectory;
             switch (launch) {
                 case WindowsHostMcpLaunch.RobloxCommand:
-                    executable = 'cmd.exe';
-                    arguments_ = ['/c', 'cd /d %LOCALAPPDATA%\\Roblox && .\\mcp.bat'];
+                    executable = this.robloxCommand.command;
+                    arguments_ = this.robloxCommand.args;
                     break;
                 case WindowsHostMcpLaunch.RobloxPublished:
                     executable = this.robloxPublished.command;

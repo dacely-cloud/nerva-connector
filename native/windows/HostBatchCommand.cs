@@ -15,9 +15,16 @@ internal static class NexaConnectorHostBatchCommand
     private const uint InvalidArgument = 87;
     private const uint FilenameTooLong = 206;
     private const string DefaultExtensions = ".COM;.EXE;.BAT;.CMD";
+    private const string Step = "batch-command";
     private static readonly char[] CmdSeparators = { '&', '|', '<', '>', '(', ')', '^', '=', ',', ';' };
     private static readonly char[] InvalidPathCharacters = Path.GetInvalidPathChars();
     private static readonly char[] PathQualifiers = { '\\', '/', ':' };
+
+    // Explicit char[] arguments bind to .NET Framework overloads. Mono's compiler otherwise selects
+    // single-char overloads that exist only in Mono and newer .NET, and the whole method then fails
+    // to JIT on Windows with MissingMethodException.
+    private static readonly char[] ExtensionSeparator = { ';' };
+    private static readonly char[] PathQuote = { '"' };
 
     /// <summary>Resolve a single absolute batch operand before cmd parses its device-local path.</summary>
     internal static string ResolveInterpreterCommand(string executable, string[] arguments)
@@ -45,17 +52,17 @@ internal static class NexaConnectorHostBatchCommand
         }
         if (path.Length > PathLength)
         {
-            throw new NexaConnectorHostCreateException(FilenameTooLong);
+            throw new NexaConnectorHostCreateException(FilenameTooLong, Step);
         }
         // Resolve environment syntax exactly once; the batch launcher quotes the resulting path as data.
         string expanded = Environment.ExpandEnvironmentVariables(path);
         if (expanded.Length > PathLength)
         {
-            throw new NexaConnectorHostCreateException(FilenameTooLong);
+            throw new NexaConnectorHostCreateException(FilenameTooLong, Step);
         }
         if (expanded.IndexOfAny(InvalidPathCharacters) >= 0 || expanded.IndexOf('%') >= 0)
         {
-            throw new NexaConnectorHostCreateException(InvalidArgument);
+            throw new NexaConnectorHostCreateException(InvalidArgument, Step);
         }
         return Path.IsPathRooted(expanded) && Path.GetPathRoot(expanded).Length >= 3
             ? Resolve(expanded)
@@ -84,13 +91,15 @@ internal static class NexaConnectorHostBatchCommand
         string pathExt = Environment.GetEnvironmentVariable("PATHEXT");
         string[] extensions = explicitBatch
             ? new[] { String.Empty }
-            : (String.IsNullOrEmpty(pathExt) ? DefaultExtensions : pathExt).Split(';');
+            : (String.IsNullOrEmpty(pathExt) ? DefaultExtensions : pathExt).Split(
+                ExtensionSeparator
+            );
         string resolved = name.IndexOfAny(PathQualifiers) >= 0
             ? Find(Path.GetFullPath(name), extensions)
             : FindOnPath(name, extensions);
         if (resolved == null && explicitBatch)
         {
-            throw new NexaConnectorHostCreateException(FileNotFound);
+            throw new NexaConnectorHostCreateException(FileNotFound, Step);
         }
         return resolved;
     }
@@ -100,7 +109,7 @@ internal static class NexaConnectorHostBatchCommand
         string path = Environment.GetEnvironmentVariable("PATH") ?? String.Empty;
         foreach (string raw in path.Split(new[] { ';' }, 1025))
         {
-            string directory = raw.Trim('"');
+            string directory = raw.Trim(PathQuote);
             // Drive-relative and current-directory entries must never alter a bare batch command.
             if (
                 directory.Length < 3
@@ -163,7 +172,7 @@ internal static class NexaConnectorHostBatchCommand
         result.Append('"');
         if (result.Length > CmdLineLimit)
         {
-            throw new NexaConnectorHostCreateException(FilenameTooLong);
+            throw new NexaConnectorHostCreateException(FilenameTooLong, Step);
         }
         return result;
     }
@@ -179,7 +188,7 @@ internal static class NexaConnectorHostBatchCommand
                 || (Char.IsControl(character) && character != '\t')
             )
             {
-                throw new NexaConnectorHostCreateException(InvalidArgument);
+                throw new NexaConnectorHostCreateException(InvalidArgument, Step);
             }
         }
         result.Append(

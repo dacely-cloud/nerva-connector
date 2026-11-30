@@ -27,7 +27,41 @@ defaults:
         shell: cmd
 
 jobs:
+    mono:
+        # Releases compile the Windows helpers with Mono's mcs on Linux. mcs binds calls against Mono's class
+        # library, so the Windows job below must qualify these exact binaries, not a csc rebuild of the source.
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        defaults:
+            run:
+                shell: bash
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+              with:
+                  node-version: 26.12.1
+                  package-manager-cache: false
+            - run: |
+                  sudo apt-get update
+                  sudo apt-get install -y --no-install-recommends mono-mcs \
+                      libmono-system-web-extensions4.0-cil libmono-system-drawing4.0-cil \
+                      libmono-system-security4.0-cil
+            - run: npm ci --ignore-scripts --no-audit --no-fund
+            - run: npm run build:windows
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              with:
+                  name: windows-mono-helpers
+                  path: |
+                      build/nerva-connector-host.exe
+                      build/nerva-connector-host.json
+                      build/nerva-connector-state.exe
+                      build/nerva-connector-state.json
+                  if-no-files-found: error
+                  retention-days: 1
     state:
+        needs: mono
         runs-on: windows-2025
         timeout-minutes: 10
         steps:
@@ -41,7 +75,19 @@ jobs:
             - run: npm ci --ignore-scripts --no-audit --no-fund
             - run: npm run typecheck
             - run: npm run lint
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+              with:
+                  name: windows-mono-helpers
+                  path: mono-helpers
+            - name: Stage the Mono-compiled helpers that releases ship
+              run: |
+                  mkdir build || exit /b 1
+                  copy /b mono-helpers\nerva-connector-*.* build\ || exit /b 1
             - run: npm run build
+            - name: Require the build to keep the staged Mono-compiled helpers
+              run: |
+                  fc /b mono-helpers\nerva-connector-host.exe build\nerva-connector-host.exe || exit /b 1
+                  fc /b mono-helpers\nerva-connector-state.exe build\nerva-connector-state.exe || exit /b 1
             - name: Exercise Windows state discovery and legacy storage
               run: npx vitest run test/WindowsStateExecutable.test.ts
             - name: Exercise standalone and packaged MCP on Windows
@@ -52,11 +98,12 @@ jobs:
               run: npx vitest run test/WindowsInstaller.test.ts -t "custom installation directories"
             - name: Qualify native screen encoding, physical input and manual updates
               run: npx vitest run test/ConnectorDesktopFrame.test.ts test/HostDesktopCoordinates.test.ts test/HostApplication.test.ts test/HostDesktopDiagnostics.test.ts test/ConnectorUpdateCommand.test.ts --maxWorkers=1
-            - name: Exercise state, workspace files, environment, process ownership, ConPTY, HTTP and stdio MCP
+            - name: Exercise state, workspace files, environment, process ownership, ConPTY, HTTP, stdio MCP and Framework binding
               env:
                   NERVA_WINDOWS_TERMINAL_SMOKE: '1'
                   NERVA_WINDOWS_MCP_SMOKE: '1'
                   NERVA_WINDOWS_WORKSPACE_SMOKE: '1'
+                  NERVA_WINDOWS_BINDING_AUDIT: '1'
               run: |
                   if not exist "%ProgramFiles%\OpenSSL\bin\openssl.exe" exit /b 1
                   set "PATH=%ProgramFiles%\OpenSSL\bin;%PATH%"
@@ -65,6 +112,7 @@ jobs:
                   test/HostProcessLaunch.test.ts test/HostProcessLifetime.test.ts test/WindowsHostTerminal.real.test.ts ^
                   test/HostHttp.test.ts test/WindowsHostMcp.real.test.ts ^
                   test/WindowsHostWorkspace.real.test.ts test/ConnectorDesktopReceipt.test.ts ^
+                  test/WindowsFrameworkBinding.real.test.ts ^
                   --maxWorkers=1 --testTimeout=60000 --hookTimeout=30000 ^
                   --reporter=json --outputFile=build/windows-state-validation.json
             - name: Require actual Windows cases without skips

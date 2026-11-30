@@ -88,12 +88,14 @@ it('launch decisions reject private diagnostics, unknown categories and unsafe n
         kind: 'launch-rejected',
         errorCode: 'not-found',
         nativeError: 2,
+        reason: 'CreateProcess: Win32 error 2',
     };
     expect(HostProcessWindowsProtocol.decode({ token, kind: 'started' }, token)).toEqual({
         kind: 'started',
     });
     expect(HostProcessWindowsProtocol.decode(valid, token)).toMatchObject({
         errorCode: 'not-found',
+        reason: 'CreateProcess: Win32 error 2',
     });
     for (const raw of [
         { ...valid, errorCode: 'already-exists' },
@@ -101,6 +103,11 @@ it('launch decisions reject private diagnostics, unknown categories and unsafe n
         { ...valid, nativeError: 1.5 },
         { ...valid, nativeError: 4294967296 },
         { ...valid, nativeError: undefined },
+        { ...valid, reason: undefined },
+        { ...valid, reason: '' },
+        { ...valid, reason: 'line\nbreak' },
+        { ...valid, reason: 'é' },
+        { ...valid, reason: 'x'.repeat(257) },
         { ...valid, diagnostic: 'private/path' },
         { ...valid, token: 'wrong' },
         { token, kind: 'started', nativeError: 0 },

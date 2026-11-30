@@ -33,12 +33,17 @@ async function exercise(
 ): Promise<void> {
     const originalLocal: string | undefined = process.env['LOCALAPPDATA'];
     await using fixture: WindowsHostMcp = await WindowsHostMcp.create(launch, arguments_);
-    if (launch === WindowsHostMcpLaunch.RobloxPublished) {
+    if (
+        launch === WindowsHostMcpLaunch.RobloxPublished ||
+        launch === WindowsHostMcpLaunch.RobloxCommand
+    ) {
         const servers = ConnectorMcpCatalog.parse(
             JSON.stringify({
                 mcpServers: {
                     Roblox_Studio: {
-                        ...WindowsHostMcp.robloxPublished,
+                        ...(launch === WindowsHostMcpLaunch.RobloxPublished
+                            ? WindowsHostMcp.robloxPublished
+                            : WindowsHostMcp.robloxCommand),
                         env: fixture.studioEnvironment,
                     },
                 },
