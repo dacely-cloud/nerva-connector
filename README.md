@@ -162,6 +162,8 @@ For example, paste this configuration after selecting the computer running the s
 }
 ```
 
+You can paste OpenCode’s `mcp.servers` section directly, including command arrays, disabled servers, protocol preferences, and startup, catalog, and execution timeouts. Relative working directories use the selected workspace. For HTTP credentials already in the connector’s environment, use a header value such as `Bearer {env:MCP_TOKEN}`, `Bearer ${env:MCP_TOKEN}`, or `Bearer ${MCP_TOKEN}`. The connector expands the value when it sends the request.
+
 For Roblox Studio, open Studio on the paired Windows or Mac computer and enable Studio as an MCP server under **Assistant → Manage MCP Servers**. Copy the configuration for that computer from the [Roblox Studio MCP guide](https://create.roblox.com/docs/studio/mcp). On Linux, use an MCP server with a Linux executable, or select a Windows or Mac connector to use Studio remotely.
 
 ### Use Nerva Connector as an MCP server in another client

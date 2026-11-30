@@ -33,7 +33,15 @@ class HostBridgeTestPipe {
             if (newline >= 0) {
                 const raw: unknown = JSON.parse(this.#output.slice(0, newline));
                 this.#output = this.#output.slice(newline + 1);
-                return Boundary.record(raw, ['id', 'kind', 'status', 'headers', 'body', 'data']);
+                return Boundary.record(raw, [
+                    'id',
+                    'kind',
+                    'status',
+                    'headers',
+                    'body',
+                    'data',
+                    'code',
+                ]);
             }
             const snapshot: HostProcessSnapshot = await this.fixture.host.output(
                 this.processId,
@@ -77,7 +85,7 @@ it('uses the retained host process for concurrent HTTP, bounds pulls, and cancel
             shell: null,
             command: null,
             directory: null,
-            environment: {},
+            environment: { NERVA_MCP_FIXTURE_TOKEN: 'selected-connector' },
             timeoutMs: 10000,
         });
         const pipe: HostBridgeTestPipe = new HostBridgeTestPipe(fixture, start.processId);
@@ -100,7 +108,10 @@ it('uses the retained host process for concurrent HTTP, bounds pulls, and cancel
             kind: 'open',
             url: origin + '/call',
             method: 'POST',
-            headers: [['authorization', 'Bearer fixture']],
+            headers: [['authorization', 'Bearer {env:NERVA_MCP_FIXTURE_TOKEN}']],
+            headerEnvironment: {
+                authorization: ['Bearer ', { name: 'NERVA_MCP_FIXTURE_TOKEN' }],
+            },
             body: '{}',
         });
         const head: Readonly<Record<string, unknown>> = await pipe.receive();
@@ -109,7 +120,7 @@ it('uses the retained host process for concurrent HTTP, bounds pulls, and cancel
             kind: 'head',
             status: 200,
         });
-        expect(head['headers']).toContainEqual(['x-received-token', 'Bearer fixture']);
+        expect(head['headers']).toContainEqual(['x-received-token', 'Bearer selected-connector']);
         let text: string = '';
         for (;;) {
             await pipe.send({ id: 2, kind: 'pull' });
@@ -127,6 +138,18 @@ it('uses the retained host process for concurrent HTTP, bounds pulls, and cancel
             text += bytes.toString('utf8');
         }
         expect(text).toBe(body);
+        await pipe.send({
+            id: 3,
+            kind: 'open',
+            url: origin + '/call',
+            method: 'GET',
+            headers: [['authorization', '{env:NERVA_NOT_SET_IN_MCP_FIXTURE}']],
+            body: null,
+            headerEnvironment: {
+                authorization: [{ name: 'NERVA_NOT_SET_IN_MCP_FIXTURE' }],
+            },
+        });
+        expect(await pipe.receive()).toEqual({ id: 3, kind: 'error', code: 'environment' });
         await pipe.send({ id: 1, kind: 'cancel' });
         await streamClosed.promise;
         await fixture.host.stop(start.processId);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { ExecutionMachineBoundary as MachineBoundary } from 'nerva-connector-protocol/execution/ExecutionMachineBoundary.js';
+import { HostMcpHeaderEnvironment } from './HostMcpHeaderEnvironment.ts';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
 
 interface HostMcpRequest {
@@ -72,6 +73,7 @@ export class HostMcpHttpBridge {
             'url',
             'method',
             'headers',
+            'headerEnvironment',
             'body',
         ]);
         const id: unknown = message['id'];
@@ -126,6 +128,12 @@ export class HostMcpHttpBridge {
                 MachineBoundary.text(entries[0], 256),
                 MachineBoundary.text(entries[1], 16384),
             );
+        }
+        try {
+            HostMcpHeaderEnvironment.apply(headers, message['headerEnvironment']);
+        } catch {
+            void this.#send(JSON.stringify({ id, kind: 'error', code: 'environment' }));
+            return;
         }
         const request: HostMcpRequest = {
             abort: new AbortController(),
