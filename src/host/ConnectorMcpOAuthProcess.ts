@@ -66,7 +66,13 @@ export class ConnectorMcpOAuthProcess {
                 const url: URL = HostMcpOAuthOptions.url(
                     Boundary.text(fields['authorizationUrl'], 16384),
                 );
-                if (opened || notify === undefined) {
+                if (
+                    opened ||
+                    notify === undefined ||
+                    url.protocol !== 'http:' ||
+                    url.hostname !== '127.0.0.1' ||
+                    url.port === ''
+                ) {
                     throw new Error('Unexpected OAuth browser request');
                 }
                 opened = true;

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -13,6 +14,12 @@ import type { HostMcpOAuthLogin } from './HostMcpOAuthOptions.ts';
 
 export type HostMcpOAuthAuthorization = (url: URL) => void;
 
+/** Browser entry on the callback listener and its fixed authorization destination. */
+export interface HostMcpOAuthBrowser {
+    readonly entry: URL;
+    readonly authorization: URL;
+}
+
 /** The device runs the browser authorization-code flow and refreshes before dispatching a tool. */
 export class HostMcpOAuth {
     readonly #store: HostMcpOAuthStore;
@@ -24,7 +31,7 @@ export class HostMcpOAuth {
     public async login(
         options: HostMcpOAuthLogin,
         signal: AbortSignal,
-        notify: HostMcpOAuthAuthorization,
+        notify: (browser: HostMcpOAuthBrowser) => void,
     ): Promise<void> {
         const metadata: HostMcpOAuthMetadata = await HostMcpOAuthDiscovery.discover(
             this.#store.url,
@@ -35,9 +42,10 @@ export class HostMcpOAuth {
         const received: PromiseWithResolvers<URLSearchParams> =
             Promise.withResolvers<URLSearchParams>();
         void received.promise.catch((): void => undefined);
+        let browser: HostMcpOAuthBrowser | null = null;
         const listener: Server = createServer(
             (request: IncomingMessage, response: ServerResponse): void => {
-                this.#callback(request, response, state, metadata.server, received);
+                this.#callback(request, response, state, metadata.server, received, browser);
             },
         );
         try {
@@ -74,7 +82,11 @@ export class HostMcpOAuth {
                 authorization.searchParams.set(name, value);
             }
             signal.throwIfAborted();
-            notify(authorization);
+            browser = {
+                entry: new URL('/s/' + randomBytes(16).toString('base64url'), redirect),
+                authorization,
+            };
+            notify(browser);
             const callbackSignal: AbortSignal = AbortSignal.any([
                 signal,
                 AbortSignal.timeout(300000),
@@ -236,17 +248,29 @@ export class HostMcpOAuth {
         state: string,
         authority: oauth.AuthorizationServer,
         received: PromiseWithResolvers<URLSearchParams>,
+        browser: HostMcpOAuthBrowser | null,
     ): void {
         const address: string | undefined = request.socket.localAddress;
         const host: string = '127.0.0.1:' + (request.socket.localPort?.toString() ?? '');
-        const url: URL | null = URL.parse(request.url ?? '', 'http://' + host);
+        const origin: string = 'http://' + host;
+        const url: URL | null = URL.parse(request.url ?? '', origin);
         response.setHeader('cache-control', 'no-store');
         response.setHeader('content-type', 'text/plain; charset=utf-8');
+        response.setHeader('referrer-policy', 'no-referrer');
         if (
             address !== '127.0.0.1' ||
             request.headers.host !== host ||
             request.method !== 'GET' ||
-            url?.host !== host ||
+            url?.origin !== origin
+        ) {
+            response.writeHead(400).end('Invalid MCP sign-in request.\n');
+            return;
+        }
+        if (browser !== null && url.href === browser.entry.href) {
+            response.writeHead(303, { location: browser.authorization.href }).end();
+            return;
+        }
+        if (
             url.pathname !== '/callback' ||
             url.searchParams.getAll('state').length !== 1 ||
             url.searchParams.get('state') !== state

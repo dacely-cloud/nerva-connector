@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { HostMcpOAuth, type HostMcpOAuthAuthorization } from './HostMcpOAuth.ts';
+import {
+    HostMcpOAuth,
+    type HostMcpOAuthAuthorization,
+    type HostMcpOAuthBrowser,
+} from './HostMcpOAuth.ts';
 import { HostMcpOAuthOptions } from './HostMcpOAuthOptions.ts';
 import { HostMcpOAuthDiscovery } from './HostMcpOAuthDiscovery.ts';
 
@@ -37,12 +41,17 @@ export class HostMcpOAuthCommand {
         await session.login(
             HostMcpOAuthOptions.fromFlags(flags),
             signal,
-            notify ??
-                ((url: URL): void => {
+            (browser: HostMcpOAuthBrowser): void => {
+                if (notify !== undefined) {
+                    notify(browser.entry);
+                } else {
                     process.stdout.write(
-                        'Open this URL in a browser on this computer:\n' + url.href + '\n',
+                        'Open this URL in a browser on this computer:\n' +
+                            browser.authorization.href +
+                            '\n',
                     );
-                }),
+                }
+            },
         );
         if (notify === undefined) {
             process.stdout.write('MCP sign-in saved on this computer.\n');

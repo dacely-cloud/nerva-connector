@@ -186,7 +186,7 @@ For Roblox Studio, open Studio on the paired Windows or Mac computer and enable 
 
 ### Sign in to an OAuth MCP server
 
-On the paired computer, open **`/mcp` → Add server** and paste the server URL or configuration. Select the saved server, choose **Sign in with browser**, and approve access in your browser. Then choose **Test connection** to list its tools. In Nexa chat, select that computer and ask Nexa to use the server's tools.
+On the paired computer, open **`/mcp` → Add server** and paste the server URL or configuration. Select the saved server, choose **Sign in with browser**, and approve access in your browser. If the browser does not open, paste the local address shown in the terminal into a browser on the same computer. Then choose **Test connection** to list its tools. In Nexa chat, select that computer and ask Nexa to use the server's tools.
 
 Use **Sign in with OAuth options** if the server needs explicit public client settings. Enter a JSON object with `scope`, `clientId` or `clientMetadataUrl`, and `callbackPort` if needed. The connector stores the credential on this computer and refreshes it before requests. Use **Sign out** to clear the local credential.
 

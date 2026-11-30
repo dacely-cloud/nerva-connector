@@ -15,8 +15,10 @@ import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
 import { expect, it, vi } from 'vitest';
 import { ConnectorMcpOAuthPrompts } from '../src/cli/ConnectorMcpOAuthPrompts.js';
 import { ConnectorMcpWizard } from '../src/cli/ConnectorMcpWizard.js';
+import { ConnectorPromptScreen } from '../src/cli/ConnectorPromptScreen.js';
 import {
     ConnectorPromptAction,
+    type ConnectorPromptPanel,
     type ConnectorPromptResult,
 } from '../src/cli/ConnectorPromptTypes.js';
 import { ConnectorMcpOAuthProcess } from '../src/host/ConnectorMcpOAuthProcess.js';
@@ -185,7 +187,7 @@ function send(child: OAuthChild, value: Readonly<Record<string, unknown>>): void
     child.child.stdin.write(JSON.stringify(value) + '\n');
 }
 
-it('signs in from the MCP manager with PKCE, calls a protected tool and signs out', async (): Promise<void> => {
+it('signs in through the manual browser link, calls a protected MCP tool and signs out', async (): Promise<void> => {
     const certificate: string = resolve('test/fixtures/mcp-oauth-loopback-cert.pem');
     const home: string = await mkdtemp(join(homedir(), '.nerva-mcp-oauth-test-'));
     const environment: NodeJS.ProcessEnv = {
@@ -233,53 +235,63 @@ it('signs in from the MCP manager with PKCE, calls a protected tool and signs ou
         const wizard: ConnectorMcpWizard = new ConnectorMcpWizard(
             new ConnectorMcpOAuthPrompts(
                 new ConnectorMcpOAuthProcess(worker),
-                async (authorize: URL): Promise<boolean> => {
-                    try {
-                        expect(authorize.searchParams.get('resource')).toBe(fixture.endpoint);
-                        expect(authorize.searchParams.get('scope')).toBe('tools.read');
-                        expect(authorize.searchParams.get('client_id')).toBe(
-                            'fixture-public-client',
-                        );
-                        expect(authorize.searchParams.get('code_challenge_method')).toBe('S256');
-                        fixture.challenge = authorize.searchParams.get('code_challenge') ?? '';
-                        const callback: URL = new URL(
-                            authorize.searchParams.get('redirect_uri') ?? '',
-                        );
-                        callback.searchParams.set('code', 'fixture-code');
-                        callback.searchParams.set('iss', fixture.issuer);
-                        callback.searchParams.set('state', 'wrong');
-                        expect((await fetch(callback, { signal: active.signal })).status).toBe(400);
-                        callback.searchParams.set(
-                            'state',
-                            authorize.searchParams.get('state') ?? '',
-                        );
-                        expect((await fetch(callback, { signal: active.signal })).status).toBe(200);
-                        return true;
-                    } catch (error: unknown) {
-                        active.abort(error);
-                        return false;
-                    }
-                },
+                (): Promise<boolean> => Promise.resolve(false),
             ),
         );
         vi.stubEnv('HOME', home);
         vi.stubEnv('NODE_EXTRA_CA_CERTS', certificate);
-        await wizard.run(
-            store,
-            new McpQuestions(
-                [
-                    submit(JSON.stringify({ mcpServers: { fixture: { url: fixture.endpoint } } })),
-                    submit('fixture'),
-                    submit('sign-in-advanced'),
-                    submit(
-                        JSON.stringify({ scope: 'tools.read', clientId: 'fixture-public-client' }),
-                    ),
-                    back,
-                ],
-                AbortSignal.any([active.signal, AbortSignal.timeout(15000)]),
-            ),
+        const questions: McpQuestions = new McpQuestions(
+            [
+                submit(JSON.stringify({ mcpServers: { fixture: { url: fixture.endpoint } } })),
+                submit('fixture'),
+                submit('sign-in-advanced'),
+                submit(JSON.stringify({ scope: 'tools.read', clientId: 'fixture-public-client' })),
+                back,
+            ],
+            AbortSignal.any([active.signal, AbortSignal.timeout(15000)]),
         );
-        active.signal.throwIfAborted();
+        const consent: Promise<void> = (async (): Promise<void> => {
+            await expect
+                .poll((): string | undefined => questions.panels.at(-1)?.link, { timeout: 8000 })
+                .toBeDefined();
+            const panel: ConnectorPromptPanel | undefined = questions.panels.at(-1);
+            if (panel?.link === undefined) {
+                throw new Error('Missing manual browser entry');
+            }
+            const local: URL = new URL(panel.link);
+            expect(local.hostname).toBe('127.0.0.1');
+            expect(ConnectorPromptScreen.render(panel, null, 52, 12).rows.join('\n')).toContain(
+                local.href,
+            );
+            const forged: URL = new URL(local);
+            forged.searchParams.set('target', 'https://example.invalid');
+            const request: RequestInit = { redirect: 'manual', signal: active.signal };
+            expect((await fetch(forged, request)).status).toBe(400);
+            expect((await fetch(local, { ...request, method: 'POST' })).status).toBe(400);
+            const entry: Response = await fetch(local, request);
+            expect(entry.status).toBe(303);
+            expect(entry.headers.get('cache-control')).toBe('no-store');
+            expect(entry.headers.get('referrer-policy')).toBe('no-referrer');
+            const authorize: URL = new URL(entry.headers.get('location') ?? '');
+            expect(authorize.href.startsWith(origin + '/authorize?')).toBe(true);
+            expect(authorize.searchParams.get('resource')).toBe(fixture.endpoint);
+            expect(authorize.searchParams.get('scope')).toBe('tools.read');
+            expect(authorize.searchParams.get('client_id')).toBe('fixture-public-client');
+            expect(authorize.searchParams.get('code_challenge_method')).toBe('S256');
+            fixture.challenge = authorize.searchParams.get('code_challenge') ?? '';
+            const callback: URL = new URL(authorize.searchParams.get('redirect_uri') ?? '');
+            callback.searchParams.set('code', 'fixture-code');
+            callback.searchParams.set('iss', fixture.issuer);
+            callback.searchParams.set('state', 'wrong');
+            expect((await fetch(callback, request)).status).toBe(400);
+            callback.searchParams.set('state', authorize.searchParams.get('state') ?? '');
+            expect((await fetch(callback, request)).status).toBe(200);
+        })();
+        try {
+            await Promise.all([wizard.run(store, questions), consent]);
+        } finally {
+            active.abort();
+        }
         expect(await store.list()).toMatchObject({
             fixture: { url: fixture.endpoint, oauth: true },
         });
