@@ -81,19 +81,21 @@ export class ConnectorPermissionPrompt implements ConnectorPermissionQuestions, 
         const result: ConnectorPromptResult | null = this.#editor?.press(text, key) ?? null;
         if (result !== null) {
             this.#settle(result);
-        } else {
+        } else if (this.#editor?.pasting !== true) {
             this.#draw();
         }
     };
 
-    /** Redirected input cannot approve a grant; terminal ownership is restored exactly on disposal. */
-    public constructor(signal: AbortSignal) {
+    /** Borrow the foreground console's raw input and screen, or own an independent terminal. */
+    public constructor(
+        signal: AbortSignal,
+        public readonly ownsTerminal: boolean = true,
+    ) {
         if (!process.stdin.isTTY || !process.stdout.isTTY) {
             throw new ConnectorPermissionError(ConnectorPermissionFailure.Terminal);
         }
         this.#signal = AbortSignal.any([signal, this.#stop.signal]);
         emitKeypressEvents(process.stdin);
-        process.stdin.setRawMode(true);
         process.stdin.on('keypress', this.#key);
         process.stdin.once('end', this.#end);
         process.stdin.once('close', this.#end);
@@ -102,8 +104,11 @@ export class ConnectorPermissionPrompt implements ConnectorPermissionQuestions, 
         process.stdout.on('drain', this.#drain);
         process.stdout.on('error', this.#end);
         this.#signal.addEventListener('abort', this.#abort);
-        process.stdin.resume();
-        process.stdout.write('\x1b[?1049h');
+        if (this.ownsTerminal) {
+            process.stdin.setRawMode(true);
+            process.stdin.resume();
+            process.stdout.write('\x1b[?1049h');
+        }
     }
     /** Local cancellation (Ctrl+C) also stops asynchronous work started from these screens. */
     public get signal(): AbortSignal {
@@ -117,7 +122,15 @@ export class ConnectorPermissionPrompt implements ConnectorPermissionQuestions, 
     }
     /** Actual field contents, including defaults, remain editable without a readline compatibility path. */
     public async text(question: ConnectorPromptText): Promise<ConnectorPromptResult> {
-        return await this.#question(new ConnectorPromptEditor(question), null);
+        if (question.configurationPaste !== true) {
+            return await this.#question(new ConnectorPromptEditor(question), null);
+        }
+        process.stdout.write('\x1b[?2004h');
+        try {
+            return await this.#question(new ConnectorPromptEditor(question), null);
+        } finally {
+            process.stdout.write('\x1b[?2004l');
+        }
     }
     /** Typed choices use the same owned keyboard and render lifecycle as text fields. */
     public async select(question: ConnectorPromptSelect): Promise<ConnectorPromptResult> {
@@ -154,11 +167,13 @@ export class ConnectorPermissionPrompt implements ConnectorPermissionQuestions, 
         process.stdout.off('drain', this.#drain);
         process.stdout.off('error', this.#end);
         this.#signal.removeEventListener('abort', this.#abort);
-        process.stdin.setRawMode(this.#wasRaw);
-        if (this.#wasFlowing !== true) {
-            process.stdin.pause();
+        if (this.ownsTerminal) {
+            process.stdin.setRawMode(this.#wasRaw);
+            if (this.#wasFlowing !== true) {
+                process.stdin.pause();
+            }
+            process.stdout.write('\x1b[0m\x1b[?25h\x1b[?1049l');
         }
-        process.stdout.write('\x1b[0m\x1b[?25h\x1b[?1049l');
     }
 
     async #question(

@@ -178,6 +178,15 @@ export class ConnectorPromptControl {
     /** The visible slice of a text field and its cursor position, scrolling to keep the cursor in view. */
     public static field(editor: ConnectorPromptEditor, width: number): ConnectorPromptField {
         const characters: string[] = Array.from(editor.value);
+        if (
+            editor.question.kind === ConnectorPromptKind.Text &&
+            editor.question.configurationPaste === true
+        ) {
+            return {
+                text: '•'.repeat(Math.min(width, characters.length)),
+                cursor: Math.min(Math.max(0, width - 1), editor.cursor),
+            };
+        }
         let start: number = Math.max(0, editor.cursor - width + 1);
         let prefix: string = ConnectorTerminalText.safe(
             characters.slice(start, editor.cursor).join(''),

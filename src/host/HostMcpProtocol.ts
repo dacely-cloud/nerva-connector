@@ -25,6 +25,11 @@ export interface HostMcpTools {
     call(name: string, argumentsValue: HostJsonObject): Promise<string>;
 }
 
+/** A connected transport for an explicit MCP check on this computer. */
+export interface HostMcpDiagnosticPeer extends AsyncDisposable {
+    send(message: HostJsonObject, signal: AbortSignal, version?: string): Promise<unknown>;
+}
+
 /** MCP revisions and namespaced fields used by both stateless and handshake-era clients. */
 export const HostMcpRevision = {
     Modern: '2026-07-28',
@@ -32,6 +37,7 @@ export const HostMcpRevision = {
     Supported: ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'],
     Version: 'io.modelcontextprotocol/protocolVersion',
     ClientCapabilities: 'io.modelcontextprotocol/clientCapabilities',
+    ClientInfo: 'io.modelcontextprotocol/clientInfo',
     ServerInfo: 'io.modelcontextprotocol/serverInfo',
 } as const;
 
@@ -55,6 +61,16 @@ export class HostMcpProtocol {
         return requested !== HostMcpRevision.Modern && supported.includes(requested)
             ? requested
             : HostMcpProtocol.version;
+    }
+
+    /** Correlate only the exact requested JSON-RPC reply, ignoring server notifications. */
+    public static matches(response: unknown, id: HostJsonValue): boolean {
+        return (
+            response !== null &&
+            typeof response === 'object' &&
+            Reflect.get(response, 'jsonrpc') === '2.0' &&
+            Reflect.get(response, 'id') === id
+        );
     }
 
     /** Validate message identity, method, and complete JSON arguments at the untrusted boundary. */

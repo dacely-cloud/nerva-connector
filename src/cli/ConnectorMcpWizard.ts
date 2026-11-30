@@ -1,0 +1,367 @@
+// SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
+// SPDX-License-Identifier: LicenseRef-Proprietary
+
+import { ConnectorMcpCatalog, type ConnectorMcpEntries } from '../runtime/ConnectorMcpCatalog.js';
+import { ConnectorMcpCheck, type ConnectorMcpCheckResult } from '../host/ConnectorMcpCheck.js';
+import type { HostJsonObject, HostJsonValue } from '../host/HostMcpProtocol.js';
+import type { ConnectorPermissionQuestions } from './ConnectorPermissionPrompt.js';
+import {
+    ConnectorPromptAction,
+    ConnectorPromptKind,
+    ConnectorPromptTone,
+    type ConnectorPromptChoice,
+    type ConnectorPromptResult,
+} from './ConnectorPromptTypes.js';
+
+const McpAction = { Test: 'test', Edit: 'edit', Toggle: 'toggle', Remove: 'remove' } as const;
+/** The hosted prompt also owns cancelable diagnostics. */
+export interface ConnectorMcpQuestions extends ConnectorPermissionQuestions {
+    readonly signal: AbortSignal;
+}
+interface McpCheckStatus {
+    readonly config: string;
+    readonly result: ConnectorMcpCheckResult | null;
+}
+
+/** Console manager. Changes persist locally, and diagnostics never call an MCP tool. */
+export class ConnectorMcpWizard {
+    readonly #checks: Map<string, McpCheckStatus> = new Map();
+    #directory: string | null = null;
+
+    public async run(store: ConnectorMcpCatalog, questions: ConnectorMcpQuestions): Promise<void> {
+        if (store.directory !== this.#directory) {
+            this.#directory = store.directory;
+            this.#checks.clear();
+        }
+        let catalog: ConnectorMcpEntries = await store.list();
+        if (Object.keys(catalog).length === 0) {
+            const initial: ConnectorMcpEntries | null = await this.#paste(questions, catalog);
+            if (initial === null) {
+                return;
+            }
+            await store.save(catalog, initial, questions.signal);
+            catalog = initial;
+        }
+        let selected: string = '';
+        while (!questions.signal.aborted) {
+            const choices: readonly ConnectorPromptChoice[] = [
+                {
+                    value: '',
+                    label: 'Add server',
+                    description: 'Paste an MCP URL or configuration JSON.',
+                },
+                ...Object.entries(catalog).map(
+                    ([id, server]: [string, HostJsonObject]): ConnectorPromptChoice => ({
+                        value: id,
+                        label: id,
+                        badge: this.#status(id, server),
+                        description: 'Test, edit, enable, disable or remove this server.',
+                    }),
+                ),
+            ];
+            questions.show({
+                context: 'MCP',
+                title: 'MCP servers',
+                description: [
+                    'Manage servers on this computer. Select this connector in Nexa to use them.',
+                ],
+            });
+            const answer: ConnectorPromptResult = await questions.select({
+                kind: ConnectorPromptKind.Select,
+                id: 'mcp-servers',
+                label: 'MCP servers',
+                choices,
+                initialValue: selected,
+                hint: '↑↓ choose  Enter open  Esc close',
+            });
+            if (answer.action !== ConnectorPromptAction.Submit) {
+                return;
+            }
+            selected = answer.value;
+            const edited: ConnectorMcpEntries | null =
+                selected === ''
+                    ? await this.#paste(questions, catalog)
+                    : await this.#manage(store, questions, catalog, selected);
+            if (edited !== null) {
+                await store.save(catalog, edited, questions.signal);
+                catalog = edited;
+                if (!Object.hasOwn(catalog, selected)) {
+                    selected = '';
+                }
+            }
+        }
+    }
+
+    async #manage(
+        store: ConnectorMcpCatalog,
+        questions: ConnectorMcpQuestions,
+        catalog: ConnectorMcpEntries,
+        id: string,
+    ): Promise<ConnectorMcpEntries | null> {
+        const server: HostJsonObject | undefined = catalog[id];
+        if (server === undefined) {
+            return null;
+        }
+        const disabled: boolean = this.#disabled(server);
+        const choices: readonly ConnectorPromptChoice[] = [
+            ...(!disabled
+                ? [
+                      {
+                          value: McpAction.Test,
+                          label: 'Test connection',
+                          description: 'Connect and list available tools.',
+                      },
+                  ]
+                : []),
+            {
+                value: McpAction.Edit,
+                label: 'Replace configuration',
+                description: 'Paste a new URL or MCP JSON for this server.',
+            },
+            {
+                value: McpAction.Toggle,
+                label: disabled ? 'Enable server' : 'Disable server',
+                description: 'Change availability on this computer.',
+            },
+            {
+                value: McpAction.Remove,
+                label: 'Remove server',
+                description: 'Remove this saved configuration.',
+            },
+        ];
+        while (!questions.signal.aborted) {
+            const checked: ConnectorMcpCheckResult | null | undefined =
+                this.#checks.get(id)?.result;
+            questions.show({
+                context: 'MCP',
+                title: id,
+                description: [
+                    this.#status(id, server),
+                    ...(checked === null
+                        ? ['Check the URL, command or credentials and try again.']
+                        : []),
+                ],
+                ...(checked == null
+                    ? {}
+                    : {
+                          details: [
+                              {
+                                  label: 'Last checked',
+                                  value: new Date(checked.checkedAt).toLocaleTimeString(),
+                              },
+                          ],
+                      }),
+            });
+            const answer: ConnectorPromptResult = await questions.select({
+                kind: ConnectorPromptKind.Select,
+                id: 'mcp-actions',
+                label: id,
+                choices,
+                initialValue: choices[0]?.value ?? McpAction.Toggle,
+                hint: '↑↓ choose  Enter open  Esc back',
+            });
+            if (answer.action !== ConnectorPromptAction.Submit) {
+                return null;
+            }
+            switch (answer.value) {
+                case McpAction.Test:
+                    await this.#test(store, questions, id, server);
+                    break;
+                case McpAction.Edit:
+                    return await this.#paste(questions, catalog, id);
+                case McpAction.Toggle: {
+                    const updated: HostJsonObject = Object.fromEntries(
+                        Object.entries(server).filter(
+                            ([key]: [string, HostJsonValue]): boolean =>
+                                key !== 'enabled' && key !== 'disabled',
+                        ),
+                    );
+                    this.#checks.delete(id);
+                    return { ...catalog, [id]: { ...updated, disabled: !disabled } };
+                }
+                case McpAction.Remove: {
+                    const removed: ConnectorMcpEntries | null = await this.#remove(
+                        questions,
+                        catalog,
+                        id,
+                    );
+                    if (removed !== null) {
+                        return removed;
+                    }
+                    break;
+                }
+            }
+        }
+        return null;
+    }
+
+    async #paste(
+        questions: ConnectorMcpQuestions,
+        catalog: ConnectorMcpEntries,
+        selected?: string,
+    ): Promise<ConnectorMcpEntries | null> {
+        let input: string = '';
+        let error: string | null = null;
+        for (;;) {
+            questions.show({
+                context: 'MCP',
+                title: selected === undefined ? 'Add MCP server' : `Edit ${selected}`,
+                description: ['Paste an MCP URL or JSON with an mcpServers object.'],
+                ...(error === null
+                    ? {}
+                    : { status: { text: error, tone: ConnectorPromptTone.Error, busy: false } }),
+            });
+            const answer: ConnectorPromptResult = await questions.text({
+                kind: ConnectorPromptKind.Text,
+                id: 'mcp-import',
+                label: 'URL or JSON',
+                configurationPaste: true,
+                initialValue: input,
+                maximumLength: 32768,
+                hint: 'Paste  Enter save  Ctrl+U clear  Esc back',
+            });
+            if (answer.action !== ConnectorPromptAction.Submit) {
+                return null;
+            }
+            input = answer.value;
+            try {
+                const imported: ConnectorMcpEntries = ConnectorMcpCatalog.parse(input);
+                if (selected !== undefined) {
+                    const entries: readonly HostJsonObject[] = Object.values(imported);
+                    const replacement: HostJsonObject | undefined = entries[0];
+                    if (replacement === undefined || entries.length !== 1) {
+                        throw new Error('Paste a single server to replace this configuration.');
+                    }
+                    this.#checks.delete(selected);
+                    const previous: HostJsonObject | undefined = catalog[selected];
+                    const keepDisabled: boolean =
+                        previous !== undefined &&
+                        this.#disabled(previous) &&
+                        replacement['enabled'] === undefined &&
+                        replacement['disabled'] === undefined;
+                    return {
+                        ...catalog,
+                        [selected]: keepDisabled ? { ...replacement, disabled: true } : replacement,
+                    };
+                }
+                for (const [id, server] of Object.entries(imported)) {
+                    if (
+                        Object.hasOwn(catalog, id) &&
+                        JSON.stringify(catalog[id]) !== JSON.stringify(server)
+                    ) {
+                        throw new Error(
+                            `${id} already exists. Select it to replace its configuration.`,
+                        );
+                    }
+                }
+                const updated: ConnectorMcpEntries = { ...catalog, ...imported };
+                if (Object.keys(updated).length > 4) {
+                    throw new Error('This computer can store up to four MCP servers.');
+                }
+                return updated;
+            } catch (caught: unknown) {
+                error = caught instanceof Error ? caught.message : 'Invalid MCP configuration.';
+            }
+        }
+    }
+
+    async #remove(
+        questions: ConnectorMcpQuestions,
+        catalog: ConnectorMcpEntries,
+        id: string,
+    ): Promise<ConnectorMcpEntries | null> {
+        questions.show({
+            context: 'MCP',
+            title: `Remove ${id}?`,
+            description: ['This removes the saved configuration from this computer.'],
+        });
+        const answer: ConnectorPromptResult = await questions.select({
+            kind: ConnectorPromptKind.Select,
+            id: 'mcp-remove',
+            label: 'Remove server',
+            initialValue: 'keep',
+            choices: [
+                { value: 'keep', label: 'Keep server', description: '' },
+                { value: McpAction.Remove, label: 'Remove server', description: '' },
+            ],
+            hint: '↑↓ choose  Enter confirm  Esc back',
+        });
+        if (answer.action !== ConnectorPromptAction.Submit || answer.value !== McpAction.Remove) {
+            return null;
+        }
+        this.#checks.delete(id);
+        return Object.fromEntries(
+            Object.entries(catalog).filter(
+                ([name]: [string, HostJsonObject]): boolean => name !== id,
+            ),
+        );
+    }
+
+    async #test(
+        store: ConnectorMcpCatalog,
+        questions: ConnectorMcpQuestions,
+        id: string,
+        server: HostJsonObject,
+    ): Promise<void> {
+        const active: AbortController = new AbortController();
+        const release: AbortController = new AbortController();
+        const signal: AbortSignal = AbortSignal.any([active.signal, questions.signal]);
+        questions.show({
+            context: 'MCP',
+            title: `Testing ${id}`,
+            description: [],
+            status: {
+                text: 'Waiting for the MCP catalog…',
+                busy: true,
+                tone: ConnectorPromptTone.Neutral,
+            },
+        });
+        const checking: Promise<ConnectorMcpCheckResult | null> =
+            (async (): Promise<ConnectorMcpCheckResult | null> => {
+                try {
+                    return await ConnectorMcpCheck.run(store.directory, server, signal);
+                } catch {
+                    return null;
+                } finally {
+                    release.abort();
+                }
+            })();
+        try {
+            const result: ConnectorPromptResult = await questions.wait(
+                {
+                    kind: ConnectorPromptKind.Wait,
+                    id: 'mcp-test',
+                    label: 'Testing connection',
+                    hint: 'Esc cancel',
+                },
+                release.signal,
+            );
+            if (result.action !== ConnectorPromptAction.Submit) {
+                active.abort();
+            }
+        } finally {
+            const result: ConnectorMcpCheckResult | null = await checking;
+            if (!signal.aborted) {
+                this.#checks.set(id, { config: JSON.stringify(server), result });
+            }
+        }
+    }
+
+    #status(id: string, server: HostJsonObject): string {
+        if (this.#disabled(server)) {
+            return 'Disabled';
+        }
+        const checked: McpCheckStatus | undefined = this.#checks.get(id);
+        if (checked === undefined || checked.config !== JSON.stringify(server)) {
+            return 'Not tested';
+        }
+        if (checked.result === null) {
+            return 'Connection failed';
+        }
+        return `Working (${checked.result.tools.toString()} ${checked.result.tools === 1 ? 'tool' : 'tools'})`;
+    }
+
+    #disabled(server: HostJsonObject): boolean {
+        return server['disabled'] === true || server['enabled'] === false;
+    }
+}

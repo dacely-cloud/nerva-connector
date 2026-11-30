@@ -23,6 +23,7 @@ export type ConnectorConsolePhase =
 export const ConnectorConsoleCommand = {
     Activity: 'activity',
     Settings: 'settings',
+    Mcp: 'mcp',
     Reconnect: 'reconnect',
     Pair: 'pair',
     Permissions: 'permissions',

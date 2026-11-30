@@ -290,12 +290,7 @@ export class ConnectorConsoleConnection implements AsyncDisposable {
         if (view === null) {
             throw new Error('Connector terminal is unavailable');
         }
-        return await view.withPrompt(async (): Promise<T> => {
-            using questions: ConnectorPermissionPrompt = new ConnectorPermissionPrompt(
-                this.#options.stop,
-            );
-            return await operation(questions);
-        });
+        return await view.withPrompt(this.#options.stop, operation);
     }
 
     #fail(caught: unknown, signal: AbortSignal): void {

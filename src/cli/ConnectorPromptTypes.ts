@@ -95,6 +95,8 @@ export interface ConnectorPromptText {
     /** The single key-hint line shown while this control is focused. */
     readonly hint: string;
     readonly maximumLength: number;
+    /** Accept pasted, formatted JSON as one value and mask its potentially private options. */
+    readonly configurationPaste?: true;
 }
 /** A selectable value and its consequence share one typed option. */
 export interface ConnectorPromptChoice {

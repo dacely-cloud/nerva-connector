@@ -217,6 +217,10 @@ try {
         const { HostMcpWebSocketBridge }: typeof import('./HostMcpWebSocketBridge.ts') =
             await import('./HostMcpWebSocketBridge.ts');
         await HostMcpWebSocketBridge.run();
+    } else if (process.argv[2] === 'mcp-check') {
+        const { ConnectorMcpCheckWorker }: typeof import('./ConnectorMcpCheckWorker.ts') =
+            await import('./ConnectorMcpCheckWorker.ts');
+        await ConnectorMcpCheckWorker.run();
     } else if (process.argv[2] === 'mcp-auth') {
         const control: AbortController = new AbortController();
         process.once('SIGINT', (): void => control.abort());
@@ -237,7 +241,9 @@ try {
 } finally {
     if (
         process.platform === 'win32' &&
-        (process.argv[2] === 'mcp-auth' || process.argv[4] !== undefined)
+        (process.argv[2] === 'mcp-auth' ||
+            process.argv[2] === 'mcp-check' ||
+            process.argv[4] !== undefined)
     ) {
         const { WindowsStateOwner }: typeof import('../windows/WindowsStateOwner.ts') =
             await import('../windows/WindowsStateOwner.ts');

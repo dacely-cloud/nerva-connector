@@ -115,8 +115,9 @@ export class HostMcpOAuth {
         }
     }
 
-    public async authorization(): Promise<string> {
+    public async authorization(signal?: AbortSignal): Promise<string> {
         try {
+            signal?.throwIfAborted();
             await using directory = await this.#store.open(false);
             const credential: HostMcpOAuthCredential | null = await this.#store.read(directory);
             if (credential === null) {
@@ -144,7 +145,7 @@ export class HostMcpOAuth {
                 client,
                 oauth.None(),
                 credential.refreshToken,
-                this.#tokenOptions(credential.resource),
+                this.#tokenOptions(credential.resource, signal),
             );
             const token: oauth.TokenEndpointResponse = await oauth.processRefreshTokenResponse(
                 issuer,
@@ -214,10 +215,11 @@ export class HostMcpOAuth {
         return registered;
     }
 
-    #tokenOptions(resource: string): oauth.TokenEndpointRequestOptions {
+    #tokenOptions(resource: string, signal?: AbortSignal): oauth.TokenEndpointRequestOptions {
         return {
             additionalParameters: new URLSearchParams({ resource }),
             [oauth.customFetch]: HostMcpOAuthDiscovery.fetch.bind(HostMcpOAuthDiscovery),
+            ...(signal === undefined ? {} : { signal }),
         };
     }
 

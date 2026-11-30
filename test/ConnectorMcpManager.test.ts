@@ -1,0 +1,216 @@
+// SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
+// SPDX-License-Identifier: LicenseRef-Proprietary
+
+import { once } from 'node:events';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { expect, it } from 'vitest';
+import { ConnectorMcpWizard, type ConnectorMcpQuestions } from '../src/cli/ConnectorMcpWizard.js';
+import {
+    ConnectorMcpCatalog,
+    type ConnectorMcpEntries,
+} from '../src/runtime/ConnectorMcpCatalog.js';
+import { ConnectorMcpCheck } from '../src/host/ConnectorMcpCheck.js';
+import { HostMcpProtocol, type HostMcpRequest } from '../src/host/HostMcpProtocol.js';
+import { ConnectorHostFixture } from './support/ConnectorHostFixture.js';
+import {
+    ConnectorPromptAction,
+    type ConnectorPromptPanel,
+    type ConnectorPromptResult,
+    type ConnectorPromptSelect,
+} from '../src/cli/ConnectorPromptTypes.js';
+
+/** Drive the same typed prompt controls as the native console. */
+class McpQuestions implements ConnectorMcpQuestions {
+    public readonly signal: AbortSignal = new AbortController().signal;
+    public readonly panels: ConnectorPromptPanel[] = [];
+    public readonly choices: ConnectorPromptSelect[] = [];
+    #index: number = 0;
+
+    public constructor(public readonly answers: readonly ConnectorPromptResult[]) {}
+
+    public show(panel: ConnectorPromptPanel): void {
+        this.panels.push(panel);
+    }
+    public text(): Promise<ConnectorPromptResult> {
+        return Promise.resolve(this.#next());
+    }
+    public select(question: ConnectorPromptSelect): Promise<ConnectorPromptResult> {
+        this.choices.push(question);
+        const answer: ConnectorPromptResult = this.#next();
+        if (answer.action === ConnectorPromptAction.Submit) {
+            expect(question.choices.some((choice): boolean => choice.value === answer.value)).toBe(
+                true,
+            );
+        }
+        return Promise.resolve(answer);
+    }
+    public confirm(): Promise<ConnectorPromptResult> {
+        throw new Error('Unexpected confirmation control');
+    }
+    public async wait(
+        _question: Parameters<ConnectorMcpQuestions['wait']>[0],
+        release: AbortSignal,
+    ): Promise<ConnectorPromptResult> {
+        if (!release.aborted) {
+            await new Promise<void>((resolve: () => void): void =>
+                release.addEventListener('abort', resolve, { once: true }),
+            );
+        }
+        return submit('');
+    }
+    #next(): ConnectorPromptResult {
+        const answer: ConnectorPromptResult | undefined = this.answers[this.#index++];
+        if (answer === undefined) {
+            throw new Error('Unexpected MCP screen');
+        }
+        return answer;
+    }
+}
+
+function submit(value: string): ConnectorPromptResult {
+    return { action: ConnectorPromptAction.Submit, value };
+}
+
+async function respond(
+    request: IncomingMessage,
+    response: ServerResponse,
+    methods: string[],
+): Promise<void> {
+    if (request.method === 'DELETE') {
+        methods.push('delete');
+        response.writeHead(204).end();
+        return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const part of request) {
+        if (!Buffer.isBuffer(part)) {
+            throw new Error('Expected fixture request bytes');
+        }
+        chunks.push(part);
+    }
+    const raw: unknown = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
+    const frame: HostMcpRequest = HostMcpProtocol.request(raw);
+    methods.push(frame.method);
+    if (frame.notification) {
+        response.writeHead(202).end();
+        return;
+    }
+    const result: unknown =
+        frame.method === 'initialize'
+            ? {
+                  protocolVersion: '2025-06-18',
+                  capabilities: { tools: {} },
+                  serverInfo: { name: 'fixture', version: '1' },
+              }
+            : { tools: [{ name: 'inspect', inputSchema: { type: 'object' } }] };
+    response
+        .writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'test-session' })
+        .end(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }));
+}
+
+it.skipIf(process.platform !== 'linux')(
+    'adds, verifies, disables, edits and removes persisted MCP servers from the manager',
+    async (): Promise<void> => {
+        await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
+        await fixture.persist();
+        await expect(ConnectorMcpCatalog.open(fixture.identity.configurationFile)).rejects.toThrow(
+            'Full computer',
+        );
+        await fixture.grant();
+        const store: ConnectorMcpCatalog = await ConnectorMcpCatalog.open(
+            fixture.identity.configurationFile,
+        );
+        const methods: string[] = [];
+        await using server: Server = createServer(
+            (request: IncomingMessage, response: ServerResponse): void => {
+                void respond(request, response, methods).catch((): void => {
+                    response.destroy();
+                });
+            },
+        );
+        server.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        const address: string | AddressInfo | null = server.address();
+        if (address === null || typeof address === 'string') {
+            throw new Error('Missing fixture address');
+        }
+        const url: string = `http://127.0.0.1:${address.port.toString()}/mcp`;
+        const backupUrl: string = url + '-backup';
+        const config: string = JSON.stringify(
+            { mcpServers: { tools: { url }, backup: { url: backupUrl } } },
+            null,
+            2,
+        );
+        const wizard: ConnectorMcpWizard = new ConnectorMcpWizard();
+        const question: McpQuestions = new McpQuestions([
+            submit(config),
+            submit('tools'),
+            submit('test'),
+            { action: ConnectorPromptAction.Back },
+            submit('tools'),
+            submit('toggle'),
+            { action: ConnectorPromptAction.Back },
+        ]);
+        await wizard.run(store, question);
+        expect(
+            question.choices.flatMap((screen): readonly string[] =>
+                screen.choices.map((choice): string => choice.badge ?? ''),
+            ),
+        ).toEqual(expect.arrayContaining(['Not tested', 'Working (1 tool)', 'Disabled']));
+        expect(methods).toEqual([
+            'initialize',
+            'notifications/initialized',
+            'tools/list',
+            'delete',
+        ]);
+        const disabled: ConnectorMcpEntries = await store.list();
+        expect(disabled).toEqual({ tools: { url, disabled: true }, backup: { url: backupUrl } });
+        await expect(store.save({}, {}, question.signal)).rejects.toThrow('another window');
+        const manage: McpQuestions = new McpQuestions([
+            submit('tools'),
+            submit('edit'),
+            submit(url + '-changed'),
+            submit('tools'),
+            submit('remove'),
+            submit('keep'),
+            submit('remove'),
+            submit('remove'),
+            { action: ConnectorPromptAction.Back },
+        ]);
+        await wizard.run(store, manage);
+        expect(
+            manage.panels.some(
+                (panel: ConnectorPromptPanel): boolean => panel.title === 'Edit tools',
+            ),
+        ).toBe(true);
+        expect(await store.list()).toEqual({ backup: { url: backupUrl } });
+    },
+);
+
+it.skipIf(process.platform === 'win32')(
+    'checks an MCP stdio executable without sending tool calls',
+    async (): Promise<void> => {
+        const program: string = `
+        const readline = require('node:readline');
+        readline.createInterface({ input: process.stdin }).on('line', (line) => {
+            const frame = JSON.parse(line);
+            if (frame.method === 'notifications/initialized') return;
+            if (frame.method !== 'initialize' && frame.method !== 'tools/list') process.exit(4);
+            const result = frame.method === 'initialize'
+                ? { protocolVersion: '2025-06-18', capabilities: { tools: {} } }
+                : { tools: [{ name: 'inspect' }] };
+            console.log(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }));
+        });`;
+        await expect(
+            ConnectorMcpCheck.run(
+                process.cwd(),
+                {
+                    command: process.execPath,
+                    args: ['-e', program],
+                },
+                new AbortController().signal,
+            ),
+        ).resolves.toMatchObject({ tools: 1 });
+    },
+);

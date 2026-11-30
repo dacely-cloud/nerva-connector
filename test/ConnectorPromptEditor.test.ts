@@ -4,6 +4,7 @@
 import type { ConnectorScreenFrame } from '../src/cli/ConnectorScreenPainter.js';
 import { expect, it } from 'vitest';
 import { ConnectorPromptEditor } from '../src/cli/ConnectorPromptEditor.js';
+import { ConnectorPromptControl } from '../src/cli/ConnectorPromptControl.js';
 import { ConnectorPromptScreen } from '../src/cli/ConnectorPromptScreen.js';
 import { ConnectorCodeBanner } from '../src/cli/ConnectorCodeBanner.js';
 import { ConnectorTheme } from '../src/cli/ConnectorTheme.js';
@@ -15,6 +16,7 @@ import {
     type ConnectorPromptText,
     type ConnectorPromptSelect,
     type ConnectorPromptPanel,
+    type ConnectorPromptResult,
 } from '../src/cli/ConnectorPromptTypes.js';
 
 const text: ConnectorPromptText = {
@@ -37,6 +39,39 @@ const select: ConnectorPromptSelect = {
         { value: 'write', label: 'Read and write', description: 'Separate approval' },
     ],
 };
+
+it('keeps a multiline MCP clipboard value intact and masks it in the prompt', (): void => {
+    const editor: ConnectorPromptEditor = new ConnectorPromptEditor({
+        ...text,
+        initialValue: '',
+        maximumLength: 256,
+        configurationPaste: true,
+    });
+    editor.press(undefined, { name: 'paste-start' });
+    editor.press('{\r\n', {});
+    editor.press(' "mcpServers": {"test": {"command": "private-token"}}', {});
+    editor.press('\r\n}', {});
+    expect(editor.pasting).toBe(true);
+    editor.press(undefined, { name: 'paste-end' });
+    expect(editor.pasting).toBe(false);
+    expect(ConnectorPromptControl.field(editor, 100).text).toMatch(/^•+$/u);
+    const answer: ConnectorPromptResult | null = editor.press(undefined, { name: 'return' });
+    expect(answer?.action).toBe(ConnectorPromptAction.Submit);
+    if (answer?.action !== ConnectorPromptAction.Submit) {
+        throw new Error('Expected the complete configuration');
+    }
+    expect(JSON.parse(answer.value)).toEqual({
+        mcpServers: { test: { command: 'private-token' } },
+    });
+
+    editor.press(undefined, { name: 'u', ctrl: true });
+    editor.press('{', {});
+    expect(editor.press('\r', { name: 'return' })).toBeNull();
+    editor.press('"mcpServers": {}', {});
+    expect(editor.press('\r', { name: 'return' })).toBeNull();
+    editor.press('}', {});
+    expect(editor.press('\r', { name: 'return' })?.action).toBe(ConnectorPromptAction.Submit);
+});
 
 it('structured text edits preserve Unicode boundaries and submit the actual prefilled or explicitly cleared value', (): void => {
     const editor: ConnectorPromptEditor = new ConnectorPromptEditor(text);

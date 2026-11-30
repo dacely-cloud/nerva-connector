@@ -1,0 +1,349 @@
+// SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
+// SPDX-License-Identifier: LicenseRef-Proprietary
+
+import { on, once } from 'node:events';
+import WebSocket from 'ws';
+import {
+    HostMcpProtocol,
+    type HostJsonObject,
+    type HostJsonValue,
+    type HostMcpDiagnosticPeer,
+} from './HostMcpProtocol.ts';
+import { HostMcpWireLines } from './HostMcpWireLines.ts';
+
+interface ConnectorMcpCheckEvent {
+    readonly type: string;
+    readonly data: string;
+}
+
+/** Send diagnostic MCP requests from the same computer that will use the server. */
+export class ConnectorMcpCheckNetwork implements HostMcpDiagnosticPeer {
+    #session: string | null = null;
+    #version: string | undefined;
+    #events: AsyncGenerator<ConnectorMcpCheckEvent> | null = null;
+    #target: URL;
+    readonly #stop: AbortController = new AbortController();
+    public readonly url: URL;
+    public readonly headers: Headers;
+
+    private constructor(url: URL, headers: Headers) {
+        this.url = url;
+        this.headers = headers;
+        this.#target = url;
+    }
+
+    public static async connect(
+        url: string,
+        server: HostJsonObject,
+        signal: AbortSignal,
+    ): Promise<HostMcpDiagnosticPeer> {
+        const target: URL = new URL(url);
+        const headers: Headers = new Headers();
+        const fields: HostJsonValue = server['headers'] ?? {};
+        if (fields === null || typeof fields !== 'object' || Array.isArray(fields)) {
+            throw new Error('MCP headers must be an object of strings.');
+        }
+        for (const [name, raw] of Object.entries(fields)) {
+            if (typeof raw !== 'string') {
+                throw new Error('MCP header values must be strings.');
+            }
+            headers.set(
+                name,
+                raw.replace(
+                    /\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|\{env:([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/gu,
+                    (
+                        _match: string,
+                        first: string | undefined,
+                        firstFallback: string | undefined,
+                        second: string | undefined,
+                        secondFallback: string | undefined,
+                    ): string => {
+                        const name: string = first ?? second ?? '';
+                        const value: string | undefined = Object.hasOwn(process.env, name)
+                            ? process.env[name]
+                            : undefined;
+                        const fallback: string | undefined = firstFallback ?? secondFallback;
+                        if (value === undefined && fallback === undefined) {
+                            throw new Error('An MCP header environment variable is missing.');
+                        }
+                        return value || fallback || '';
+                    },
+                ),
+            );
+        }
+        if (target.protocol === 'ws:' || target.protocol === 'wss:') {
+            const rawProtocols: HostJsonValue = server['protocols'] ?? [];
+            if (
+                !Array.isArray(rawProtocols) ||
+                rawProtocols.some((item: unknown): boolean => typeof item !== 'string')
+            ) {
+                throw new Error('MCP WebSocket protocols must be an array of strings.');
+            }
+            return await ConnectorMcpCheckSocket.open(
+                target,
+                headers,
+                rawProtocols as string[],
+                signal,
+            );
+        }
+        if (server['oauth'] === true) {
+            const { HostMcpOAuth }: typeof import('./HostMcpOAuth.ts') =
+                await import('./HostMcpOAuth.ts');
+            headers.set('authorization', await new HostMcpOAuth(target).authorization(signal));
+        }
+        const peer: ConnectorMcpCheckNetwork = new ConnectorMcpCheckNetwork(target, headers);
+        if (server['type'] === 'sse' || server['transport'] === 'sse') {
+            try {
+                await peer.#openEventStream(signal);
+            } catch (error: unknown) {
+                await peer[Symbol.asyncDispose]();
+                throw error;
+            }
+        }
+        return peer;
+    }
+
+    async #openEventStream(signal: AbortSignal): Promise<void> {
+        const headers: Headers = new Headers(this.headers);
+        headers.set('accept', 'text/event-stream');
+        const reply: Response = await fetch(this.url, {
+            headers,
+            redirect: 'error',
+            signal: AbortSignal.any([signal, this.#stop.signal]),
+        });
+        this.#events = ConnectorMcpCheckNetwork.#receiveEvents(
+            ConnectorMcpCheckNetwork.#body(reply),
+        );
+        for (;;) {
+            const event: IteratorResult<ConnectorMcpCheckEvent> = await this.#events.next();
+            if (event.done === true) {
+                throw new Error('The MCP event stream closed before sending its endpoint.');
+            }
+            if (event.value.type === 'endpoint') {
+                const target: URL = new URL(event.value.data, this.url);
+                if (
+                    target.origin !== this.url.origin ||
+                    target.username ||
+                    target.password ||
+                    target.hash
+                ) {
+                    throw new Error('The MCP event stream changed its origin.');
+                }
+                this.#target = target;
+                return;
+            }
+        }
+    }
+
+    public async send(
+        message: HostJsonObject,
+        signal: AbortSignal,
+        version?: string,
+    ): Promise<unknown> {
+        const headers: Headers = new Headers(this.headers);
+        headers.set('accept', 'application/json, text/event-stream');
+        headers.set('content-type', 'application/json');
+        const stream: AsyncGenerator<ConnectorMcpCheckEvent> | null = this.#events;
+        if (stream === null) {
+            if (version !== undefined) {
+                headers.set('mcp-protocol-version', version);
+            }
+            if (this.#session !== null) {
+                headers.set('mcp-session-id', this.#session);
+            }
+            if (version === '2026-07-28' && typeof message['method'] === 'string') {
+                headers.set('mcp-method', message['method']);
+            }
+        }
+        const reply: Response = await fetch(this.#target, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(message),
+            redirect: 'error',
+            signal,
+        });
+        const id: HostJsonValue | undefined = message['id'];
+        if (!reply.ok || id === undefined || stream !== null) {
+            await reply.body?.cancel();
+            if (!reply.ok) {
+                throw new Error(`The MCP server returned HTTP ${reply.status.toString()}.`);
+            }
+            return id === undefined || stream === null
+                ? undefined
+                : await ConnectorMcpCheckNetwork.#matching(stream, id);
+        }
+        this.#session ??= reply.headers.get('mcp-session-id');
+        this.#version = version ?? this.#version;
+        if (reply.headers.get('content-type')?.startsWith('text/event-stream') === true) {
+            const events: AsyncGenerator<ConnectorMcpCheckEvent> =
+                ConnectorMcpCheckNetwork.#receiveEvents(ConnectorMcpCheckNetwork.#body(reply));
+            try {
+                return await ConnectorMcpCheckNetwork.#matching(events, id);
+            } finally {
+                await events.return(undefined);
+            }
+        }
+        const chunks: Buffer[] = [];
+        for await (const bytes of ConnectorMcpCheckNetwork.#body(reply)) {
+            chunks.push(bytes);
+        }
+        const result: unknown = JSON.parse(
+            new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)),
+        );
+        if (!HostMcpProtocol.matches(result, id)) {
+            throw new Error('The MCP server replied to a different request.');
+        }
+        return result;
+    }
+
+    public async [Symbol.asyncDispose](): Promise<void> {
+        this.#stop.abort();
+        await this.#events?.return(undefined).catch((): void => undefined);
+        if (this.#session !== null) {
+            const headers: Headers = new Headers(this.headers);
+            headers.set('mcp-session-id', this.#session);
+            if (this.#version !== undefined) {
+                headers.set('mcp-protocol-version', this.#version);
+            }
+            try {
+                const reply: Response = await fetch(this.url, {
+                    method: 'DELETE',
+                    headers,
+                    redirect: 'error',
+                    signal: AbortSignal.timeout(1000),
+                });
+                await reply.body?.cancel();
+            } catch {
+                // A server may close or decline explicit session termination.
+            }
+        }
+    }
+
+    static async #matching(
+        events: AsyncGenerator<ConnectorMcpCheckEvent>,
+        id: HostJsonValue,
+    ): Promise<unknown> {
+        for (;;) {
+            const event: IteratorResult<ConnectorMcpCheckEvent> = await events.next();
+            if (event.done === true) {
+                throw new Error('The MCP stream closed before its reply.');
+            }
+            if (event.value.type === 'message') {
+                const result: unknown = JSON.parse(event.value.data);
+                if (HostMcpProtocol.matches(result, id)) {
+                    return result;
+                }
+            }
+        }
+    }
+
+    static async *#body(reply: Response): AsyncGenerator<Buffer> {
+        if (!reply.ok || reply.body === null) {
+            await reply.body?.cancel();
+            throw new Error(`The MCP server returned HTTP ${reply.status.toString()}.`);
+        }
+        const reader: ReadableStreamDefaultReader<Uint8Array> = reply.body.getReader();
+        let length: number = 0;
+        try {
+            for (;;) {
+                const part: ReadableStreamReadResult<Uint8Array> = await reader.read();
+                if (part.done) {
+                    return;
+                }
+                length += part.value.byteLength;
+                if (length > HostMcpProtocol.maximumBytes) {
+                    throw new Error('The MCP response exceeds the diagnostic size limit.');
+                }
+                yield Buffer.from(part.value);
+            }
+        } finally {
+            await reader.cancel().catch((): void => undefined);
+            reader.releaseLock();
+        }
+    }
+
+    static async *#receiveEvents(
+        data: AsyncIterable<Buffer>,
+    ): AsyncGenerator<ConnectorMcpCheckEvent> {
+        let type: string = 'message';
+        const lines: string[] = [];
+        for await (const raw of HostMcpWireLines.read(data)) {
+            const line: string = raw.replace(/\r$/u, '');
+            if (line.startsWith('event:')) {
+                type = line.slice(6).trim();
+            } else if (line.startsWith('data:')) {
+                lines.push(line.slice(5).replace(/^ /u, ''));
+            } else if (line === '') {
+                if (lines.length > 0) {
+                    yield { type, data: lines.join('\n') };
+                }
+                type = 'message';
+                lines.length = 0;
+            }
+        }
+    }
+}
+
+/** Treat each WebSocket text message as one exact diagnostic JSON-RPC frame. */
+class ConnectorMcpCheckSocket implements HostMcpDiagnosticPeer {
+    public readonly socket: WebSocket;
+
+    private constructor(socket: WebSocket) {
+        this.socket = socket;
+    }
+
+    public static async open(
+        url: URL,
+        headers: Headers,
+        protocols: string[],
+        signal: AbortSignal,
+    ): Promise<ConnectorMcpCheckSocket> {
+        const socket: WebSocket = new WebSocket(url, protocols, {
+            headers: Object.fromEntries(headers),
+            maxPayload: HostMcpProtocol.maximumBytes,
+            handshakeTimeout: 10000,
+        });
+        socket.on('error', (): void => undefined);
+        try {
+            await once(socket, 'open', { signal });
+            return new ConnectorMcpCheckSocket(socket);
+        } catch (error: unknown) {
+            socket.terminate();
+            throw error;
+        }
+    }
+
+    public async send(message: HostJsonObject, signal: AbortSignal): Promise<unknown> {
+        const id: HostJsonValue | undefined = message['id'];
+        if (id === undefined) {
+            this.socket.send(JSON.stringify(message));
+            return undefined;
+        }
+        const input: NodeJS.AsyncIterator<unknown[]> = on(this.socket, 'message', {
+            signal,
+            close: ['close'],
+        });
+        try {
+            this.socket.send(JSON.stringify(message));
+            for await (const [frame, binary] of input) {
+                if (binary !== false || !Buffer.isBuffer(frame)) {
+                    throw new Error('The MCP WebSocket returned an invalid text frame.');
+                }
+                const result: unknown = JSON.parse(
+                    new TextDecoder('utf-8', { fatal: true }).decode(frame),
+                );
+                if (HostMcpProtocol.matches(result, id)) {
+                    return result;
+                }
+            }
+            throw new Error('The MCP WebSocket closed before its reply.');
+        } finally {
+            await input.return?.();
+        }
+    }
+
+    public [Symbol.asyncDispose](): Promise<void> {
+        this.socket.terminate();
+        return Promise.resolve();
+    }
+}

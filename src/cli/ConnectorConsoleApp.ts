@@ -45,6 +45,8 @@ import { ConnectorStorageAdvice } from './ConnectorStorageAdvice.js';
 import { WindowsBackgroundStartup } from '../windows/WindowsBackgroundStartup.js';
 import { ConnectorUpdateChannel } from './ConnectorUpdateChannel.js';
 import { ConnectorConsoleView } from './ConnectorConsoleScreen.js';
+import { ConnectorMcpWizard } from './ConnectorMcpWizard.js';
+import { ConnectorMcpCatalog } from '../runtime/ConnectorMcpCatalog.js';
 
 /** Foreground application: first-run setup and linking, then the console's slash commands. */
 export class ConnectorConsoleApp {
@@ -60,6 +62,7 @@ export class ConnectorConsoleApp {
     readonly #quit: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
     readonly #stop: AbortController = new AbortController();
     readonly #startup: WindowsBackgroundStartup | null = WindowsBackgroundStartup.find();
+    readonly #mcp: ConnectorMcpWizard = new ConnectorMcpWizard();
     #view: ConnectorConsole | null = null;
     #action: Promise<void> | null = null;
     #updates: ConnectorUpdateChannel | null = null;
@@ -166,7 +169,9 @@ export class ConnectorConsoleApp {
                 (await this.#setup.load()) === null
             ) {
                 const outcome: ConnectorLinkOutcome | null = await view.withPrompt(
-                    (): Promise<ConnectorLinkOutcome | null> => this.#firstRun(),
+                    this.#stop.signal,
+                    (questions: ConnectorPermissionPrompt): Promise<ConnectorLinkOutcome | null> =>
+                        this.#firstRun(questions),
                 );
                 if (outcome === null || outcome.kind === ConnectorLinkOutcomeKind.Canceled) {
                     this.#close();
@@ -249,10 +254,7 @@ export class ConnectorConsoleApp {
         this.#quit.resolve(undefined);
     }
 
-    async #firstRun(): Promise<ConnectorLinkOutcome | null> {
-        using questions: ConnectorPermissionPrompt = new ConnectorPermissionPrompt(
-            this.#stop.signal,
-        );
+    async #firstRun(questions: ConnectorPermissionPrompt): Promise<ConnectorLinkOutcome | null> {
         if (!(await this.#setup.review(questions, true, false))) {
             return null;
         }
@@ -283,6 +285,8 @@ export class ConnectorConsoleApp {
                 }
             } else if (command === ConnectorConsoleCommand.Settings) {
                 await this.#reviewSetup();
+            } else if (command === ConnectorConsoleCommand.Mcp) {
+                await this.#manageMcp();
             } else if (command === ConnectorConsoleCommand.Permissions) {
                 await this.#permissions();
             } else if (command === ConnectorConsoleCommand.DisableHost) {
@@ -300,6 +304,12 @@ export class ConnectorConsoleApp {
                 this.#model.details = [];
             }
         } catch (caught: unknown) {
+            if (command === ConnectorConsoleCommand.Mcp) {
+                this.#model.details = [
+                    'Could not save or read MCP servers. Open /mcp again to retry.',
+                ];
+                return;
+            }
             if (command === ConnectorConsoleCommand.Update) {
                 this.#log.record('update-request-failed');
                 this.#model.details = [
@@ -356,12 +366,11 @@ export class ConnectorConsoleApp {
         if (view === null) {
             return;
         }
-        const saved: boolean = await view.withPrompt(async (): Promise<boolean> => {
-            using questions: ConnectorPermissionPrompt = new ConnectorPermissionPrompt(
-                this.#stop.signal,
-            );
-            return await this.#setup.review(questions, false, this.#model.host);
-        });
+        const saved: boolean = await view.withPrompt(
+            this.#stop.signal,
+            (questions: ConnectorPermissionPrompt): Promise<boolean> =>
+                this.#setup.review(questions, false, this.#model.host),
+        );
         this.#profile();
         await this.#readStartup();
         if (!saved) {
@@ -389,6 +398,24 @@ export class ConnectorConsoleApp {
             'Memory: ' + (BigInt(system.totalMemoryBytes) / 1073741824n).toString() + ' GiB',
             ...system.gpus.map((gpu: GpuSpecification): string => gpu.model),
         ];
+    }
+
+    async #manageMcp(): Promise<void> {
+        const view: ConnectorConsole | null = this.#view;
+        const file: string | null = this.#connection.configurationFile;
+        if (view === null || file === null || !this.#model.host) {
+            this.#model.details = [
+                'Link this computer and enable Full computer access in /settings to manage MCP servers.',
+            ];
+            return;
+        }
+        const catalog: ConnectorMcpCatalog = await ConnectorMcpCatalog.open(file);
+        await view.withPrompt(
+            this.#stop.signal,
+            (questions: ConnectorPermissionPrompt): Promise<void> =>
+                this.#mcp.run(catalog, questions),
+        );
+        this.#model.details = ['Type /mcp to manage this computer’s saved servers.'];
     }
 
     /** Shows the sign-in setting of the installed Windows connector; elsewhere /startup stays hidden. */
@@ -441,10 +468,8 @@ export class ConnectorConsoleApp {
         }
         let interrupted: boolean = false;
         const result: ConnectorPermissionResult = await view.withPrompt(
-            async (): Promise<ConnectorPermissionResult> => {
-                using questions: ConnectorPermissionPrompt = new ConnectorPermissionPrompt(
-                    this.#stop.signal,
-                );
+            this.#stop.signal,
+            async (questions: ConnectorPermissionPrompt): Promise<ConnectorPermissionResult> => {
                 return await ConnectorPermissionWizard.run(
                     await this.#location.directory(),
                     questions,
@@ -476,20 +501,19 @@ export class ConnectorConsoleApp {
         }
         let interrupted: boolean = false;
         try {
-            const disabled: boolean = await view.withPrompt(async (): Promise<boolean> => {
-                using questions: ConnectorPermissionPrompt = new ConnectorPermissionPrompt(
-                    this.#stop.signal,
-                );
-                return await ConnectorHostPermissionWizard.disable(
-                    configurationFile,
-                    questions,
-                    questions.signal,
-                    async (): Promise<void> => {
-                        interrupted = true;
-                        await this.#connection.halt();
-                    },
-                );
-            });
+            const disabled: boolean = await view.withPrompt(
+                this.#stop.signal,
+                (questions: ConnectorPermissionPrompt): Promise<boolean> =>
+                    ConnectorHostPermissionWizard.disable(
+                        configurationFile,
+                        questions,
+                        questions.signal,
+                        async (): Promise<void> => {
+                            interrupted = true;
+                            await this.#connection.halt();
+                        },
+                    ),
+            );
             if (disabled) {
                 this.#model.host = false;
             }

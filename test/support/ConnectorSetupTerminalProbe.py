@@ -136,7 +136,8 @@ class Terminal:
             if before == len(self.data):
                 break
         assert termios.tcgetattr(self.slave) == self.before, "Terminal mode was not restored"
-        assert b"\x1b[?1049l" in self.data, "Alternate screen was not restored"
+        assert self.data.count(b"\x1b[?1049h") == 1, "A prompt reopened the alternate screen"
+        assert self.data.count(b"\x1b[?1049l") == 1, "A prompt released the console screen early"
 
 
 def guard(root: str) -> None:
@@ -207,6 +208,7 @@ def main(node: str, entry: str, root: str) -> None:
         assert "Step 1 of 5" in terminal.frame()
         terminal.advance(b"\x03", NOT_LINKED)
         assert read_bytes(profile(root)) == original
+        terminal.advance(b"/mcp\r", "Link this computer and enable Full computer access")
         terminal.send(b"/quit\r")
         terminal.finish()
     with Terminal(node, entry, root) as terminal:

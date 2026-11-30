@@ -132,6 +132,7 @@ Type `/` to open the menu:
 | --------------- | --------------------------------------------------- |
 | `/activity`     | Browse recent activity on this computer             |
 | `/settings`     | Change the name, the folder or what Nexa can do     |
+| `/mcp`          | Add, manage and test this computer’s MCP servers    |
 | `/disable-host` | Turn off full computer access                       |
 | `/reconnect`    | Connect again now                                   |
 | `/startup`      | Windows: start in the background at sign-in, or not |
@@ -145,6 +146,15 @@ Type `/` to open the menu:
 ## MCP
 
 ### Use an MCP server on a paired computer from Nexa
+
+1. On the paired computer, enable **Full computer** access and open **`/mcp`** in the Connector.
+2. Choose **Add server**, paste a server URL or `mcpServers` JSON, and press Enter. You can paste several entries together or add them one at a time, up to four per computer. The first server opens straight to the paste field.
+3. Select the server to **Test connection**, replace its configuration, enable or disable it, or remove it. A successful test lists the server's tools without calling them and shows the time of the check.
+4. In Nexa Chat, select this computer and ask Nexa to use the server by the name shown in `/mcp`.
+
+The Connector saves entries on the paired computer. Nexa picks up a named entry when first discovering it and checks its saved configuration before subsequent calls. After editing a server already in use, ask Nexa to close and rediscover it. Disabling or removing a saved entry blocks new calls to that entry.
+
+#### Import configuration directly in Nexa Chat
 
 1. Install the server on the computer that runs Nerva Connector. Link the computer and enable **Full computer** in the connector.
 2. In Nexa chat, ask **“Select my connector `<computer name>` and add this MCP configuration.”** Paste the server's MCP JSON. For stdio, use `command`, `args`, and any `cwd` and `env` the server needs. For Streamable HTTP, use `url` and optional `headers`. Add `type: "sse"` for a legacy SSE server or `type: "ws"` for a WebSocket server. Commands, paths, and URLs such as `http://127.0.0.1:8080/mcp` are resolved on the selected computer.

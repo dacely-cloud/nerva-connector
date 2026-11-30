@@ -18,6 +18,7 @@ import type {
     ConnectorActivityView,
 } from '../runtime/ConnectorActivity.js';
 import { ConnectorScreenPainter } from './ConnectorScreenPainter.js';
+import { ConnectorPermissionPrompt } from './ConnectorPermissionPrompt.js';
 
 /** Small native-Node terminal owner: the live summary, the activity list and the slash menu. */
 export class ConnectorConsole implements Disposable {
@@ -31,6 +32,7 @@ export class ConnectorConsole implements Disposable {
             command: ConnectorConsoleCommand.Settings,
             description: 'Change the name, folder or what Nexa can do',
         },
+        { command: ConnectorConsoleCommand.Mcp, description: 'Add, manage and test MCP servers' },
         { command: ConnectorConsoleCommand.Reconnect, description: 'Connect again now' },
         {
             command: ConnectorConsoleCommand.Pair,
@@ -109,6 +111,9 @@ export class ConnectorConsole implements Disposable {
             throw new Error('An interactive terminal is required');
         }
         this.#activity = activity;
+        process.stdin.setRawMode(true);
+        process.stdin.resume();
+        process.stdout.write('\x1b[?1049h');
         this.#attach();
     }
 
@@ -206,10 +211,18 @@ export class ConnectorConsole implements Disposable {
         }
         this.#closed = true;
         this.#detach();
+        process.stdin.setRawMode(this.#wasRaw);
+        if (this.#wasFlowing !== true) {
+            process.stdin.pause();
+        }
+        process.stdout.write('\x1b[0m\x1b[?25h\x1b[?1049l');
     }
 
     /** A setup or approval screen temporarily owns input; one screen at a time, then the console returns. */
-    public async withPrompt<T>(operation: () => Promise<T>): Promise<T> {
+    public async withPrompt<T>(
+        signal: AbortSignal,
+        operation: (questions: ConnectorPermissionPrompt) => Promise<T>,
+    ): Promise<T> {
         const previous: Promise<void> = this.#prompts;
         const turn: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
         this.#prompts = turn.promise;
@@ -221,7 +234,11 @@ export class ConnectorConsole implements Disposable {
             this.#detach();
             process.stdin.once('end', this.#end);
             try {
-                return await operation();
+                using questions: ConnectorPermissionPrompt = new ConnectorPermissionPrompt(
+                    signal,
+                    false,
+                );
+                return await operation(questions);
             } finally {
                 process.stdin.off('end', this.#end);
                 if (!this.#closed) {
@@ -260,12 +277,9 @@ export class ConnectorConsole implements Disposable {
     #attach(): void {
         this.#attached = true;
         emitKeypressEvents(process.stdin);
-        process.stdin.setRawMode(true);
         process.stdin.on('keypress', this.#key);
         process.stdin.once('end', this.#end);
         process.stdout.on('resize', this.#resize);
-        process.stdin.resume();
-        process.stdout.write('\x1b[?1049h');
         this.#painter.reset();
         this.#unsubscribe = this.#activity?.subscribe((): void => this.draw()) ?? null;
         this.draw();
@@ -282,11 +296,6 @@ export class ConnectorConsole implements Disposable {
         process.stdin.off('keypress', this.#key);
         process.stdin.off('end', this.#end);
         process.stdout.off('resize', this.#resize);
-        process.stdin.setRawMode(this.#wasRaw);
-        if (this.#wasFlowing !== true) {
-            process.stdin.pause();
-        }
-        process.stdout.write('\x1b[0m\x1b[?25h\x1b[?1049l');
     }
 
     #input(text: string | undefined, key: Key): void {

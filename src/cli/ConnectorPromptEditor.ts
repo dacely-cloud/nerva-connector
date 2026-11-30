@@ -16,6 +16,8 @@ export class ConnectorPromptEditor {
     #cursor: number;
     #selected: number = 0;
     #notice: string | null = null;
+    #paste: string[] | null = null;
+    #pasteLength: number = 0;
     /** Initial values are real field contents and must fit the current declared question. */
     public constructor(public readonly question: ConnectorPromptQuestion) {
         if (question.kind === ConnectorPromptKind.Select) {
@@ -70,6 +72,11 @@ export class ConnectorPromptEditor {
         return this.#notice;
     }
 
+    /** Paint a multiline clipboard value once, after its bounded insertion. */
+    public get pasting(): boolean {
+        return this.#paste !== null;
+    }
+
     /** Native key events produce typed navigation; ordinary text is never interpreted as a command. */
     public press(text: string | undefined, key: Key): ConnectorPromptResult | null {
         if (key.ctrl && (key.name === 'c' || key.name === 'd')) {
@@ -79,6 +86,42 @@ export class ConnectorPromptEditor {
             return { action: ConnectorPromptAction.Back };
         }
         const question: ConnectorPromptQuestion = this.question;
+        if (question.kind === ConnectorPromptKind.Text && question.configurationPaste === true) {
+            if (key.name === 'paste-start') {
+                this.#paste = [];
+                this.#pasteLength = 0;
+                return null;
+            }
+            if (this.#paste !== null) {
+                if (key.name === 'paste-end') {
+                    const pasted: string = this.#paste.join('');
+                    this.#paste = null;
+                    if (this.#pasteLength + this.#value.length <= question.maximumLength) {
+                        this.#insert(pasted);
+                    } else {
+                        this.#notice = 'This field is full.';
+                    }
+                } else if (text !== undefined && text.isWellFormed()) {
+                    const clean: string = text
+                        .replace(/[\r\n\t]/gu, ' ')
+                        .replace(/[\p{Cc}\p{Cf}]/gu, '');
+                    this.#pasteLength += clean.length;
+                    if (clean !== '' && this.#pasteLength <= question.maximumLength) {
+                        this.#paste.push(clean);
+                    }
+                }
+                return null;
+            }
+            if (
+                (key.name === 'return' || key.name === 'enter' || key.name === 'tab') &&
+                this.#jsonOpen()
+            ) {
+                if (this.#value.length < question.maximumLength) {
+                    this.#insert(' ');
+                }
+                return null;
+            }
+        }
         if (question.kind === ConnectorPromptKind.Wait) {
             return null;
         }
@@ -145,5 +188,40 @@ export class ConnectorPromptEditor {
             }
         }
         return null;
+    }
+
+    #insert(text: string): void {
+        const characters: string[] = Array.from(this.#value);
+        const added: string[] = Array.from(text);
+        this.#value =
+            characters.slice(0, this.#cursor).join('') +
+            text +
+            characters.slice(this.#cursor).join('');
+        this.#cursor += added.length;
+    }
+
+    /** Plain console paste also sends newlines while a JSON object is still open. */
+    #jsonOpen(): boolean {
+        if (!this.#value.trimStart().startsWith('{')) {
+            return false;
+        }
+        let depth: number = 0;
+        let quoted: boolean = false;
+        let escaped: boolean = false;
+        for (const character of this.#value) {
+            if (quoted) {
+                if (!escaped && character === '"') {
+                    quoted = false;
+                }
+                escaped = !escaped && character === '\\';
+            } else if (character === '"') {
+                quoted = true;
+            } else if (character === '{') {
+                depth += 1;
+            } else if (character === '}') {
+                depth -= 1;
+            }
+        }
+        return depth > 0;
     }
 }
