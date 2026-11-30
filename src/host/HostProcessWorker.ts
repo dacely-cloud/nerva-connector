@@ -243,7 +243,8 @@ try {
         process.platform === 'win32' &&
         (process.argv[2] === 'mcp-auth' ||
             process.argv[2] === 'mcp-check' ||
-            process.argv[4] !== undefined)
+            process.argv[2] === 'mcp-http' ||
+            process.argv[2] === 'mcp-ws')
     ) {
         const { WindowsStateOwner }: typeof import('../windows/WindowsStateOwner.ts') =
             await import('../windows/WindowsStateOwner.ts');

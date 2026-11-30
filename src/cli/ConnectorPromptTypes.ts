@@ -97,6 +97,8 @@ export interface ConnectorPromptText {
     readonly maximumLength: number;
     /** Accept pasted, formatted JSON as one value and mask its potentially private options. */
     readonly configurationPaste?: true;
+    /** Hide the answer in the terminal and accept a single-line paste. */
+    readonly masked?: true;
 }
 /** A selectable value and its consequence share one typed option. */
 export interface ConnectorPromptChoice {

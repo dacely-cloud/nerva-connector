@@ -99,6 +99,23 @@ it('structured text edits preserve Unicode boundaries and submit the actual pref
     });
 });
 
+it('masks pasted input answers and submits even when their text starts with a brace', (): void => {
+    const editor: ConnectorPromptEditor = new ConnectorPromptEditor({
+        ...text,
+        initialValue: '',
+        maximumLength: 32,
+        masked: true,
+    });
+    editor.press(undefined, { name: 'paste-start' });
+    editor.press('{fixture-token', {});
+    editor.press(undefined, { name: 'paste-end' });
+    expect(ConnectorPromptControl.field(editor, 100).text).toMatch(/^•+$/u);
+    expect(editor.press(undefined, { name: 'return' })).toEqual({
+        action: ConnectorPromptAction.Submit,
+        value: '{fixture-token',
+    });
+});
+
 it('selection arrows, boundaries and numeric shortcuts submit finite values while Escape and interruption remain distinct', (): void => {
     const editor: ConnectorPromptEditor = new ConnectorPromptEditor(select);
     expect(editor.selected).toBe(2);

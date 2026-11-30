@@ -2,19 +2,29 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { dirname, resolve } from 'node:path';
+import { createInterface, type Interface } from 'node:readline';
+import { HostMcpInputStore, type HostMcpInputRecord } from '../src/host/HostMcpInputStore.js';
 import { expect, it, vi } from 'vitest';
 import { ConnectorMcpWizard, type ConnectorMcpQuestions } from '../src/cli/ConnectorMcpWizard.js';
 import {
     ConnectorMcpCatalog,
     type ConnectorMcpEntries,
+    type ConnectorMcpImport,
 } from '../src/runtime/ConnectorMcpCatalog.js';
+import type { ConnectorMcpInputPrompt } from '../src/runtime/ConnectorMcpInputPlan.js';
 import { ConnectorMcpCheck } from '../src/host/ConnectorMcpCheck.js';
+import { HostMcpHeaderEnvironment } from '../src/host/HostMcpHeaderEnvironment.js';
+import { McpConfigHeaderEnvironment } from 'nerva-connector-protocol/protocol/McpConfigHeaderEnvironment.js';
 import {
     HostMcpProtocol,
     HostMcpRevision,
     type HostJsonObject,
+    type HostJsonValue,
     type HostMcpRequest,
 } from '../src/host/HostMcpProtocol.js';
 import { ConnectorHostFixture } from './support/ConnectorHostFixture.js';
@@ -23,6 +33,7 @@ import {
     type ConnectorPromptPanel,
     type ConnectorPromptResult,
     type ConnectorPromptSelect,
+    type ConnectorPromptText,
 } from '../src/cli/ConnectorPromptTypes.js';
 
 /** Drive the same typed prompt controls as the native console. */
@@ -30,6 +41,7 @@ class McpQuestions implements ConnectorMcpQuestions {
     public readonly signal: AbortSignal = new AbortController().signal;
     public readonly panels: ConnectorPromptPanel[] = [];
     public readonly choices: ConnectorPromptSelect[] = [];
+    public readonly fields: ConnectorPromptText[] = [];
     #index: number = 0;
 
     public constructor(public readonly answers: readonly ConnectorPromptResult[]) {}
@@ -37,7 +49,8 @@ class McpQuestions implements ConnectorMcpQuestions {
     public show(panel: ConnectorPromptPanel): void {
         this.panels.push(panel);
     }
-    public text(): Promise<ConnectorPromptResult> {
+    public text(question: ConnectorPromptText): Promise<ConnectorPromptResult> {
+        this.fields.push(question);
         return Promise.resolve(this.#next());
     }
     public select(question: ConnectorPromptSelect): Promise<ConnectorPromptResult> {
@@ -76,6 +89,239 @@ class McpQuestions implements ConnectorMcpQuestions {
 function submit(value: string): ConnectorPromptResult {
     return { action: ConnectorPromptAction.Submit, value };
 }
+
+it.skipIf(process.platform !== 'linux')(
+    'prompts for imported inputs and resolves them only on their saved MCP targets',
+    async (): Promise<void> => {
+        await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
+        await fixture.persist();
+        await fixture.grant();
+        const store: ConnectorMcpCatalog = await ConnectorMcpCatalog.open(
+            fixture.identity.configurationFile,
+        );
+        const secret: string = 'local credential fixture';
+        const commitment: string = createHash('sha256').update(secret).digest('hex');
+        const endpoint: string = 'https://example.invalid/mcp';
+        const program: string = `
+      const { createHash } = require('node:crypto');
+      const digest = createHash('sha256').update(process.env.FIXTURE_KEY ?? '').digest('hex');
+      if (digest !== ${JSON.stringify(commitment)} || process.env.FIXTURE_MODE !== 'dev') process.exit(6);
+      require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+        const frame = JSON.parse(line);
+        if (frame.id === undefined) return;
+        const result = frame.method === 'initialize'
+          ? { protocolVersion: '2025-06-18', capabilities: { tools: {} } }
+          : { tools: [{ name: 'inspect' }] };
+        console.log(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }));
+      });`;
+        const input: string = JSON.stringify({
+            inputs: [
+                {
+                    id: 'api-key',
+                    type: 'promptString',
+                    description: 'Service API key',
+                    password: true,
+                },
+                {
+                    id: 'mode',
+                    type: 'pickString',
+                    description: 'Service mode',
+                    options: [{ label: 'Development', value: 'dev' }],
+                    default: 'dev',
+                },
+            ],
+            servers: {
+                local: {
+                    command: process.execPath,
+                    args: ['-e', program],
+                    env: { FIXTURE_KEY: '${input:api-key}', FIXTURE_MODE: '${input:mode}' },
+                    protocol: 'legacy',
+                },
+                remote: { url: endpoint, headers: { authorization: 'Bearer ${input:api-key}' } },
+            },
+        });
+        const wizard: ConnectorMcpWizard = new ConnectorMcpWizard();
+        vi.stubEnv('HOME', fixture.directory);
+        try {
+            await wizard.run(
+                store,
+                new McpQuestions([submit(input), { action: ConnectorPromptAction.Back }]),
+            );
+            expect(await store.list()).toEqual({});
+            const questions: McpQuestions = new McpQuestions([
+                submit(input),
+                submit(secret),
+                submit('dev'),
+                submit('local'),
+                submit('test'),
+                { action: ConnectorPromptAction.Back },
+                { action: ConnectorPromptAction.Back },
+            ]);
+            await wizard.run(store, questions);
+            expect(questions.fields.at(1)).toMatchObject({ masked: true });
+            expect(questions.choices.at(0)).toMatchObject({ initialValue: 'dev' });
+            expect(
+                questions.choices.flatMap((screen): readonly string[] =>
+                    screen.choices.map((choice): string => choice.badge ?? ''),
+                ),
+            ).toContain('Working (1 tool)');
+            const saved: ConnectorMcpEntries = await store.list();
+            expect(JSON.stringify(saved)).not.toContain(secret);
+            const local: HostJsonObject | undefined = saved['local'];
+            const remote: HostJsonObject | undefined = saved['remote'];
+            if (local === undefined || remote === undefined) {
+                throw new Error('Missing imported configuration');
+            }
+            await expect(
+                ConnectorMcpCheck.run(
+                    store.directory,
+                    { ...local, args: ['-e', 'process.exit(1)'] },
+                    questions.signal,
+                ),
+            ).rejects.toThrow('different server');
+            await expect(
+                ConnectorMcpCheck.run(fixture.directory, local, questions.signal),
+            ).rejects.toThrow('different server');
+            const region: HostJsonValue | undefined = remote['headers'];
+            const raw: unknown =
+                region !== null && typeof region === 'object'
+                    ? Reflect.get(region, 'authorization')
+                    : undefined;
+            if (typeof raw !== 'string') {
+                throw new Error('Missing authorization template');
+            }
+            const headers: Headers = new Headers({ authorization: raw });
+            const environment = { authorization: McpConfigHeaderEnvironment.parts(raw) };
+            await expect(
+                HostMcpHeaderEnvironment.apply(
+                    headers,
+                    environment,
+                    new URL('https://other.invalid/mcp'),
+                ),
+            ).rejects.toThrow('different server');
+            await HostMcpHeaderEnvironment.apply(headers, environment, new URL(endpoint));
+            expect(headers.get('authorization')).toBe('Bearer ' + secret);
+            await store.save(saved, {}, questions.signal);
+            await expect(
+                HostMcpHeaderEnvironment.apply(headers, environment, new URL(endpoint)),
+            ).rejects.toThrow();
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    },
+);
+
+const packagedMcp: string | undefined = process.env['NERVA_MCP_TEST_APP'];
+
+it.skipIf(packagedMcp === undefined)(
+    'resolves a saved input in the shipped HTTP worker',
+    async (): Promise<void> => {
+        if (packagedMcp === undefined) {
+            throw new Error('Packaged Connector entry is required');
+        }
+        await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
+        const received: PromiseWithResolvers<string | undefined> = Promise.withResolvers<
+            string | undefined
+        >();
+        await using http: Server = createServer(
+            (request: IncomingMessage, reply: ServerResponse): void => {
+                received.resolve(request.headers.authorization);
+                reply.writeHead(204).end();
+            },
+        );
+        http.listen(0, '127.0.0.1');
+        await once(http, 'listening');
+        const address: string | AddressInfo | null = http.address();
+        if (address === null || typeof address === 'string') {
+            throw new Error('Missing local MCP server');
+        }
+        const origin: string = `http://127.0.0.1:${address.port.toString()}`;
+        const parsed: ConnectorMcpImport = ConnectorMcpCatalog.prepare(
+            JSON.stringify({
+                inputs: [{ id: 'token', type: 'promptString', description: 'Fixture token' }],
+                servers: {
+                    fixture: {
+                        url: origin + '/mcp',
+                        headers: { authorization: 'Bearer ${input:token}' },
+                    },
+                },
+            }),
+            fixture.tasks,
+        );
+        const prompt: ConnectorMcpInputPrompt | undefined = parsed.inputPlan?.prompts[0];
+        const entry: HostJsonObject | undefined = parsed.entries['fixture'];
+        if (prompt === undefined || entry === undefined) {
+            throw new Error('Missing saved MCP input');
+        }
+        const secret: string = 'native-worker-input';
+        const record: HostMcpInputRecord | undefined = parsed.inputPlan?.record(
+            new Map([[prompt.name, secret]]),
+        );
+        const rawHeaders: HostJsonValue | undefined = entry['headers'];
+        const authorization: unknown =
+            rawHeaders !== null && typeof rawHeaders === 'object'
+                ? Reflect.get(rawHeaders, 'authorization')
+                : undefined;
+        if (record === undefined || typeof authorization !== 'string') {
+            throw new Error('Missing stored worker configuration');
+        }
+        vi.stubEnv('HOME', fixture.directory);
+        try {
+            await HostMcpInputStore.write(record);
+            const worker: string = resolve(dirname(packagedMcp), 'nerva-connector-host-worker.mjs');
+            const child: ChildProcessWithoutNullStreams = spawn(
+                process.execPath,
+                [worker, 'mcp-http', origin],
+                { stdio: ['pipe', 'pipe', 'pipe'] },
+            );
+            const lines: Interface = createInterface({ input: child.stdout, crlfDelay: Infinity });
+            try {
+                const line: Promise<unknown[]> = once(lines, 'line', {
+                    signal: AbortSignal.timeout(4500),
+                });
+                child.stdin.write(
+                    JSON.stringify({
+                        id: 1,
+                        kind: 'open',
+                        method: 'GET',
+                        url: origin + '/mcp',
+                        body: null,
+                        headers: [['authorization', authorization]],
+                        headerEnvironment: {
+                            authorization: McpConfigHeaderEnvironment.parts(authorization),
+                        },
+                    }) + '\n',
+                );
+                const [response]: unknown[] = await line;
+                expect(JSON.parse(typeof response === 'string' ? response : '')).toMatchObject({
+                    id: 1,
+                    kind: 'head',
+                    status: 204,
+                });
+                await expect(received.promise).resolves.toBe('Bearer ' + secret);
+                child.stdin.end();
+                if (child.exitCode === null && child.signalCode === null) {
+                    await once(child, 'exit', { signal: AbortSignal.timeout(3500) });
+                }
+                expect(child.exitCode).toBe(0);
+            } finally {
+                lines.close();
+                child.stdin.end();
+                if (child.exitCode === null && child.signalCode === null) {
+                    const stopped: Promise<unknown[]> = once(child, 'exit');
+                    child.kill();
+                    await stopped;
+                }
+            }
+        } finally {
+            try {
+                await HostMcpInputStore.remove(record.ticket);
+            } finally {
+                vi.unstubAllEnvs();
+            }
+        }
+    },
+);
 
 it('imports the published JSONC catalog shape without changing literal arguments or credentials', (): void => {
     const input: string = `// import with its defaults

@@ -14,6 +14,7 @@ import {
     type HostJsonValue,
     type HostMcpDiagnosticPeer,
 } from './HostMcpProtocol.ts';
+import { HostMcpHeaderEnvironment } from './HostMcpHeaderEnvironment.ts';
 import { HostMcpWireLines } from './HostMcpWireLines.ts';
 
 interface ConnectorMcpCheckEvent {
@@ -48,35 +49,19 @@ export class ConnectorMcpCheckNetwork implements HostMcpDiagnosticPeer {
         if (fields === null || typeof fields !== 'object' || Array.isArray(fields)) {
             throw new Error('MCP headers must be an object of strings.');
         }
+        const templates: Map<string, readonly McpConfigHeaderPart[]> = new Map();
         for (const [name, raw] of Object.entries(fields)) {
             if (typeof raw !== 'string') {
                 throw new Error('MCP header values must be strings.');
             }
+            headers.set(name, raw);
             const parts: readonly McpConfigHeaderPart[] | null =
                 McpConfigHeaderEnvironment.parts(raw);
-            headers.set(
-                name,
-                parts === null
-                    ? raw
-                    : parts
-                          .map((part: McpConfigHeaderPart): string => {
-                              if (typeof part === 'string') {
-                                  return part;
-                              }
-                              const value: string | undefined = Object.hasOwn(
-                                  process.env,
-                                  part.name,
-                              )
-                                  ? process.env[part.name]
-                                  : undefined;
-                              if (value === undefined && part.fallback === undefined) {
-                                  throw new Error('An MCP header environment variable is missing.');
-                              }
-                              return value || part.fallback || '';
-                          })
-                          .join(''),
-            );
+            if (parts !== null) {
+                templates.set(name.toLowerCase(), parts);
+            }
         }
+        await HostMcpHeaderEnvironment.apply(headers, Object.fromEntries(templates), target);
         if (target.protocol === 'ws:' || target.protocol === 'wss:') {
             const rawProtocols: HostJsonValue = server['protocols'] ?? [];
             if (

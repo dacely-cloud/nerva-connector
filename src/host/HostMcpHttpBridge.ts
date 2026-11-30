@@ -123,12 +123,6 @@ export class HostMcpHttpBridge {
                 MachineBoundary.text(entries[1], 16384),
             );
         }
-        try {
-            HostMcpHeaderEnvironment.apply(headers, message['headerEnvironment']);
-        } catch {
-            void this.#send(JSON.stringify({ id, kind: 'error', code: 'environment' }));
-            return;
-        }
         const request: HostMcpRequest = {
             abort: new AbortController(),
             reader: null,
@@ -136,7 +130,14 @@ export class HostMcpHttpBridge {
             reading: false,
         };
         this.#requests.set(id, request);
-        void this.#open(id, request, url, { method, headers, body }, headers);
+        void this.#open(
+            id,
+            request,
+            url,
+            { method, headers, body },
+            headers,
+            message['headerEnvironment'],
+        );
     }
 
     async #open(
@@ -145,7 +146,18 @@ export class HostMcpHttpBridge {
         url: URL,
         init: RequestInit,
         headers: Headers,
+        environment: unknown,
     ): Promise<void> {
+        try {
+            await HostMcpHeaderEnvironment.apply(headers, environment, url);
+            request.abort.signal.throwIfAborted();
+        } catch {
+            if (!request.abort.signal.aborted) {
+                this.#requests.delete(id);
+                await this.#send(JSON.stringify({ id, kind: 'error', code: 'environment' }));
+            }
+            return;
+        }
         if (this.#authenticatedEndpoint !== null) {
             if (url.href !== this.#authenticatedEndpoint.href && !this.#legacySse) {
                 this.#requests.delete(id);

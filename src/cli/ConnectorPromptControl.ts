@@ -180,7 +180,7 @@ export class ConnectorPromptControl {
         const characters: string[] = Array.from(editor.value);
         if (
             editor.question.kind === ConnectorPromptKind.Text &&
-            editor.question.configurationPaste === true
+            (editor.question.configurationPaste === true || editor.question.masked === true)
         ) {
             return {
                 text: '•'.repeat(Math.min(width, characters.length)),

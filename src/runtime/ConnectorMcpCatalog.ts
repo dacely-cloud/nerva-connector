@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { HostMcpInputReference } from '../host/HostMcpInputReference.js';
 import { join } from 'node:path';
 import { visit } from 'jsonc-parser';
 import {
@@ -8,6 +9,8 @@ import {
     McpConfigLimits,
     type McpConfigServer,
 } from 'nerva-connector-protocol/protocol/McpConfigInput.js';
+import { HostMcpInputStore, type HostMcpInputRecord } from '../host/HostMcpInputStore.js';
+import { ConnectorMcpInputPlan } from './ConnectorMcpInputPlan.js';
 import { ProtectedFiles } from '../local/ProtectedFiles.js';
 import { WindowsStateOwner } from '../windows/WindowsStateOwner.js';
 import { WindowsStateOperation } from '../windows/WindowsStateProtocol.js';
@@ -29,6 +32,11 @@ import {
 
 /** Raw server entries use the same configuration envelope as Nexa's private MCP importer. */
 export type ConnectorMcpEntries = Readonly<Record<string, HostJsonObject>>;
+
+export interface ConnectorMcpImport {
+    readonly entries: ConnectorMcpEntries;
+    readonly inputPlan: ConnectorMcpInputPlan | null;
+}
 
 interface McpJsoncRange {
     readonly offset: number;
@@ -57,6 +65,14 @@ export class ConnectorMcpCatalog {
 
     /** A bare URL creates one entry. A standard JSON config preserves the supplied names and options. */
     public static parse(input: string): ConnectorMcpEntries {
+        const prepared: ConnectorMcpImport = this.prepare(input);
+        if ((prepared.inputPlan?.prompts.length ?? 0) !== 0) {
+            throw new Error('Provide these inputs in the Connector MCP setup wizard');
+        }
+        return prepared.entries;
+    }
+
+    public static prepare(input: string, workspace?: string): ConnectorMcpImport {
         const text: string = input.trim();
         if (!text.isWellFormed() || Buffer.byteLength(text) > McpConfigLimits.Bytes) {
             throw new Error('MCP configuration exceeds 64 KiB.');
@@ -67,17 +83,21 @@ export class ConnectorMcpCatalog {
                 .replace(/[^A-Za-z0-9_-]+/gu, '-')
                 .replace(/^-+/u, '')
                 .slice(0, 64);
-            return { [name || 'mcp-server']: { url: url.href } };
+            return { entries: { [name || 'mcp-server']: { url: url.href } }, inputPlan: null };
         }
-        const raw: unknown = this.#configuration(text);
-        return Object.fromEntries(
-            Object.entries(McpConfigInput.read(raw)).map(
+        const inputPlan: ConnectorMcpInputPlan = ConnectorMcpInputPlan.prepare(
+            this.#configuration(text),
+            workspace,
+        );
+        const entries: ConnectorMcpEntries = Object.fromEntries(
+            Object.entries(inputPlan.entries).map(
                 ([id, server]: [string, McpConfigServer]): readonly [string, HostJsonObject] => [
                     id,
                     this.#json(server),
                 ],
             ),
         );
+        return { entries, inputPlan };
     }
 
     /** Older saved entries can still be edited even if their options cannot be used by Nexa. */
@@ -155,6 +175,7 @@ export class ConnectorMcpCatalog {
         expected: ConnectorMcpEntries,
         catalog: ConnectorMcpEntries,
         signal: AbortSignal,
+        inputs?: HostMcpInputRecord,
     ): Promise<void> {
         const file: string = ConnectorMcpCatalog.#file;
         const maximum: number = McpConfigLimits.Bytes;
@@ -180,9 +201,42 @@ export class ConnectorMcpCatalog {
         if (JSON.stringify(previous) !== JSON.stringify(expected)) {
             throw new Error('MCP servers changed in another window. Reopen /mcp and try again.');
         }
+        const previousTickets: ReadonlySet<string> = ConnectorMcpCatalog.#tickets(previous);
+        const currentTickets: ReadonlySet<string> = ConnectorMcpCatalog.#tickets(catalog);
         await owner.cleanPartial(file, maximum);
-        signal.throwIfAborted();
-        await owner.write(file, bytes, maximum, !exists);
+        if (inputs !== undefined) {
+            if (!currentTickets.has(inputs.ticket) || previousTickets.has(inputs.ticket)) {
+                throw new Error('Saved MCP inputs must belong to the new configuration');
+            }
+            signal.throwIfAborted();
+            await HostMcpInputStore.write(inputs);
+        }
+        try {
+            signal.throwIfAborted();
+            await owner.write(file, bytes, maximum, !exists);
+        } catch (error: unknown) {
+            if (inputs !== undefined) {
+                await HostMcpInputStore.remove(inputs.ticket).catch((): void => undefined);
+            }
+            throw error;
+        }
+        for (const ticket of previousTickets) {
+            if (!currentTickets.has(ticket)) {
+                // A removal is already committed even if the local secret directory becomes unavailable.
+                await HostMcpInputStore.remove(ticket).catch((): void => undefined);
+            }
+        }
+    }
+
+    static #tickets(catalog: ConnectorMcpEntries): ReadonlySet<string> {
+        const tickets: Set<string> = new Set();
+        for (const name of HostMcpInputReference.references(JSON.stringify(catalog))) {
+            const ticket: string | null = HostMcpInputReference.ticket(name);
+            if (ticket !== null) {
+                tickets.add(ticket);
+            }
+        }
+        return tickets;
     }
 
     static #decode(bytes: Buffer): ConnectorMcpEntries {

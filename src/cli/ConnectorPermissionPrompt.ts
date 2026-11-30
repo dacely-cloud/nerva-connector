@@ -122,7 +122,7 @@ export class ConnectorPermissionPrompt implements ConnectorPermissionQuestions, 
     }
     /** Actual field contents, including defaults, remain editable without a readline compatibility path. */
     public async text(question: ConnectorPromptText): Promise<ConnectorPromptResult> {
-        if (question.configurationPaste !== true) {
+        if (question.configurationPaste !== true && question.masked !== true) {
             return await this.#question(new ConnectorPromptEditor(question), null);
         }
         process.stdout.write('\x1b[?2004h');

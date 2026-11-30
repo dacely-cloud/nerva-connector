@@ -22,7 +22,7 @@ export class HostMcpWebSocketBridge {
             if (frame.done) {
                 return;
             }
-            socket = this.#connect(frame.value);
+            socket = await this.#connect(frame.value);
             const peer: WebSocket = socket;
             const closed: Promise<unknown[]> = once(peer, 'close');
             void closed.catch((): void => undefined);
@@ -75,7 +75,7 @@ export class HostMcpWebSocketBridge {
         }
     }
 
-    static #connect(line: string): WebSocket {
+    static async #connect(line: string): Promise<WebSocket> {
         const raw: unknown = JSON.parse(line);
         const value: Readonly<Record<string, unknown>> = Boundary.record(raw, [
             'url',
@@ -107,7 +107,7 @@ export class HostMcpWebSocketBridge {
             }
             headers.append(name, MachineBoundary.text(entries[1], 16384));
         }
-        HostMcpHeaderEnvironment.apply(headers, value['headerEnvironment']);
+        await HostMcpHeaderEnvironment.apply(headers, value['headerEnvironment'], url);
         const protocols: string[] = Boundary.array(value['protocols'], 16).map(
             (entry: unknown): string => MachineBoundary.text(entry, 128),
         );

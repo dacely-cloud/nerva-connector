@@ -89,7 +89,10 @@ export class ConnectorPromptEditor {
             return { action: ConnectorPromptAction.Back };
         }
         const question: ConnectorPromptQuestion = this.question;
-        if (question.kind === ConnectorPromptKind.Text && question.configurationPaste === true) {
+        if (
+            question.kind === ConnectorPromptKind.Text &&
+            (question.configurationPaste === true || question.masked === true)
+        ) {
             if (key.name === 'paste-start') {
                 this.#paste = [];
                 this.#pasteLength = 0;
@@ -106,7 +109,8 @@ export class ConnectorPromptEditor {
                     }
                 } else if (text !== undefined && text.isWellFormed()) {
                     const clean: string = text.replace(/\p{Cc}/gu, (character: string): string =>
-                        character === '\n' || character === '\r' || character === '\t'
+                        question.configurationPaste === true &&
+                        (character === '\n' || character === '\r' || character === '\t')
                             ? character
                             : '',
                     );
@@ -118,6 +122,7 @@ export class ConnectorPromptEditor {
                 return null;
             }
             if (
+                question.configurationPaste === true &&
                 (key.name === 'return' || key.name === 'enter' || key.name === 'tab') &&
                 this.#jsonOpen()
             ) {

@@ -2,8 +2,14 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { McpConfigLimits } from 'nerva-connector-protocol/protocol/McpConfigInput.js';
-import { ConnectorMcpCatalog, type ConnectorMcpEntries } from '../runtime/ConnectorMcpCatalog.js';
+import {
+    ConnectorMcpCatalog,
+    type ConnectorMcpEntries,
+    type ConnectorMcpImport,
+} from '../runtime/ConnectorMcpCatalog.js';
 import { ConnectorMcpCheck, type ConnectorMcpCheckResult } from '../host/ConnectorMcpCheck.js';
+import type { HostMcpInputRecord } from '../host/HostMcpInputStore.js';
+import { ConnectorMcpInputPrompts } from './ConnectorMcpInputPrompts.js';
 import type { HostJsonObject, HostJsonValue } from '../host/HostMcpProtocol.js';
 import type { ConnectorPermissionQuestions } from './ConnectorPermissionPrompt.js';
 import {
@@ -18,6 +24,10 @@ const McpAction = { Test: 'test', Edit: 'edit', Toggle: 'toggle', Remove: 'remov
 /** The hosted prompt also owns cancelable diagnostics. */
 export interface ConnectorMcpQuestions extends ConnectorPermissionQuestions {
     readonly signal: AbortSignal;
+}
+interface ConnectorMcpEdit {
+    readonly entries: ConnectorMcpEntries;
+    readonly inputs?: HostMcpInputRecord;
 }
 interface McpCheckStatus {
     readonly config: string;
@@ -36,12 +46,16 @@ export class ConnectorMcpWizard {
         }
         let catalog: ConnectorMcpEntries = await store.list();
         if (Object.keys(catalog).length === 0) {
-            const initial: ConnectorMcpEntries | null = await this.#paste(questions, catalog);
+            const initial: ConnectorMcpEdit | null = await this.#paste(
+                questions,
+                catalog,
+                store.directory,
+            );
             if (initial === null) {
                 return;
             }
-            await store.save(catalog, initial, questions.signal);
-            catalog = initial;
+            await store.save(catalog, initial.entries, questions.signal, initial.inputs);
+            catalog = initial.entries;
         }
         let selected: string = '';
         while (!questions.signal.aborted) {
@@ -79,13 +93,13 @@ export class ConnectorMcpWizard {
                 return;
             }
             selected = answer.value;
-            const edited: ConnectorMcpEntries | null =
+            const edited: ConnectorMcpEdit | null =
                 selected === ''
-                    ? await this.#paste(questions, catalog)
+                    ? await this.#paste(questions, catalog, store.directory)
                     : await this.#manage(store, questions, catalog, selected);
             if (edited !== null) {
-                await store.save(catalog, edited, questions.signal);
-                catalog = edited;
+                await store.save(catalog, edited.entries, questions.signal, edited.inputs);
+                catalog = edited.entries;
                 if (!Object.hasOwn(catalog, selected)) {
                     selected = '';
                 }
@@ -98,7 +112,7 @@ export class ConnectorMcpWizard {
         questions: ConnectorMcpQuestions,
         catalog: ConnectorMcpEntries,
         id: string,
-    ): Promise<ConnectorMcpEntries | null> {
+    ): Promise<ConnectorMcpEdit | null> {
         const server: HostJsonObject | undefined = catalog[id];
         if (server === undefined) {
             return null;
@@ -169,7 +183,7 @@ export class ConnectorMcpWizard {
                     await this.#test(store, questions, id, server);
                     break;
                 case McpAction.Edit:
-                    return await this.#paste(questions, catalog, id);
+                    return await this.#paste(questions, catalog, store.directory, id);
                 case McpAction.Toggle: {
                     const updated: HostJsonObject = Object.fromEntries(
                         Object.entries(server).filter(
@@ -178,7 +192,7 @@ export class ConnectorMcpWizard {
                         ),
                     );
                     this.#checks.delete(id);
-                    return { ...catalog, [id]: { ...updated, disabled: !disabled } };
+                    return { entries: { ...catalog, [id]: { ...updated, disabled: !disabled } } };
                 }
                 case McpAction.Remove: {
                     const removed: ConnectorMcpEntries | null = await this.#remove(
@@ -187,7 +201,7 @@ export class ConnectorMcpWizard {
                         id,
                     );
                     if (removed !== null) {
-                        return removed;
+                        return { entries: removed };
                     }
                     break;
                 }
@@ -199,8 +213,9 @@ export class ConnectorMcpWizard {
     async #paste(
         questions: ConnectorMcpQuestions,
         catalog: ConnectorMcpEntries,
+        directory: string,
         selected?: string,
-    ): Promise<ConnectorMcpEntries | null> {
+    ): Promise<ConnectorMcpEdit | null> {
         let input: string = '';
         let error: string | null = null;
         for (;;) {
@@ -226,44 +241,62 @@ export class ConnectorMcpWizard {
             }
             input = answer.value;
             try {
-                const imported: ConnectorMcpEntries = ConnectorMcpCatalog.parse(input);
+                const prepared: ConnectorMcpImport = ConnectorMcpCatalog.prepare(input, directory);
+                const entries: ConnectorMcpEntries = this.#merge(
+                    catalog,
+                    prepared.entries,
+                    selected,
+                );
+                const inputs: HostMcpInputRecord | null | undefined =
+                    await ConnectorMcpInputPrompts.collect(prepared.inputPlan, questions);
+                if (inputs === null) {
+                    return null;
+                }
                 if (selected !== undefined) {
-                    const entries: readonly HostJsonObject[] = Object.values(imported);
-                    const replacement: HostJsonObject | undefined = entries[0];
-                    if (replacement === undefined || entries.length !== 1) {
-                        throw new Error('Paste a single server to replace this configuration.');
-                    }
                     this.#checks.delete(selected);
-                    const previous: HostJsonObject | undefined = catalog[selected];
-                    const keepDisabled: boolean =
-                        previous !== undefined &&
-                        this.#disabled(previous) &&
-                        replacement['enabled'] === undefined &&
-                        replacement['disabled'] === undefined;
-                    return {
-                        ...catalog,
-                        [selected]: keepDisabled ? { ...replacement, disabled: true } : replacement,
-                    };
                 }
-                for (const [id, server] of Object.entries(imported)) {
-                    if (
-                        Object.hasOwn(catalog, id) &&
-                        JSON.stringify(catalog[id]) !== JSON.stringify(server)
-                    ) {
-                        throw new Error(
-                            `${id} already exists. Select it to replace its configuration.`,
-                        );
-                    }
-                }
-                const updated: ConnectorMcpEntries = { ...catalog, ...imported };
-                if (Object.keys(updated).length > McpConfigLimits.Servers) {
-                    throw new Error('This computer can store up to four MCP servers.');
-                }
-                return updated;
+                return { entries, inputs };
             } catch (caught: unknown) {
                 error = caught instanceof Error ? caught.message : 'Invalid MCP configuration.';
             }
         }
+    }
+
+    #merge(
+        catalog: ConnectorMcpEntries,
+        imported: ConnectorMcpEntries,
+        selected: string | undefined,
+    ): ConnectorMcpEntries {
+        if (selected !== undefined) {
+            const entries: readonly HostJsonObject[] = Object.values(imported);
+            const replacement: HostJsonObject | undefined = entries[0];
+            if (replacement === undefined || entries.length !== 1) {
+                throw new Error('Paste a single server to replace this configuration.');
+            }
+            const previous: HostJsonObject | undefined = catalog[selected];
+            const keepDisabled: boolean =
+                previous !== undefined &&
+                this.#disabled(previous) &&
+                replacement['enabled'] === undefined &&
+                replacement['disabled'] === undefined;
+            return {
+                ...catalog,
+                [selected]: keepDisabled ? { ...replacement, disabled: true } : replacement,
+            };
+        }
+        for (const [id, server] of Object.entries(imported)) {
+            if (
+                Object.hasOwn(catalog, id) &&
+                JSON.stringify(catalog[id]) !== JSON.stringify(server)
+            ) {
+                throw new Error(`${id} already exists. Select it to replace its configuration.`);
+            }
+        }
+        const updated: ConnectorMcpEntries = { ...catalog, ...imported };
+        if (Object.keys(updated).length > McpConfigLimits.Servers) {
+            throw new Error('This computer can store up to four MCP servers.');
+        }
+        return updated;
     }
 
     async #remove(

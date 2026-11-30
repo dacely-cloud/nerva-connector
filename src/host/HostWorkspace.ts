@@ -455,9 +455,9 @@ export class HostWorkspace implements AsyncDisposable {
                     destinationPath: null,
                     processId: null,
                 },
-                (): Promise<HostProcessSnapshot> =>
-                    this.start(
-                        HostMcpStdioLaunch.resolve(request, directory),
+                async (): Promise<HostProcessSnapshot> =>
+                    await this.start(
+                        await HostMcpStdioLaunch.resolve(request, directory),
                         maximum,
                         observation,
                     ),
