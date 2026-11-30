@@ -147,8 +147,20 @@ Type `/` to open the menu:
 ### Use an MCP server on a paired computer from Nexa
 
 1. Install the server on the computer that runs Nerva Connector. Link the computer and enable **Full computer** in the connector.
-2. In Nexa chat, ask **“Select my connector `<computer name>` and add this MCP configuration.”** Paste the server's `mcpServers` JSON with its `command`, `args`, and any `cwd` and `env` it needs. The copied command and paths are for the selected computer.
+2. In Nexa chat, ask **“Select my connector `<computer name>` and add this MCP configuration.”** Paste the server's MCP JSON. For stdio, use `command`, `args`, and any `cwd` and `env` the server needs. For Streamable HTTP, use `url` and optional `headers`. Add `type: "sse"` for a legacy SSE server. Commands, paths, and URLs such as `http://127.0.0.1:8080/mcp` are resolved on the selected computer.
 3. Ask Nexa to list the server's tools and make a read-only call to confirm it works. If you use two computers, repeat setup on each one. Name the computer whenever you ask Nexa to call an MCP tool.
+
+For example, paste this configuration after selecting the computer running the server. Then ask **“List the tools in local-tools on that computer.”**
+
+```json
+{
+    "mcpServers": {
+        "local-tools": {
+            "url": "http://127.0.0.1:8080/mcp"
+        }
+    }
+}
+```
 
 For Roblox Studio, open Studio on the paired Windows or Mac computer and enable Studio as an MCP server under **Assistant → Manage MCP Servers**. Copy the configuration for that computer from the [Roblox Studio MCP guide](https://create.roblox.com/docs/studio/mcp). On Linux, use an MCP server with a Linux executable, or select a Windows or Mac connector to use Studio remotely.
 

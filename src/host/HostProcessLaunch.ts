@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ConnectorHostErrorCode } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import { ConnectorHostShell } from 'nerva-connector-protocol/protocol/ConnectorHostArgumentChoices.js';
 import { HostOperationError } from './HostOperationError.js';
@@ -16,6 +17,18 @@ export interface HostProcessLaunchOptions {
 
 /** Shell mappings use installed user programs; this layer neither downloads tools nor claims to sandbox them. */
 export class HostProcessLaunch {
+    /** The shipped worker owns process groups and can run the private MCP HTTP bridge. */
+    public static worker(): string {
+        return fileURLToPath(
+            new URL(
+                import.meta.url.endsWith('.ts')
+                    ? './HostProcessWorker.ts'
+                    : './nerva-connector-host-worker.mjs',
+                import.meta.url,
+            ),
+        );
+    }
+
     /**
      * Native PowerShell encoding avoids command-line quoting reinterpretation.
      *
@@ -34,9 +47,12 @@ export class HostProcessLaunch {
                     true,
                 );
             }
+            const bridge: boolean = request.executable === 'nerva-connector:mcp-http';
             return {
-                executable: request.executable,
-                arguments: request.arguments,
+                executable: bridge ? process.execPath : request.executable,
+                arguments: bridge
+                    ? [this.worker(), 'mcp-http', ...request.arguments]
+                    : request.arguments,
                 windowsVerbatimArguments: false,
             };
         }

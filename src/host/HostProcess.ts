@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { HostProcessOutputState } from './HostProcessOutputState.js';
 import { HostReadRevision } from './HostReadRevision.js';
 import { HostProcessReportCodec, type HostProcessReport } from './HostProcessReport.js';
@@ -65,21 +64,12 @@ export class HostProcess implements AsyncDisposable {
         this.#retentionAfterTimeoutMs = request.retentionAfterTimeoutMs;
         this.#expired = expired;
         let executable: string = process.execPath;
-        let arguments_: readonly string[] = [
-            fileURLToPath(
-                new URL(
-                    import.meta.url.endsWith('.ts')
-                        ? './HostProcessWorker.ts'
-                        : './nerva-connector-host-worker.mjs',
-                    import.meta.url,
-                ),
-            ),
-        ];
+        let arguments_: readonly string[] = [HostProcessLaunch.worker()];
         if (process.platform === 'win32') {
             if (windowsLauncher === undefined || channel === null) {
                 throw new HostOperationError(
                     ConnectorHostErrorCode.Unsupported,
-                    'Windows process creation requires the verified job launcher',
+                    'Verified Windows job launcher required',
                     true,
                 );
             }
@@ -92,7 +82,7 @@ export class HostProcess implements AsyncDisposable {
             if (arguments_[0].length > 30000) {
                 throw new HostOperationError(
                     ConnectorHostErrorCode.ResourceLimit,
-                    'Windows process arguments exceed the native command-line limit',
+                    'Arguments exceed the Windows command-line limit',
                     true,
                 );
             }
@@ -113,10 +103,7 @@ export class HostProcess implements AsyncDisposable {
                 windowsHide: false,
             });
         } catch (cause: unknown) {
-            throw HostOperationError.before(
-                cause,
-                'The operating system refused to start the job launcher',
-            );
+            throw HostOperationError.before(cause, 'Could not start the job launcher');
         }
         if (!HostProcess.#piped(child)) {
             child.kill();
@@ -131,7 +118,7 @@ export class HostProcess implements AsyncDisposable {
             this.#startup.failed(
                 new HostOperationError(
                     ConnectorHostErrorCode.OperationFailed,
-                    'The job launcher reported a process startup error',
+                    'Job launcher startup error',
                     false,
                     { cause },
                 ),
@@ -146,7 +133,7 @@ export class HostProcess implements AsyncDisposable {
             this.#startup.failed(
                 new HostOperationError(
                     ConnectorHostErrorCode.OperationFailed,
-                    'The job launcher exited before reporting whether it created the process',
+                    'Job launcher exited without confirming process creation',
                     false,
                 ),
             );
@@ -211,7 +198,7 @@ export class HostProcess implements AsyncDisposable {
                             owner.#startup.failed(
                                 new HostOperationError(
                                     ConnectorHostErrorCode.OperationFailed,
-                                    'The Windows job launcher lost its control connection before confirming process creation',
+                                    'Windows job launcher disconnected before confirmation',
                                     false,
                                 ),
                             );
@@ -427,7 +414,7 @@ export class HostProcess implements AsyncDisposable {
             this.#startup.failed(
                 new HostOperationError(
                     ConnectorHostErrorCode.OperationFailed,
-                    'The job launcher reported a failure before confirming process creation',
+                    'Job launcher reported a launch failure',
                     false,
                 ),
             );

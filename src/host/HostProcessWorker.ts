@@ -4,6 +4,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
 import { HostProcessReportCodec, type HostProcessReport } from './HostProcessReport.ts';
+import { HostMcpHttpBridge } from './HostMcpHttpBridge.ts';
 
 /** Private worker startup contract is delivered over the owned IPC channel, never interpreted as source. */
 export interface HostProcessWorkerInput {
@@ -206,7 +207,11 @@ class HostProcessWorker {
 }
 
 try {
-    await new HostProcessWorker().run();
+    if (process.argv[2] === 'mcp-http') {
+        await new HostMcpHttpBridge(process.argv[3] ?? '').run();
+    } else {
+        await new HostProcessWorker().run();
+    }
 } catch {
     process.exitCode = 70;
 }
