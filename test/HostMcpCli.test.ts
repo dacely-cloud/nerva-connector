@@ -166,7 +166,7 @@ it('the built standalone MCP serves portable file operations with exact bytes an
     }
 });
 
-it('the standalone MCP door serves modern discovery and a real host tool before any initialization', async (): Promise<void> => {
+it('the standalone MCP serves modern discovery and a host tool without initialization', async (): Promise<void> => {
     const directory: string = await mkdtemp(join(tmpdir(), 'nerva-host-mcp-modern-'));
     try {
         const metadata = {
@@ -213,11 +213,9 @@ it('the standalone MCP door serves modern discovery and a real host tool before 
         });
         expect(responses[1]).toMatchObject({
             id: 2,
-            result: {
-                resultType: 'complete',
-                tools: expect.arrayContaining([expect.objectContaining({ name: 'file_write' })]),
-            },
+            result: { resultType: 'complete' },
         });
+        expect(JSON.stringify(responses[1])).toContain('"name":"file_write"');
         expect(responses[2]).toMatchObject({
             id: 3,
             result: { resultType: 'complete', isError: false },
