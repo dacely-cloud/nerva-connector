@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { McpConfigInput } from 'nerva-connector-protocol/protocol/McpConfigInput.js';
+import {
+    McpConfigInput,
+    McpConfigTransport,
+    type McpConfigServer,
+} from 'nerva-connector-protocol/protocol/McpConfigInput.js';
 import {
     HostMcpRevision,
     type HostJsonObject,
-    type HostJsonValue,
     type HostMcpDiagnosticPeer,
 } from './HostMcpProtocol.js';
 import { ConnectorMcpCheckProcess } from './ConnectorMcpCheckProcess.js';
@@ -35,33 +38,22 @@ export class ConnectorMcpCheck {
         signal: AbortSignal,
     ): Promise<ConnectorMcpCheckResult> {
         const deadline: AbortSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
-        const tools: readonly string[] | undefined = McpConfigInput.toolAllowlist(server['tools']);
+        const configuration: McpConfigServer = McpConfigInput.server(server);
+        const tools: readonly string[] | undefined = configuration.tools;
         const allowlist: ReadonlySet<string> | undefined =
             tools === undefined ? undefined : new Set(tools);
-        const requested: HostJsonValue | undefined =
-            server['protocolVersion'] ?? server['protocol'];
-        const pin: string | undefined = HostMcpRevision.Supported.find(
-            (version: string): boolean => version === requested,
-        );
-        if (
-            requested !== undefined &&
-            requested !== 'auto' &&
-            requested !== 'legacy' &&
-            pin === undefined
-        ) {
-            throw new Error('The MCP configuration requests an unsupported protocol version.');
-        }
+        const pin: string | undefined = configuration.protocolVersion;
+        const network: boolean = 'url' in configuration;
         const legacy: boolean =
-            server['legacyHandshake'] === true ||
-            requested === 'legacy' ||
-            server['transport'] === 'sse' ||
-            server['type'] === 'sse';
+            configuration.protocol === 'legacy' ||
+            ('url' in configuration && configuration.transport === McpConfigTransport.Sse);
         const discover: boolean = pin === HostMcpRevision.Modern || (pin === undefined && !legacy);
-        const network: boolean = typeof server['url'] === 'string';
+        const connect: () => Promise<HostMcpDiagnosticPeer> = (): Promise<HostMcpDiagnosticPeer> =>
+            'url' in configuration
+                ? ConnectorMcpCheckProcess.connect(server, deadline)
+                : ConnectorMcpCheckStdio.open(directory, configuration, deadline);
         {
-            await using peer: HostMcpDiagnosticPeer = network
-                ? await ConnectorMcpCheckProcess.connect(server, deadline)
-                : await ConnectorMcpCheckStdio.open(directory, server, deadline);
+            await using peer: HostMcpDiagnosticPeer = await connect();
             const modern: ConnectorMcpCheckResult | typeof ReopenForInitialize | null = discover
                 ? await this.#modern(peer, deadline, allowlist, !network && pin === undefined)
                 : null;
@@ -69,11 +61,7 @@ export class ConnectorMcpCheck {
                 return modern ?? (await this.#legacy(peer, pin, deadline, allowlist));
             }
         }
-        await using peer: HostMcpDiagnosticPeer = await ConnectorMcpCheckStdio.open(
-            directory,
-            server,
-            deadline,
-        );
+        await using peer: HostMcpDiagnosticPeer = await connect();
         return await this.#legacy(peer, undefined, deadline, allowlist);
     }
 

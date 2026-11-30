@@ -184,6 +184,8 @@ When importing a VS Code configuration with `${input:…}`, paste it into **`/mc
 
 For a stdio server that uses VS Code's `envFile`, paste the configuration into `/mcp` on the paired computer. Use an absolute path or a path relative to the Connector's default workspace, such as `"${workspaceFolder}/.env"`. Connector loads the file on each new launch and applies any explicit `env` entries over it. The file and its values stay on this computer, so you can update the file without re-importing the server. Use **Test connection** to check that the configured program can start with those values.
 
+In a stdio `env` map, numbers become strings and `null` removes a variable from the server process, including values inherited from the computer or loaded from `envFile`. Use an empty string to pass a defined, empty value. Explicit removals require Connector 0.1.36 or newer.
+
 WebSocket entries use a `ws://` or `wss://` URL. Add `headers` for authentication and `protocols` if the server requires a WebSocket subprotocol. Each WebSocket text message carries one JSON-RPC object. Closing a connector MCP server closes its socket, and request cancellation uses MCP’s `notifications/cancelled` message.
 
 On Windows, a standard stdio entry such as `"command": "npx"` can resolve its installed `.cmd` shim through the connector's PATH. For an explicit batch file in your workspace, use a path such as `.\mcp.bat`. For `cmd.exe /c` with a single absolute batch path, environment references are expanded on the paired computer and the path stays one argument. Use a native executable as the command when a batch script argument needs literal percent signs or double quotes.

@@ -27,6 +27,11 @@ import {
 import { HostMcpHeaderEnvironment } from '../src/host/HostMcpHeaderEnvironment.js';
 import { McpConfigHeaderEnvironment } from 'nerva-connector-protocol/protocol/McpConfigHeaderEnvironment.js';
 import {
+    McpConfigInput,
+    type McpConfigServer,
+    type McpConfigStdio,
+} from 'nerva-connector-protocol/protocol/McpConfigInput.js';
+import {
     HostMcpProtocol,
     HostMcpRevision,
     type HostJsonObject,
@@ -162,7 +167,7 @@ it.skipIf(process.platform !== 'linux')(
     },
 );
 
-it('loads and rotates a locally approved envFile through the owned stdio launch', async (): Promise<void> => {
+it('loads, overrides, removes and rotates variables through the owned stdio launch', async (): Promise<void> => {
     await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
     await fixture.persist();
     await fixture.grant();
@@ -177,6 +182,8 @@ it('loads and rotates a locally approved envFile through the owned stdio launch'
         const { createHash } = require('node:crypto');
         const key = Object.keys(process.env).find(key => key.toUpperCase() === 'MCP_ENV_MODE');
         if (process.env[key] !== 'explicit' || process.env.MCP_LITERAL !== ('$' + '{HOME}')) process.exit(7);
+        if (process.env.MCP_ENV_PORT !== '0' || process.env.MCP_ENV_EMPTY !== '') process.exit(9);
+        if (Object.keys(process.env).some(key => ['MCP_ENV_FROM_PARENT', 'MCP_ENV_FROM_FILE'].includes(key.toUpperCase()))) process.exit(10);
         if (Object.hasOwn(process.env, 'NERVA_CONNECTOR_MCP_ENV_FILE')) process.exit(8);
         require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
             const request = JSON.parse(line);
@@ -197,7 +204,13 @@ it('loads and rotates a locally approved envFile through the owned stdio launch'
                 command: process.execPath,
                 args: ['-e', program],
                 envFile: '$' + '{workspaceFolder}/' + dotenv,
-                env: { MCP_ENV_MODE: 'explicit' },
+                env: {
+                    MCP_ENV_MODE: 'explicit',
+                    MCP_ENV_PORT: 0,
+                    MCP_ENV_EMPTY: '',
+                    MCP_ENV_FROM_PARENT: null,
+                    MCP_ENV_FROM_FILE: null,
+                },
                 protocol: 'legacy',
             },
         },
@@ -211,6 +224,8 @@ it('loads and rotates a locally approved envFile through the owned stdio launch'
             ConnectorDirectoryPurpose.Installation,
         );
         const mode: string = process.platform === 'win32' ? 'mcp_env_mode' : 'MCP_ENV_MODE';
+        const removed: string =
+            process.platform === 'win32' ? 'mcp_env_from_file' : 'MCP_ENV_FROM_FILE';
         await owner.write(
             dotenv,
             Buffer.from(
@@ -220,14 +235,16 @@ it('loads and rotates a locally approved envFile through the owned stdio launch'
                     mode +
                     '=file\r\nMCP_LITERAL="' +
                     literal +
-                    '"\r\n',
+                    '"\r\n' +
+                    removed +
+                    '=should-not-reach-child\r\n',
             ),
             65536,
             initialize,
         );
     };
-    const invoke: (entry: HostJsonObject, secret: string) => Promise<void> = async (
-        entry: HostJsonObject,
+    const invoke: (entry: McpConfigStdio, secret: string) => Promise<void> = async (
+        entry: McpConfigStdio,
         secret: string,
     ): Promise<void> => {
         await using peer: ConnectorMcpCheckStdio = await ConnectorMcpCheckStdio.open(
@@ -253,6 +270,10 @@ it('loads and rotates a locally approved envFile through the owned stdio launch'
         });
     };
     vi.stubEnv('HOME', fixture.directory);
+    vi.stubEnv(
+        process.platform === 'win32' ? 'mcp_env_from_parent' : 'MCP_ENV_FROM_PARENT',
+        'should-not-reach-child',
+    );
     try {
         const original: string = 'test secret # original';
         const rotated: string = 'test secret # rotated';
@@ -268,30 +289,36 @@ it('loads and rotates a locally approved envFile through the owned stdio launch'
         if (entry === undefined) {
             throw new Error('Missing saved MCP server');
         }
+        const configuration: McpConfigServer = McpConfigInput.server(entry);
+        if ('url' in configuration) {
+            throw new Error('Expected the saved MCP server to use stdio');
+        }
         const catalog: string = await readFile(
             join(store.directory, '.nerva-connector', 'mcp.json'),
             'utf8',
         );
         expect(catalog).not.toContain(original);
         expect(catalog).not.toContain(dotenv);
-        await invoke(entry, original);
+        await invoke(configuration, original);
         expect(
             questions.choices.flatMap((screen) => screen.choices.map((choice) => choice.badge)),
         ).toContain('Working (1 tool)');
         await write(rotated, false);
-        await invoke(entry, rotated);
-        await expect(ConnectorMcpCheckStdio.open(fixture.directory, entry, signal)).rejects.toThrow(
-            'different server',
-        );
+        await invoke(configuration, rotated);
+        await expect(
+            ConnectorMcpCheckStdio.open(fixture.directory, configuration, signal),
+        ).rejects.toThrow('different server');
         await expect(
             ConnectorMcpCheckStdio.open(
                 store.directory,
-                { ...entry, args: ['-e', program + ' '] },
+                { ...configuration, args: ['-e', program + ' '] },
                 signal,
             ),
         ).rejects.toThrow('different server');
         await store.save(saved, {}, signal);
-        await expect(ConnectorMcpCheckStdio.open(store.directory, entry, signal)).rejects.toThrow();
+        await expect(
+            ConnectorMcpCheckStdio.open(store.directory, configuration, signal),
+        ).rejects.toThrow();
     } finally {
         vi.unstubAllEnvs();
     }

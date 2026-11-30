@@ -105,7 +105,7 @@ export class ConnectorMcpCatalog {
     public static forCheck(server: HostJsonObject): HostJsonObject {
         const config: McpConfigServer = McpConfigInput.server(server);
         if ('envFile' in config) {
-            throw new Error('Import the MCP environment file through /mcp on this computer');
+            throw new Error(HostMcpInputReference.environmentFileImport);
         }
         return this.#json(
             'url' in config && config.oauth !== undefined ? { ...config, oauth: true } : config,

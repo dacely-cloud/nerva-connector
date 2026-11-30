@@ -88,13 +88,22 @@ export class HostProcess implements AsyncDisposable {
             }
         }
         let child: ChildProcess;
+        const environment: NodeJS.ProcessEnv = { ...process.env, ...request.environment };
+        for (const omitted of request.unsetEnvironment ?? []) {
+            if (process.platform === 'win32') {
+                for (const key of Object.keys(environment)) {
+                    if (key.toUpperCase() === omitted.toUpperCase()) {
+                        delete environment[key];
+                    }
+                }
+            } else {
+                delete environment[omitted];
+            }
+        }
         try {
             child = spawn(executable, arguments_, {
                 cwd: directory,
-                env:
-                    process.platform === 'win32'
-                        ? { ...process.env, ...request.environment }
-                        : process.env,
+                env: process.platform === 'win32' ? environment : process.env,
                 stdio:
                     process.platform === 'win32'
                         ? ['pipe', 'pipe', 'pipe']
@@ -160,7 +169,7 @@ export class HostProcess implements AsyncDisposable {
                 executable: launch.executable,
                 arguments: launch.arguments,
                 directory,
-                environment: { ...process.env, ...request.environment },
+                environment,
             };
             this.#child.send(input, (error: Error | null): void => {
                 if (error !== null) {

@@ -4,7 +4,10 @@
 import { isAbsolute, resolve } from 'node:path';
 import { parseEnv } from 'node:util';
 import { ConnectorHostPlatform } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
-import { McpStdioLaunch } from 'nerva-connector-protocol/protocol/McpStdioLaunch.js';
+import {
+    McpStdioLaunch,
+    type McpStdioWorkspace,
+} from 'nerva-connector-protocol/protocol/McpStdioLaunch.js';
 import { ProtectedFiles } from '../local/ProtectedFiles.js';
 import { HostMcpInputReference } from './HostMcpInputReference.js';
 
@@ -13,20 +16,23 @@ export class HostMcpEnvironmentFile {
     public static readonly maximumPathBytes = 16384;
     static readonly #maximumBytes = 65536;
 
+    public static workspace(directory: string): McpStdioWorkspace {
+        return {
+            directory,
+            platform:
+                process.platform === 'win32'
+                    ? ConnectorHostPlatform.Windows
+                    : process.platform === 'darwin'
+                      ? ConnectorHostPlatform.MacOs
+                      : ConnectorHostPlatform.Linux,
+        };
+    }
+
     public static path(template: string, workspace: string): string {
-        const platform: ConnectorHostPlatform =
-            process.platform === 'win32'
-                ? ConnectorHostPlatform.Windows
-                : process.platform === 'darwin'
-                  ? ConnectorHostPlatform.MacOs
-                  : ConnectorHostPlatform.Linux;
         const file: string = McpStdioLaunch.path(
             template,
-            { directory: workspace, platform },
-            (key: string): string | undefined =>
-                !HostMcpInputReference.reserved(key) && Object.hasOwn(process.env, key)
-                    ? process.env[key]
-                    : undefined,
+            this.workspace(workspace),
+            HostMcpInputReference.environment,
         );
         if (!isAbsolute(file) || Buffer.byteLength(file) > this.maximumPathBytes) {
             throw new Error(

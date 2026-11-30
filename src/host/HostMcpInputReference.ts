@@ -12,6 +12,8 @@ export class HostMcpInputReference {
     public static readonly slots = 16;
     public static readonly recordSlots: number = this.slots + McpConfigLimits.Servers;
     public static readonly environmentFileKey = 'NERVA_CONNECTOR_MCP_ENV_FILE';
+    public static readonly environmentFileImport: string =
+        'Import the MCP environment file through /mcp on this computer';
     public static readonly valueBytes = 4096;
     static readonly #prefix = 'NERVA_CONNECTOR_MCP_INPUT_';
     static readonly #template = '${env:' + HostMcpInputReference.#prefix;
@@ -34,7 +36,7 @@ export class HostMcpInputReference {
     public static fileName(value: string): string {
         const [name]: readonly string[] = this.references(value);
         if (name === undefined || value !== this.reference(name)) {
-            throw new Error('Import the MCP environment file through /mcp on this computer');
+            throw new Error(this.environmentFileImport);
         }
         return name;
     }
@@ -42,6 +44,11 @@ export class HostMcpInputReference {
     public static reserved(name: string): boolean {
         return name.startsWith(this.#prefix);
     }
+
+    public static readonly environment: (name: string) => string | undefined = (
+        name: string,
+    ): string | undefined =>
+        !this.reserved(name) && Object.hasOwn(process.env, name) ? process.env[name] : undefined;
 
     public static ticket(name: string): string | null {
         if (!this.reserved(name)) {
@@ -65,7 +72,12 @@ export class HostMcpInputReference {
     }
 
     /** Scan only the emitted placeholder grammar. Literal environment values are never read here. */
-    public static references(text: string): readonly string[] {
+    public static readonly references: (text: string | null) => readonly string[] = (
+        text: string | null,
+    ): readonly string[] => {
+        if (text === null) {
+            return [];
+        }
         const names: Set<string> = new Set();
         let index: number = 0;
         for (;;) {
@@ -82,7 +94,7 @@ export class HostMcpInputReference {
             names.add(name);
             index = end + 1;
         }
-    }
+    };
 
     /** Keep persisted input answers out of unsolicited launches and other network origins. */
     public static networkTarget(url: URL): string {
@@ -90,10 +102,13 @@ export class HostMcpInputReference {
     }
 
     /** Bind to the original launch, before substitutions or device-specific path expansion. */
-    public static stdioTarget(fields: McpStdioFields, workspace: string): string {
-        const variables: readonly (readonly [string, string])[] = Object.keys(fields.env)
+    public static stdioTarget(fields: McpStdioFields<string | null>, workspace: string): string {
+        const variables: readonly (readonly [string, string | null])[] = Object.keys(fields.env)
             .sort()
-            .map((name: string): readonly [string, string] => [name, fields.env[name] ?? '']);
+            .map((name: string): readonly [string, string | null] => [
+                name,
+                fields.env[name] ?? null,
+            ]);
         const directory: string =
             process.platform === 'win32'
                 ? normalize(workspace).toLowerCase()
@@ -120,7 +135,7 @@ export class HostMcpInputReference {
 
     static #digest(
         value: readonly (
-            string | null | readonly string[] | readonly (readonly [string, string])[]
+            string | null | readonly string[] | readonly (readonly [string, string | null])[]
         )[],
     ): string {
         return createHash('sha256').update(JSON.stringify(value)).digest('hex');

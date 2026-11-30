@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { setTimeout as delay } from 'node:timers/promises';
+import type { McpConfigStdio } from 'nerva-connector-protocol/protocol/McpConfigInput.js';
 import {
     McpStdioLaunch,
     type McpStdioFields,
 } from 'nerva-connector-protocol/protocol/McpStdioLaunch.js';
 import { HostWorkspace } from './HostWorkspace.js';
+import { HostMcpInputReference } from './HostMcpInputReference.js';
 import { HostWindowsBuild } from './HostWindowsBuild.js';
 import {
     HostMcpProtocol,
@@ -36,41 +38,18 @@ export class ConnectorMcpCheckStdio implements HostMcpDiagnosticPeer {
 
     public static async open(
         directory: string,
-        server: HostJsonObject,
+        configuration: McpConfigStdio,
         signal: AbortSignal,
     ): Promise<ConnectorMcpCheckStdio> {
-        if (server['envFile'] !== undefined) {
-            throw new Error('Import the MCP environment file through /mcp on this computer');
+        if (configuration.envFile !== undefined) {
+            throw new Error(HostMcpInputReference.environmentFileImport);
         }
-        const argv: readonly HostJsonValue[] = this.#array(server['command'])
-            ? server['command']
-            : [server['command'] ?? null, ...(this.#array(server['args']) ? server['args'] : [])];
-        const [executable, ...args] = argv.map((value: HostJsonValue): string => this.#text(value));
-        if (executable === undefined || executable === '') {
-            throw new Error('The MCP command is missing.');
-        }
-        const rawEnvironment: HostJsonValue = server['env'] ?? server['environment'] ?? {};
-        if (
-            rawEnvironment === null ||
-            typeof rawEnvironment !== 'object' ||
-            Array.isArray(rawEnvironment)
-        ) {
-            throw new Error('MCP environment variables must be an object of strings.');
-        }
-        const environment: Readonly<Record<string, string>> = Object.fromEntries(
-            Object.entries(rawEnvironment).map(
-                ([name, value]: [string, HostJsonValue]): [string, string] => [
-                    name,
-                    this.#text(value),
-                ],
-            ),
-        );
         const launch: McpStdioFields = McpStdioLaunch.deviceEnvelope(
             {
-                command: executable,
-                args,
-                env: environment,
-                cwd: typeof server['cwd'] === 'string' ? server['cwd'] : null,
+                command: configuration.command,
+                args: configuration.args ?? [],
+                env: configuration.env ?? {},
+                cwd: configuration.cwd ?? null,
             },
             directory,
         );
@@ -153,16 +132,5 @@ export class ConnectorMcpCheckStdio implements HostMcpDiagnosticPeer {
 
     public async [Symbol.asyncDispose](): Promise<void> {
         await this.workspace[Symbol.asyncDispose]();
-    }
-
-    static #text(value: HostJsonValue): string {
-        if (typeof value !== 'string') {
-            throw new Error('The MCP command, arguments and variables must be strings.');
-        }
-        return value;
-    }
-
-    static #array(value: HostJsonValue | undefined): value is readonly HostJsonValue[] {
-        return Array.isArray(value);
     }
 }

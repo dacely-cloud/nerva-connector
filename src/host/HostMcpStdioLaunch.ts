@@ -3,14 +3,11 @@
 
 import { HostMcpEnvironmentFile } from './HostMcpEnvironmentFile.ts';
 import { HostMcpInputReference } from './HostMcpInputReference.ts';
-import {
-    ConnectorHostErrorCode,
-    ConnectorHostPlatform,
-} from 'nerva-connector-protocol/protocol/ConnectorHost.js';
+import { ConnectorHostErrorCode } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import {
     McpStdioLaunch,
     type McpStdioDeviceLaunch,
-    type McpStdioFields,
+    type McpStdioResolvedLaunch,
 } from 'nerva-connector-protocol/protocol/McpStdioLaunch.js';
 import { HostMcpInputStore } from './HostMcpInputStore.ts';
 import { HostOperationError } from './HostOperationError.js';
@@ -29,29 +26,17 @@ export class HostMcpStdioLaunch {
                 env: request.environment,
                 cwd: workspace,
             });
-            const platform: ConnectorHostPlatform =
-                process.platform === 'win32'
-                    ? ConnectorHostPlatform.Windows
-                    : process.platform === 'darwin'
-                      ? ConnectorHostPlatform.MacOs
-                      : ConnectorHostPlatform.Linux;
-            const values: readonly string[] = [
+            const values: readonly (string | null)[] = [
                 decoded.fields.command,
                 ...decoded.fields.args,
                 ...Object.values(decoded.fields.env),
                 decoded.fields.cwd ?? '',
             ];
-            const names: readonly string[] = values.flatMap((value: string): readonly string[] =>
-                HostMcpInputReference.references(value),
-            );
-            const marker: string | undefined = Object.hasOwn(
-                decoded.fields.env,
-                HostMcpInputReference.environmentFileKey,
-            )
-                ? decoded.fields.env[HostMcpInputReference.environmentFileKey]
-                : undefined;
+            const names: readonly string[] = values.flatMap(HostMcpInputReference.references);
+            const { [HostMcpInputReference.environmentFileKey]: marker, ...environment } =
+                decoded.fields.env;
             const file: string | undefined =
-                marker === undefined ? undefined : HostMcpInputReference.fileName(marker);
+                typeof marker === 'string' ? HostMcpInputReference.fileName(marker) : undefined;
             const answers: ReadonlyMap<string, string> =
                 names.length === 0
                     ? new Map<string, string>()
@@ -60,25 +45,13 @@ export class HostMcpStdioLaunch {
                           HostMcpInputReference.stdioTarget(decoded.fields, decoded.workspace),
                           file,
                       );
-            const resolved: McpStdioFields = McpStdioLaunch.resolve(
-                file === undefined
-                    ? decoded.fields
-                    : {
-                          ...decoded.fields,
-                          env: Object.fromEntries(
-                              Object.entries(decoded.fields.env).filter(
-                                  ([name]: [string, string]): boolean =>
-                                      name !== HostMcpInputReference.environmentFileKey,
-                              ),
-                          ),
-                      },
-                { directory: decoded.workspace, platform },
+            const resolved: McpStdioResolvedLaunch = McpStdioLaunch.resolve(
+                file === undefined ? decoded.fields : { ...decoded.fields, env: environment },
+                HostMcpEnvironmentFile.workspace(decoded.workspace),
                 (name: string): string | undefined =>
                     HostMcpInputReference.reserved(name)
                         ? answers.get(name)
-                        : Object.hasOwn(process.env, name)
-                          ? process.env[name]
-                          : undefined,
+                        : HostMcpInputReference.environment(name),
             );
             if (resolved.command === McpStdioLaunch.deviceExecutable) {
                 throw new Error('MCP launch cannot reference the Connector launcher itself');
@@ -96,6 +69,7 @@ export class HostMcpStdioLaunch {
                         ? resolved.env
                         : await HostMcpEnvironmentFile.merge(path, resolved.env),
                 directory: resolved.cwd,
+                unsetEnvironment: resolved.unsetEnvironment,
             };
         } catch (error: unknown) {
             throw new HostOperationError(
