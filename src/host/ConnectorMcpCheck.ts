@@ -4,6 +4,7 @@
 import {
     McpConfigInput,
     McpConfigTransport,
+    McpToolSelection,
     type McpConfigServer,
 } from 'nerva-connector-protocol/protocol/McpConfigInput.js';
 import {
@@ -39,9 +40,10 @@ export class ConnectorMcpCheck {
     ): Promise<ConnectorMcpCheckResult> {
         const deadline: AbortSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
         const configuration: McpConfigServer = McpConfigInput.server(server);
-        const tools: readonly string[] | undefined = configuration.tools;
-        const allowlist: ReadonlySet<string> | undefined =
-            tools === undefined ? undefined : new Set(tools);
+        const selection: McpToolSelection = new McpToolSelection(
+            configuration.tools,
+            configuration.excludeTools,
+        );
         const pin: string | undefined = configuration.protocolVersion;
         const network: boolean = 'url' in configuration;
         const legacy: boolean =
@@ -50,25 +52,34 @@ export class ConnectorMcpCheck {
         const discover: boolean = pin === HostMcpRevision.Modern || (pin === undefined && !legacy);
         const connect: () => Promise<HostMcpDiagnosticPeer> = (): Promise<HostMcpDiagnosticPeer> =>
             'url' in configuration
-                ? ConnectorMcpCheckProcess.connect(server, deadline)
+                ? ConnectorMcpCheckProcess.connect(
+                      {
+                          url: configuration.url,
+                          transport: configuration.transport ?? null,
+                          headers: configuration.headers ?? {},
+                          protocols: configuration.protocols ?? [],
+                          oauth: configuration.oauth !== undefined,
+                      },
+                      deadline,
+                  )
                 : ConnectorMcpCheckStdio.open(directory, configuration, deadline);
         {
             await using peer: HostMcpDiagnosticPeer = await connect();
             const modern: ConnectorMcpCheckResult | typeof ReopenForInitialize | null = discover
-                ? await this.#modern(peer, deadline, allowlist, !network && pin === undefined)
+                ? await this.#modern(peer, deadline, selection, !network && pin === undefined)
                 : null;
             if (modern !== ReopenForInitialize) {
-                return modern ?? (await this.#legacy(peer, pin, deadline, allowlist));
+                return modern ?? (await this.#legacy(peer, pin, deadline, selection));
             }
         }
         await using peer: HostMcpDiagnosticPeer = await connect();
-        return await this.#legacy(peer, undefined, deadline, allowlist);
+        return await this.#legacy(peer, undefined, deadline, selection);
     }
 
     static async #modern(
         peer: HostMcpDiagnosticPeer,
         signal: AbortSignal,
-        allowlist: ReadonlySet<string> | undefined,
+        selection: McpToolSelection,
         stdioFallback: boolean,
     ): Promise<ConnectorMcpCheckResult | typeof ReopenForInitialize | null> {
         const { Modern, Discover, DiscoveryErrors }: typeof HostMcpRevision = HostMcpRevision;
@@ -117,14 +128,14 @@ export class ConnectorMcpCheck {
         if (!Array.isArray(versions) || !versions.includes(Modern)) {
             throw new Error('The MCP server returned no supported current protocol version.');
         }
-        return await this.#list(peer, result, Modern, signal, allowlist, { _meta: this.#metadata });
+        return await this.#list(peer, result, Modern, signal, selection, { _meta: this.#metadata });
     }
 
     static async #legacy(
         peer: HostMcpDiagnosticPeer,
         pin: string | undefined,
         signal: AbortSignal,
-        allowlist: ReadonlySet<string> | undefined,
+        selection: McpToolSelection,
     ): Promise<ConnectorMcpCheckResult> {
         if (pin === HostMcpRevision.Modern) {
             throw new Error('The MCP server does not offer the requested current protocol.');
@@ -160,7 +171,7 @@ export class ConnectorMcpCheck {
             throw new Error('The MCP server returned an unsupported protocol version.');
         }
         await peer.send({ jsonrpc: '2.0', method: 'notifications/initialized' }, signal, chosen);
-        return await this.#list(peer, initialized, chosen, signal, allowlist, {});
+        return await this.#list(peer, initialized, chosen, signal, selection, {});
     }
 
     static async #list(
@@ -168,7 +179,7 @@ export class ConnectorMcpCheck {
         connection: Readonly<Record<string, unknown>>,
         version: string,
         signal: AbortSignal,
-        allowlist: ReadonlySet<string> | undefined,
+        selection: McpToolSelection,
         params: HostJsonObject,
     ): Promise<ConnectorMcpCheckResult> {
         const capabilities: Readonly<Record<string, unknown>> = this.#object(
@@ -204,7 +215,7 @@ export class ConnectorMcpCheck {
                 if (typeof name !== 'string') {
                     throw new Error('The MCP server returned an invalid tool catalog.');
                 }
-                if (allowlist === undefined || allowlist.has(name)) {
+                if (selection.allows(name)) {
                     toolCount += 1;
                 }
             }

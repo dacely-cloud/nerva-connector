@@ -637,7 +637,7 @@ it.skipIf(process.platform !== 'linux')(
 );
 
 it.each([200, 400, 401])(
-    'checks an unpinned stateless HTTP server with discovery status %s',
+    'checks a Gemini Streamable HTTP server with discovery status %s',
     async (status: number): Promise<void> => {
         const calls: string[] = [];
         await using http: Server = createServer(
@@ -693,7 +693,11 @@ it.each([200, 400, 401])(
         }
         const check: ReturnType<typeof ConnectorMcpCheck.run> = ConnectorMcpCheck.run(
             process.cwd(),
-            { url: `http://127.0.0.1:${address.port.toString()}/mcp`, tools: ['inspect'] },
+            {
+                httpUrl: `http://127.0.0.1:${address.port.toString()}/mcp`,
+                includeTools: ['Inspect', 'inspect'],
+                excludeTools: ['Inspect'],
+            },
             new AbortController().signal,
         );
         if (status === 200) {

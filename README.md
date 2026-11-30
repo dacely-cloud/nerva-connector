@@ -174,6 +174,10 @@ For example, paste this configuration after selecting the computer running the s
 
 You can paste OpenCode’s `mcp.servers` section directly, including command arrays, disabled servers, protocol preferences, and startup, catalog, and execution timeouts. Relative working directories use the selected workspace. For HTTP credentials already in the connector’s environment, use a header value such as `Bearer {env:MCP_TOKEN}`, `Bearer ${env:MCP_TOKEN}`, or `Bearer ${MCP_TOKEN}`. The connector expands the value when it sends the request.
 
+Paste Zed's `context_servers` section with its outer braces. You can include `context_server_timeout` alongside it. Zed's timeout values are in seconds.
+
+For Gemini CLI, paste the `mcpServers` section with its outer braces. `httpUrl` selects Streamable HTTP. Set `type` to `"sse"` for a legacy SSE endpoint specified by `url`. Connector and Nexa apply `includeTools` and `excludeTools` by exact name, with exclusions taking precedence. Gemini's `trust` setting leaves Nexa's tool approvals in effect.
+
 When pasting a GitHub Copilot configuration, keep its `tools` array. **Test connection**
 counts the exact names selected by the array, including tools on later pages. Nexa exposes
 only those names. Use `["*"]` for all tools and `[]` for zero tools.
