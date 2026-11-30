@@ -3,6 +3,7 @@
 
 import type { ConnectorScreenFrame } from '../src/cli/ConnectorScreenPainter.js';
 import { expect, it } from 'vitest';
+import { McpConfigLimits } from 'nerva-connector-protocol/protocol/McpConfigInput.js';
 import { ConnectorPromptEditor } from '../src/cli/ConnectorPromptEditor.js';
 import { ConnectorPromptControl } from '../src/cli/ConnectorPromptControl.js';
 import { ConnectorPromptScreen } from '../src/cli/ConnectorPromptScreen.js';
@@ -44,7 +45,7 @@ it('keeps a multiline MCP clipboard value intact and masks it in the prompt', ()
     const editor: ConnectorPromptEditor = new ConnectorPromptEditor({
         ...text,
         initialValue: '',
-        maximumLength: 256,
+        maximumLength: McpConfigLimits.Bytes,
         configurationPaste: true,
     });
     editor.press(undefined, { name: 'paste-start' });

@@ -9,6 +9,8 @@ import {
     type McpConfigServer,
 } from 'nerva-connector-protocol/protocol/McpConfigInput.js';
 import { ProtectedFiles } from '../local/ProtectedFiles.js';
+import { WindowsStateOwner } from '../windows/WindowsStateOwner.js';
+import { WindowsStateOperation } from '../windows/WindowsStateProtocol.js';
 import {
     HostMcpProtocol,
     type HostJsonObject,
@@ -162,7 +164,11 @@ export class ConnectorMcpCatalog {
             throw new Error('This computer can store up to four MCP servers totaling 64 KiB.');
         }
         signal.throwIfAborted();
-        await ProtectedFiles.createDirectory(path);
+        if (process.platform === 'win32') {
+            await WindowsStateOwner.request(WindowsStateOperation.McpCatalogDirectory, { path });
+        } else {
+            await ProtectedFiles.createDirectory(path);
+        }
         await using owner: ConnectorPrivateDirectory = await ConnectorPrivateDirectory.open(
             path,
             ConnectorDirectoryPurpose.Installation,

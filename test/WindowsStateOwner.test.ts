@@ -3,8 +3,9 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readFile, writeFile, rm, link, symlink } from 'node:fs/promises';
+import { readFile, writeFile, rm, link, symlink, mkdtemp } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
 import { join, win32 } from 'node:path';
 import { expect, it } from 'vitest';
 import { ProtectedFiles } from '../src/local/ProtectedFiles.js';
@@ -43,6 +44,44 @@ async function removeOwnedFixture(directory: string, nonce: string): Promise<voi
     }
     await rm(directory, { recursive: true, force: false });
 }
+
+it.skipIf(process.platform !== 'win32')(
+    'creates and reopens a private MCP catalog in an existing Windows workspace outside connector state',
+    async (): Promise<void> => {
+        const workspace: string = await mkdtemp(join(homedir(), 'nerva-mcp-qualification-'));
+        const catalog: string = join(workspace, '.nerva-connector');
+        const file: string = 'mcp.json';
+        try {
+            await expect(ProtectedFiles.createDirectory(catalog)).rejects.toMatchObject({
+                failure: WindowsStateFailure.Untrusted,
+            });
+            await expect(
+                WindowsStateOwner.request(WindowsStateOperation.McpCatalogDirectory, {
+                    path: join(workspace, 'other-directory'),
+                }),
+            ).rejects.toMatchObject({ failure: WindowsStateFailure.Invalid });
+            await WindowsStateOwner.request(WindowsStateOperation.McpCatalogDirectory, {
+                path: catalog,
+            });
+            const contents: Buffer = Buffer.from('{"mcpServers":{}}');
+            {
+                await using owner: ConnectorPrivateDirectory = await ConnectorPrivateDirectory.open(
+                    catalog,
+                    ConnectorDirectoryPurpose.Installation,
+                );
+                await owner.write(file, contents, 1024, true);
+            }
+            await WindowsStateOwner.request(WindowsStateOperation.McpCatalogDirectory, {
+                path: catalog,
+            });
+            await expect(ProtectedFiles.readPrivate(join(catalog, file), 1024)).resolves.toEqual(
+                contents,
+            );
+        } finally {
+            await rm(workspace, { recursive: true });
+        }
+    },
+);
 
 it.skipIf(process.platform !== 'win32')(
     'the actual Windows state owner preserves a DPAPI identity, rejects competing owners, unsafe ACLs, hardlinks and junction traversal',

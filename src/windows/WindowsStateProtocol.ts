@@ -6,6 +6,7 @@ export const WindowsStateOperation = {
     GpuInventory: 'gpu-inventory',
     Root: 'root',
     Directory: 'directory',
+    McpCatalogDirectory: 'mcp-catalog-directory',
     Open: 'open',
     Close: 'close',
     Exists: 'exists',

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import type { Key } from 'node:readline';
+import { McpConfigLimits } from 'nerva-connector-protocol/protocol/McpConfigInput.js';
 import {
     ConnectorPromptAction,
     ConnectorPromptKind,
@@ -41,10 +42,12 @@ export class ConnectorPromptEditor {
         } else if (question.kind === ConnectorPromptKind.Text) {
             this.#value = question.initialValue;
             this.#cursor = Array.from(this.#value).length;
+            const limit: number =
+                question.configurationPaste === true ? McpConfigLimits.Bytes : 32768;
             if (
                 !Number.isSafeInteger(question.maximumLength) ||
                 question.maximumLength < 1 ||
-                question.maximumLength > 32768 ||
+                question.maximumLength > limit ||
                 this.#value.length > question.maximumLength ||
                 !this.#value.isWellFormed()
             ) {

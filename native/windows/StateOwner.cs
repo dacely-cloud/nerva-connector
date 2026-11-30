@@ -304,6 +304,22 @@ public static partial class NexaConnectorStateOwner
                 using (PinnedPath path = OpenPath(owner, directory, true, create)) { }
                 result["path"] = directory;
                 return result;
+            case "mcp-catalog-directory":
+                Fields(request, "path");
+                string mcpDirectory = Canonical(Text(request, "path"));
+                const string catalogLeaf = ".nerva-connector";
+                if (!String.Equals(Path.GetFileName(mcpDirectory), catalogLeaf, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new Failure("invalid");
+                }
+                using (PinnedPath parent = OpenPath(owner, Path.GetDirectoryName(mcpDirectory), false, false))
+                using (SafeFileHandle catalog = Open(parent.Last, catalogLeaf, ReadDirectory, 3, true, Descriptor(owner.Sid), 3))
+                {
+                    CheckObject(catalog, true);
+                    CheckAcl(catalog, true, owner.Sid);
+                }
+                result["path"] = mcpDirectory;
+                return result;
             case "open":
                 Fields(request, "path", "purpose");
                 if (owner.Leases.Count >= 16)
