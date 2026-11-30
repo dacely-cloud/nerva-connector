@@ -57,24 +57,13 @@ export class ConnectorMcpCheck {
             server['transport'] === 'sse' ||
             server['type'] === 'sse';
         const discover: boolean = pin === HostMcpRevision.Modern || (pin === undefined && !legacy);
-        if (typeof server['url'] === 'string') {
-            await using peer: HostMcpDiagnosticPeer = await ConnectorMcpCheckProcess.connect(
-                server,
-                deadline,
-            );
-            const modern: ConnectorMcpCheckResult | null = discover
-                ? await this.#modern(peer, deadline, allowlist)
-                : null;
-            return modern ?? (await this.#legacy(peer, pin, deadline, allowlist));
-        }
+        const network: boolean = typeof server['url'] === 'string';
         {
-            await using peer: HostMcpDiagnosticPeer = await ConnectorMcpCheckStdio.open(
-                directory,
-                server,
-                deadline,
-            );
+            await using peer: HostMcpDiagnosticPeer = network
+                ? await ConnectorMcpCheckProcess.connect(server, deadline)
+                : await ConnectorMcpCheckStdio.open(directory, server, deadline);
             const modern: ConnectorMcpCheckResult | typeof ReopenForInitialize | null = discover
-                ? await this.#modern(peer, deadline, allowlist, pin === undefined)
+                ? await this.#modern(peer, deadline, allowlist, !network && pin === undefined)
                 : null;
             if (modern !== ReopenForInitialize) {
                 return modern ?? (await this.#legacy(peer, pin, deadline, allowlist));
@@ -92,18 +81,7 @@ export class ConnectorMcpCheck {
         peer: HostMcpDiagnosticPeer,
         signal: AbortSignal,
         allowlist: ReadonlySet<string> | undefined,
-    ): Promise<ConnectorMcpCheckResult | null>;
-    static async #modern(
-        peer: HostMcpDiagnosticPeer,
-        signal: AbortSignal,
-        allowlist: ReadonlySet<string> | undefined,
         stdioFallback: boolean,
-    ): Promise<ConnectorMcpCheckResult | typeof ReopenForInitialize | null>;
-    static async #modern(
-        peer: HostMcpDiagnosticPeer,
-        signal: AbortSignal,
-        allowlist: ReadonlySet<string> | undefined,
-        stdioFallback: boolean = false,
     ): Promise<ConnectorMcpCheckResult | typeof ReopenForInitialize | null> {
         const { Modern, Discover, DiscoveryErrors }: typeof HostMcpRevision = HostMcpRevision;
         const probeTimeout: AbortSignal | undefined = stdioFallback
