@@ -7,6 +7,8 @@ import { stat, realpath } from 'node:fs/promises';
 import { HostDesktop } from './HostDesktop.js';
 import { HostOperationError } from './HostOperationError.js';
 import { ConnectorHostErrorCode } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
+import { McpStdioLaunch } from 'nerva-connector-protocol/protocol/McpStdioLaunch.js';
+import { HostMcpStdioLaunch } from './HostMcpStdioLaunch.js';
 import {
     HostApplication,
     type HostApplicationResult,
@@ -445,6 +447,22 @@ export class HostWorkspace implements AsyncDisposable {
             request.directory ?? this.directory,
             this.directory,
         );
+        if (request.executable === McpStdioLaunch.deviceExecutable) {
+            return await this.#run(
+                {
+                    operation: HostOperation.Start,
+                    path: directory,
+                    destinationPath: null,
+                    processId: null,
+                },
+                (): Promise<HostProcessSnapshot> =>
+                    this.start(
+                        HostMcpStdioLaunch.resolve(request, directory),
+                        maximum,
+                        observation,
+                    ),
+            );
+        }
         return await this.#run(
             {
                 operation: HostOperation.Start,

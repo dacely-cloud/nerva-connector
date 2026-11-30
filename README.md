@@ -174,6 +174,8 @@ For example, paste this configuration after selecting the computer running the s
 
 You can paste OpenCode’s `mcp.servers` section directly, including command arrays, disabled servers, protocol preferences, and startup, catalog, and execution timeouts. Relative working directories use the selected workspace. For HTTP credentials already in the connector’s environment, use a header value such as `Bearer {env:MCP_TOKEN}`, `Bearer ${env:MCP_TOKEN}`, or `Bearer ${MCP_TOKEN}`. The connector expands the value when it sends the request.
 
+For stdio servers, reference a token with `"env": { "TOOL_TOKEN": "${env:TOOL_TOKEN}" }` and set the variable in the environment that starts the Connector. Stdio launch and **Test connection** support `${NAME}`, `${NAME:-default}`, `${env:NAME}`, and `{env:NAME}`. Connector resolves the values on the paired computer. Use an updated Connector build for stdio references.
+
 WebSocket entries use a `ws://` or `wss://` URL. Add `headers` for authentication and `protocols` if the server requires a WebSocket subprotocol. Each WebSocket text message carries one JSON-RPC object. Closing a connector MCP server closes its socket, and request cancellation uses MCP’s `notifications/cancelled` message.
 
 On Windows, a standard stdio entry such as `"command": "npx"` can resolve its installed `.cmd` shim through the connector's PATH. For an explicit batch file in your workspace, use a path such as `.\mcp.bat`. Use a native executable as the command when an argument needs literal percent signs or double quotes.

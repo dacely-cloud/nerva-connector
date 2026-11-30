@@ -4,7 +4,7 @@
 import { once } from 'node:events';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { ConnectorMcpWizard, type ConnectorMcpQuestions } from '../src/cli/ConnectorMcpWizard.js';
 import {
     ConnectorMcpCatalog,
@@ -193,6 +193,8 @@ it.skipIf(process.platform === 'win32')(
     async (): Promise<void> => {
         const program: string = `
         const readline = require('node:readline');
+        if (process.env.MCP_FIXTURE_TARGET !== process.env.MCP_FIXTURE_SOURCE
+            || process.env.MCP_FIXTURE_TARGET === undefined) process.exit(5);
         readline.createInterface({ input: process.stdin }).on('line', (line) => {
             const frame = JSON.parse(line);
             if (frame.method === 'notifications/initialized') return;
@@ -202,15 +204,21 @@ it.skipIf(process.platform === 'win32')(
                 : { tools: [{ name: 'inspect' }] };
             console.log(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }));
         });`;
-        await expect(
-            ConnectorMcpCheck.run(
-                process.cwd(),
-                {
-                    command: process.execPath,
-                    args: ['-e', program],
-                },
-                new AbortController().signal,
-            ),
-        ).resolves.toMatchObject({ tools: 1 });
+        vi.stubEnv('MCP_FIXTURE_SOURCE', 'local diagnostic fixture');
+        try {
+            await expect(
+                ConnectorMcpCheck.run(
+                    process.cwd(),
+                    {
+                        command: process.execPath,
+                        args: ['-e', program],
+                        env: { MCP_FIXTURE_TARGET: '${env:MCP_FIXTURE_SOURCE}' },
+                    },
+                    new AbortController().signal,
+                ),
+            ).resolves.toMatchObject({ tools: 1 });
+        } finally {
+            vi.unstubAllEnvs();
+        }
     },
 );

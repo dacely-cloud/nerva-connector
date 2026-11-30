@@ -11,6 +11,59 @@ import type { HostProcessRequest, HostProcessSnapshot } from '../src/host/HostWo
 import { ConnectorHostFailure } from '../src/runtime/ConnectorHostFailure.js';
 import { ConnectorHostTool } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import { HostWorkspaceFixture } from './support/HostWorkspaceFixture.js';
+import {
+    McpStdioLaunch,
+    type McpStdioFields,
+} from 'nerva-connector-protocol/protocol/McpStdioLaunch.js';
+import { createHash } from 'node:crypto';
+
+it('resolves a paired MCP credential after authorization and passes it only to the owned child', async (): Promise<void> => {
+    await using fixture: HostWorkspaceFixture = await HostWorkspaceFixture.create();
+    const credential: string = 'synthetic value with spaces';
+    const fixtureKey: string = 'MCP_LAUNCH_FIXTURE_VALUE';
+    const envelope: McpStdioFields = McpStdioLaunch.deviceEnvelope(
+        {
+            command: process.execPath,
+            args: [
+                '-e',
+                [
+                    "const { createHash } = require('node:crypto')",
+                    "process.stdout.write(createHash('sha256').update(process.env.MCP_FIXTURE_TOKEN).digest('hex'))",
+                ].join(';'),
+            ],
+            env: { MCP_FIXTURE_TOKEN: '${env:MCP_LAUNCH_FIXTURE_VALUE}' },
+            cwd: null,
+        },
+        fixture.host.directory,
+    );
+    const request: HostProcessRequest = {
+        ...command(envelope.command),
+        arguments: envelope.args,
+        directory: envelope.cwd,
+        environment: envelope.env,
+    };
+    try {
+        vi.stubEnv(fixtureKey, undefined);
+        fixture.allowed = false;
+        await expect(fixture.host.start(request)).rejects.toThrow('Host grant revoked');
+        fixture.allowed = true;
+        await expect(fixture.host.start(request)).rejects.toThrow(
+            'required MCP environment variable is missing',
+        );
+        vi.stubEnv(fixtureKey, credential);
+        const started: HostProcessSnapshot = await fixture.host.start(request);
+        const expected: string = createHash('sha256').update(credential).digest('hex');
+        await expect
+            .poll(async (): Promise<string> =>
+                (await fixture.host.output(started.processId, 0n, 0n, 1024)).stdout.bytes.toString(
+                    'utf8',
+                ),
+            )
+            .toBe(expected);
+    } finally {
+        vi.unstubAllEnvs();
+    }
+});
 
 /** Captured fixture ownership remains accessible when a factory fails after registering a live child. */
 interface FailedLaunchCapture {

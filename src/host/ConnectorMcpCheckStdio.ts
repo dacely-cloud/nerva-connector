@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { setTimeout as delay } from 'node:timers/promises';
-import { resolve } from 'node:path';
+import {
+    McpStdioLaunch,
+    type McpStdioFields,
+} from 'nerva-connector-protocol/protocol/McpStdioLaunch.js';
 import { HostWorkspace } from './HostWorkspace.js';
 import { HostWindowsBuild } from './HostWindowsBuild.js';
 import {
@@ -52,6 +55,15 @@ export class ConnectorMcpCheckStdio implements HostMcpDiagnosticPeer {
                 ],
             ),
         );
+        const launch: McpStdioFields = McpStdioLaunch.deviceEnvelope(
+            {
+                command: executable,
+                args,
+                env: environment,
+                cwd: typeof server['cwd'] === 'string' ? server['cwd'] : null,
+            },
+            directory,
+        );
         const windowsLauncher: string | undefined =
             process.platform === 'win32' ? await HostWindowsBuild.verifiedExecutable() : undefined;
         const workspace: HostWorkspace = await HostWorkspace.create({
@@ -66,11 +78,10 @@ export class ConnectorMcpCheckStdio implements HostMcpDiagnosticPeer {
         });
         try {
             const start: HostProcessSnapshot = await workspace.start({
-                executable,
-                arguments: args,
-                directory:
-                    typeof server['cwd'] === 'string' ? resolve(directory, server['cwd']) : null,
-                environment,
+                executable: launch.command,
+                arguments: launch.args,
+                directory: launch.cwd,
+                environment: launch.env,
                 shell: null,
                 command: null,
                 timeoutMs: 10000,
