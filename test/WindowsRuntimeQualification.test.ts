@@ -87,6 +87,33 @@ it('rejects skipped, failed, missing and duplicate suites even if the report cla
     }
 });
 
+it('accepts an additional passed case and verifies the aggregate count against the detailed report', (): void => {
+    const valid: QualificationReport = report();
+    const first: QualificationSuite | undefined = valid.testResults[0];
+    if (first === undefined) {
+        throw new Error('Missing fixture suite');
+    }
+    const more: QualificationSuite = {
+        ...first,
+        assertionResults: [
+            ...first.assertionResults,
+            { fullName: 'new native case', status: 'passed' },
+        ],
+    };
+    const updated: QualificationReport = {
+        ...valid,
+        numPassedTests: valid.numPassedTests + 1,
+        testResults: [more, ...valid.testResults.slice(1)],
+    };
+    expect(WindowsRuntimeQualification.read(updated, 'win32').passed).toBe(updated.numPassedTests);
+    expect((): void => {
+        WindowsRuntimeQualification.read(
+            { ...updated, numPassedTests: valid.numPassedTests },
+            'win32',
+        );
+    }).toThrow();
+});
+
 it('rejects the former 22-case matrix and a missing or truncated HTTP suite', (): void => {
     const valid: QualificationReport = report();
     const withoutHttp: readonly QualificationSuite[] = valid.testResults.filter(

@@ -16,7 +16,7 @@ export interface WindowsRuntimeQualificationSummary {
 
 /** Validates the finite state, workspace, environment, process, ConPTY, HTTP and stdio MCP qualification matrix. */
 export class WindowsRuntimeQualification {
-    /** Every selected suite must run completely on the actual Windows runner. */
+    /** Each selected suite must meet its qualified baseline and contain no failed or skipped cases. */
     public static readonly suites: Readonly<Record<string, number>> = {
         'WindowsStateOwner.test.ts': 2,
         'PairedStateMigration.test.ts': 2,
@@ -29,6 +29,7 @@ export class WindowsRuntimeQualification {
         'WindowsHostWorkspace.real.test.ts': 3,
         'ConnectorDesktopReceipt.test.ts': 2,
     };
+    static readonly #maximumCasesPerSuite: number = 256;
 
     /** These assertions exercise actual native owners, ConPTY, isolated IP-pinned TLS and persistent stdio MCP. */
     public static readonly nativeCases: Readonly<Record<string, readonly string[]>> = {
@@ -37,6 +38,7 @@ export class WindowsRuntimeQualification {
             'the largest escaped response and request remain complete and immutable across encrypted journal recovery',
         ],
         'HostProcessLaunch.test.ts': [
+            'resolves a paired MCP credential after authorization and passes it only to the owned child',
             'Windows native creation acknowledges absolute and PATH executables and preserves literal arguments',
             'Windows missing and invalid executable failures are definitive only after native no-create cleanup',
         ],
@@ -81,22 +83,25 @@ export class WindowsRuntimeQualification {
         raw: unknown,
         platform: NodeJS.Platform,
     ): WindowsRuntimeQualificationSummary {
-        const expected: number = Object.values(this.suites).reduce(
+        const minimum: number = Object.values(this.suites).reduce(
             (total: number, count: number): number => total + count,
             0,
         );
+        const expectedSuites: number = Object.keys(this.suites).length;
+        const maximum: number = expectedSuites * this.#maximumCasesPerSuite;
+        const reported: number = Boundary.count(this.#field(raw, 'numPassedTests'), maximum);
         if (
             platform !== 'win32' ||
             this.#field(raw, 'success') !== true ||
-            Boundary.count(this.#field(raw, 'numFailedTests'), expected) !== 0 ||
-            Boundary.count(this.#field(raw, 'numPendingTests'), expected) !== 0 ||
-            Boundary.count(this.#field(raw, 'numPassedTests'), expected) !== expected
+            Boundary.count(this.#field(raw, 'numFailedTests'), maximum) !== 0 ||
+            Boundary.count(this.#field(raw, 'numPendingTests'), maximum) !== 0 ||
+            reported < minimum
         ) {
             throw new Error('Windows runtime qualification requires every selected case to pass');
         }
         const results: readonly unknown[] = Boundary.array(
             this.#field(raw, 'testResults'),
-            Object.keys(this.suites).length,
+            expectedSuites,
         );
         const files: Set<string> = new Set();
         const names: Set<string> = new Set();
@@ -118,9 +123,9 @@ export class WindowsRuntimeQualification {
             }
             const assertions: readonly unknown[] = Boundary.array(
                 this.#field(result, 'assertionResults'),
-                count,
+                this.#maximumCasesPerSuite,
             );
-            if (assertions.length !== count) {
+            if (assertions.length < count) {
                 throw new Error('Windows runtime qualification suite is incomplete');
             }
             const suiteNames: Set<string> = new Set();
@@ -148,7 +153,7 @@ export class WindowsRuntimeQualification {
             }
             files.add(file);
         }
-        if (files.size !== Object.keys(this.suites).length || passed !== expected) {
+        if (files.size !== expectedSuites || passed !== reported) {
             throw new Error('Required Windows native runtime cases did not run');
         }
         return { platform, suites: files.size, passed, skipped: 0 };
