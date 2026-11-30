@@ -148,7 +148,7 @@ Type `/` to open the menu:
 ### Use an MCP server on a paired computer from Nexa
 
 1. On the paired computer, enable **Full computer** access and open **`/mcp`** in the Connector.
-2. Choose **Add server**, paste a server URL or MCP configuration, and press Enter. The paste field accepts `mcpServers`, `servers`, and `mcp.servers` catalogs, including JSONC comments and trailing commas. You can paste several entries together or add them one at a time, up to four per computer. The first server opens straight to the paste field.
+2. Choose **Add server**, paste a server URL or MCP configuration, and press Enter. The paste field accepts `mcpServers`, `servers`, and `mcp.servers` catalogs, including JSONC comments and trailing commas. You can paste several entries together or add them one at a time, up to 64 per computer within 64 KiB. The first server opens straight to the paste field.
 3. Select the server to **Test connection**, replace its configuration, enable or disable it, or remove it. A successful test lists the server's tools without calling them and shows the time of the check.
 4. In Nexa Chat, select this computer and ask Nexa to use the server by the name shown in `/mcp`.
 

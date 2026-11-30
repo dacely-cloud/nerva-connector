@@ -93,7 +93,7 @@ export class ConnectorMcpWizard {
                 context: 'MCP',
                 title: 'MCP servers',
                 description: [
-                    'Manage servers on this computer. Select this connector in Nexa to use them.',
+                    'Manage servers on this computer. Name this connector in Nexa to use them.',
                 ],
             });
             const answer: ConnectorPromptResult = await questions.select({
@@ -389,7 +389,7 @@ export class ConnectorMcpWizard {
         }
         const updated: ConnectorMcpEntries = { ...catalog, ...imported };
         if (Object.keys(updated).length > McpConfigLimits.Servers) {
-            throw new Error('This computer can store up to four MCP servers.');
+            throw new Error(`MCP catalogs can contain up to ${McpConfigLimits.Servers} servers.`);
         }
         return updated;
     }

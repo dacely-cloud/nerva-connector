@@ -409,6 +409,34 @@ it.skipIf(packagedMcp === undefined)(
     },
 );
 
+it('saves a larger imported catalog and keeps all entries editable', async (): Promise<void> => {
+    await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
+    await fixture.persist();
+    await fixture.grant();
+    const store: ConnectorMcpCatalog = await ConnectorMcpCatalog.open(
+        fixture.identity.configurationFile,
+    );
+    const input: string = JSON.stringify({
+        mcpServers: Object.fromEntries(
+            Array.from(
+                { length: 6 },
+                (_entry: undefined, index: number): [string, HostJsonObject] => [
+                    'server-' + index.toString(),
+                    { command: 'node' },
+                ],
+            ),
+        ),
+    });
+    const back: ConnectorPromptResult = { action: ConnectorPromptAction.Back };
+    const wizard: ConnectorMcpWizard = new ConnectorMcpWizard();
+    await wizard.run(store, new McpQuestions([submit(input), back]));
+    const catalog: ConnectorMcpEntries = await store.list();
+    expect(Object.keys(catalog)).toHaveLength(6);
+    const questions: McpQuestions = new McpQuestions([back]);
+    await wizard.run(store, questions);
+    expect(questions.choices[0]?.choices).toHaveLength(7);
+});
+
 it('imports the published JSONC catalog shape without changing literal arguments or credentials', (): void => {
     const input: string = `// import with its defaults
         { "$schema": "https://opencode.ai/config.json",

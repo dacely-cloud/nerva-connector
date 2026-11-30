@@ -196,7 +196,9 @@ export class ConnectorMcpCatalog {
             ConnectorMcpOAuthCatalog.project(catalog);
         const bytes: Buffer = Buffer.from(JSON.stringify({ mcpServers: projection.entries }));
         if (Object.keys(catalog).length > McpConfigLimits.Servers || bytes.length > maximum) {
-            throw new Error('This computer can store up to four MCP servers totaling 64 KiB.');
+            throw new Error(
+                `MCP catalogs can contain up to ${McpConfigLimits.Servers} servers totaling 64 KiB.`,
+            );
         }
         signal.throwIfAborted();
         if (process.platform === 'win32') {
@@ -286,7 +288,7 @@ export class ConnectorMcpCatalog {
         const catalog: HostJsonObject = this.#object(root['mcpServers'] ?? root['servers']);
         const keys: readonly string[] = Object.keys(catalog);
         if (keys.length > McpConfigLimits.Servers) {
-            throw new Error('This computer can store up to four MCP servers.');
+            throw new Error(`MCP catalogs can contain up to ${McpConfigLimits.Servers} servers.`);
         }
         return Object.fromEntries(
             keys.map((key: string): readonly [string, HostJsonObject] => [
