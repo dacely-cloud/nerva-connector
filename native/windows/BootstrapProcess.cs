@@ -30,14 +30,13 @@ internal static partial class NexaConnectorBootstrapProcess
         bool inheritInput = false
     )
     {
-        if (
-            !Canonical(executable)
-            || !Canonical(directory)
-            || arguments == null
-            || arguments.Length > 64
-        )
+        if (!Canonical(executable) || !Canonical(directory))
         {
-            throw Invalid("paths");
+            throw new InvalidOperationException("bootstrap-process-paths-are-not-canonical");
+        }
+        if (arguments == null || arguments.Length > 64)
+        {
+            throw Invalid();
         }
         StringBuilder command = new StringBuilder(Quote(executable));
         foreach (string argument in arguments)

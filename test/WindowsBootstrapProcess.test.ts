@@ -4,7 +4,7 @@
 import { ConnectorWindowsSources } from '../script/ConnectorWindowsSources.ts';
 import { execFile, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -25,10 +25,14 @@ it.skipIf(process.platform !== 'win32')(
                 entrypoint: 'WindowsBootstrapStdioFixture',
                 destination: executable,
             });
+            const [node, cwd]: [string, string] = await Promise.all([
+                realpath(process.execPath),
+                realpath(directory),
+            ]);
             const payload: string = '{"jsonrpc":"2.0","id":"€","method":"server/discover"}\n';
             const result: SpawnSyncReturns<string> = spawnSync(
                 executable,
-                [process.execPath, directory],
+                [node, cwd],
                 {
                     input: '{"header":"€"}\n' + payload,
                     encoding: 'utf8',

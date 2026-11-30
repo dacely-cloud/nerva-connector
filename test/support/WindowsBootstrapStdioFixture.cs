@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 using System;
+using System.IO;
 using System.Text;
 using System.Threading;
 
@@ -16,9 +17,9 @@ public static class WindowsBootstrapStdioFixture
             throw new InvalidOperationException("unexpected-header");
         }
         return NexaConnectorBootstrapProcess.Run(
-            args[0],
+            Path.GetFullPath(args[0]),
             new string[] { "-e", "process.stdin.pipe(process.stdout)" },
-            args[1],
+            Path.GetFullPath(args[1]),
             false,
             CancellationToken.None,
             true
