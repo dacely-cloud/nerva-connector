@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { HostMcpEnvironmentFile } from './HostMcpEnvironmentFile.ts';
 import { HostMcpInputReference } from './HostMcpInputReference.ts';
 import {
     ConnectorHostErrorCode,
@@ -43,15 +44,34 @@ export class HostMcpStdioLaunch {
             const names: readonly string[] = values.flatMap((value: string): readonly string[] =>
                 HostMcpInputReference.references(value),
             );
+            const marker: string | undefined = Object.hasOwn(
+                decoded.fields.env,
+                HostMcpInputReference.environmentFileKey,
+            )
+                ? decoded.fields.env[HostMcpInputReference.environmentFileKey]
+                : undefined;
+            const file: string | undefined =
+                marker === undefined ? undefined : HostMcpInputReference.fileName(marker);
             const answers: ReadonlyMap<string, string> =
                 names.length === 0
                     ? new Map<string, string>()
                     : await HostMcpInputStore.resolve(
                           names,
                           HostMcpInputReference.stdioTarget(decoded.fields, decoded.workspace),
+                          file,
                       );
             const resolved: McpStdioFields = McpStdioLaunch.resolve(
-                decoded.fields,
+                file === undefined
+                    ? decoded.fields
+                    : {
+                          ...decoded.fields,
+                          env: Object.fromEntries(
+                              Object.entries(decoded.fields.env).filter(
+                                  ([name]: [string, string]): boolean =>
+                                      name !== HostMcpInputReference.environmentFileKey,
+                              ),
+                          ),
+                      },
                 { directory: decoded.workspace, platform },
                 (name: string): string | undefined =>
                     HostMcpInputReference.reserved(name)
@@ -63,11 +83,18 @@ export class HostMcpStdioLaunch {
             if (resolved.command === McpStdioLaunch.deviceExecutable) {
                 throw new Error('MCP launch cannot reference the Connector launcher itself');
             }
+            const path: string | undefined = file === undefined ? undefined : answers.get(file);
+            if (file !== undefined && path === undefined) {
+                throw new Error('The MCP environment file has not been approved on this computer');
+            }
             return {
                 ...request,
                 executable: resolved.command,
                 arguments: resolved.args,
-                environment: resolved.env,
+                environment:
+                    path === undefined
+                        ? resolved.env
+                        : await HostMcpEnvironmentFile.merge(path, resolved.env),
                 directory: resolved.cwd,
             };
         } catch (error: unknown) {

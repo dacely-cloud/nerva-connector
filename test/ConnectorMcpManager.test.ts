@@ -6,7 +6,8 @@ import { createHash } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { dirname, resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
 import { HostMcpInputStore, type HostMcpInputRecord } from '../src/host/HostMcpInputStore.js';
 import { expect, it, vi } from 'vitest';
@@ -18,6 +19,11 @@ import {
 } from '../src/runtime/ConnectorMcpCatalog.js';
 import type { ConnectorMcpInputPrompt } from '../src/runtime/ConnectorMcpInputPlan.js';
 import { ConnectorMcpCheck } from '../src/host/ConnectorMcpCheck.js';
+import { ConnectorMcpCheckStdio } from '../src/host/ConnectorMcpCheckStdio.js';
+import {
+    ConnectorDirectoryPurpose,
+    ConnectorPrivateDirectory,
+} from '../src/runtime/ConnectorPrivateDirectory.js';
 import { HostMcpHeaderEnvironment } from '../src/host/HostMcpHeaderEnvironment.js';
 import { McpConfigHeaderEnvironment } from 'nerva-connector-protocol/protocol/McpConfigHeaderEnvironment.js';
 import {
@@ -31,6 +37,7 @@ import { ConnectorHostFixture } from './support/ConnectorHostFixture.js';
 import {
     ConnectorPromptAction,
     type ConnectorPromptPanel,
+    type ConnectorPromptResult,
 } from '../src/cli/ConnectorPromptTypes.js';
 import { McpQuestions, submit } from './support/ConnectorMcpQuestions.js';
 
@@ -154,6 +161,141 @@ it.skipIf(process.platform !== 'linux')(
         }
     },
 );
+
+it('loads and rotates a locally approved envFile through the owned stdio launch', async (): Promise<void> => {
+    await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
+    await fixture.persist();
+    await fixture.grant();
+    const store: ConnectorMcpCatalog = await ConnectorMcpCatalog.open(
+        fixture.identity.configurationFile,
+    );
+    const dotenv: string = 'fixture.env';
+    const signal: AbortSignal = AbortSignal.timeout(15000);
+    const back: ConnectorPromptResult = { action: ConnectorPromptAction.Back };
+    const literal: string = '$' + '{HOME}';
+    const program: string = `
+        const { createHash } = require('node:crypto');
+        const key = Object.keys(process.env).find(key => key.toUpperCase() === 'MCP_ENV_MODE');
+        if (process.env[key] !== 'explicit' || process.env.MCP_LITERAL !== ('$' + '{HOME}')) process.exit(7);
+        if (Object.hasOwn(process.env, 'NERVA_CONNECTOR_MCP_ENV_FILE')) process.exit(8);
+        require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+            const request = JSON.parse(line);
+            if (request.id === undefined) return;
+            let result;
+            if (request.method === 'initialize') result = { protocolVersion: '2025-06-18', capabilities: { tools: {} } };
+            else if (request.method === 'tools/list') result = { tools: [{ name: 'check' }] };
+            else if (request.method === 'tools/call' && request.params.name === 'check') {
+                const hash = createHash('sha256').update(process.env.MCP_ENV_SECRET).digest('hex');
+                result = { content: [{ type: 'text', text: hash }] };
+            }
+            console.log(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }));
+        });`;
+    const pasted: string = JSON.stringify({
+        servers: {
+            fixture: {
+                type: 'stdio',
+                command: process.execPath,
+                args: ['-e', program],
+                envFile: '$' + '{workspaceFolder}/' + dotenv,
+                env: { MCP_ENV_MODE: 'explicit' },
+                protocol: 'legacy',
+            },
+        },
+    });
+    const write: (secret: string, initialize: boolean) => Promise<void> = async (
+        secret: string,
+        initialize: boolean,
+    ): Promise<void> => {
+        await using owner: ConnectorPrivateDirectory = await ConnectorPrivateDirectory.open(
+            store.directory,
+            ConnectorDirectoryPurpose.Installation,
+        );
+        const mode: string = process.platform === 'win32' ? 'mcp_env_mode' : 'MCP_ENV_MODE';
+        await owner.write(
+            dotenv,
+            Buffer.from(
+                'MCP_ENV_SECRET="' +
+                    secret +
+                    '"\r\n' +
+                    mode +
+                    '=file\r\nMCP_LITERAL="' +
+                    literal +
+                    '"\r\n',
+            ),
+            65536,
+            initialize,
+        );
+    };
+    const invoke: (entry: HostJsonObject, secret: string) => Promise<void> = async (
+        entry: HostJsonObject,
+        secret: string,
+    ): Promise<void> => {
+        await using peer: ConnectorMcpCheckStdio = await ConnectorMcpCheckStdio.open(
+            store.directory,
+            entry,
+            signal,
+        );
+        const result: unknown = await peer.send(
+            {
+                jsonrpc: '2.0',
+                id: 1,
+                method: 'tools/call',
+                params: { name: 'check', arguments: {} },
+            },
+            signal,
+        );
+        expect(result).toMatchObject({
+            result: {
+                content: [
+                    { type: 'text', text: createHash('sha256').update(secret).digest('hex') },
+                ],
+            },
+        });
+    };
+    vi.stubEnv('HOME', fixture.directory);
+    try {
+        const original: string = 'test secret # original';
+        const rotated: string = 'test secret # rotated';
+        await write(original, true);
+        const questions: McpQuestions = new McpQuestions(
+            [submit(pasted), submit('fixture'), submit('test'), back, back],
+            signal,
+        );
+        await new ConnectorMcpWizard().run(store, questions);
+
+        const saved: ConnectorMcpEntries = await store.list();
+        const entry: HostJsonObject | undefined = saved['fixture'];
+        if (entry === undefined) {
+            throw new Error('Missing saved MCP server');
+        }
+        const catalog: string = await readFile(
+            join(store.directory, '.nerva-connector', 'mcp.json'),
+            'utf8',
+        );
+        expect(catalog).not.toContain(original);
+        expect(catalog).not.toContain(dotenv);
+        await invoke(entry, original);
+        expect(
+            questions.choices.flatMap((screen) => screen.choices.map((choice) => choice.badge)),
+        ).toContain('Working (1 tool)');
+        await write(rotated, false);
+        await invoke(entry, rotated);
+        await expect(ConnectorMcpCheckStdio.open(fixture.directory, entry, signal)).rejects.toThrow(
+            'different server',
+        );
+        await expect(
+            ConnectorMcpCheckStdio.open(
+                store.directory,
+                { ...entry, args: ['-e', program + ' '] },
+                signal,
+            ),
+        ).rejects.toThrow('different server');
+        await store.save(saved, {}, signal);
+        await expect(ConnectorMcpCheckStdio.open(store.directory, entry, signal)).rejects.toThrow();
+    } finally {
+        vi.unstubAllEnvs();
+    }
+});
 
 const packagedMcp: string | undefined = process.env['NERVA_MCP_TEST_APP'];
 

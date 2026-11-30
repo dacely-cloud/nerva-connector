@@ -18,7 +18,7 @@ export class ConnectorMcpInputPrompts {
         plan: ConnectorMcpInputPlan | null,
         questions: ConnectorPermissionQuestions,
     ): Promise<HostMcpInputRecord | null | undefined> {
-        if (plan === null || plan.prompts.length === 0) {
+        if (plan === null) {
             return undefined;
         }
         const answers: Map<string, string> = new Map();

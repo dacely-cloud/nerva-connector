@@ -39,6 +39,9 @@ export class ConnectorMcpCheckStdio implements HostMcpDiagnosticPeer {
         server: HostJsonObject,
         signal: AbortSignal,
     ): Promise<ConnectorMcpCheckStdio> {
+        if (server['envFile'] !== undefined) {
+            throw new Error('Import the MCP environment file through /mcp on this computer');
+        }
         const argv: readonly HostJsonValue[] = this.#array(server['command'])
             ? server['command']
             : [server['command'] ?? null, ...(this.#array(server['args']) ? server['args'] : [])];

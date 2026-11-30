@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { HostMcpEnvironmentFile } from '../host/HostMcpEnvironmentFile.js';
 import { HostMcpInputReference } from '../host/HostMcpInputReference.js';
 import { ExecutionMachineBoundary as Boundary } from 'nerva-connector-protocol/execution/ExecutionMachineBoundary.js';
 import {
     McpConfigInput,
     type McpConfigEntries,
     type McpConfigServer,
+    type McpConfigStdio,
 } from 'nerva-connector-protocol/protocol/McpConfigInput.js';
 import { type HostMcpInputRecord, type HostMcpInputValue } from '../host/HostMcpInputStore.js';
 import {
@@ -44,6 +46,7 @@ export class ConnectorMcpInputPlan {
         public readonly entries: McpConfigEntries,
         public readonly prompts: readonly ConnectorMcpInputPrompt[],
         public readonly ticket: string,
+        public readonly files: ReadonlyMap<string, HostMcpInputValue>,
     ) {}
 
     public static prepare(raw: unknown, workspace: string | undefined): ConnectorMcpInputPlan {
@@ -53,15 +56,11 @@ export class ConnectorMcpInputPlan {
             params: raw,
         }).params;
         const registered: HostJsonValue | undefined = root['inputs'];
-        if (registered === undefined) {
-            return new ConnectorMcpInputPlan(McpConfigInput.read(root), [], '');
-        }
         const ticket: string = HostMcpInputReference.createTicket();
         const definitions: Map<string, InputDefinition> = new Map();
-        for (const [index, entry] of Boundary.array(
-            registered,
-            HostMcpInputReference.slots,
-        ).entries()) {
+        const supplied: readonly unknown[] =
+            registered === undefined ? [] : Boundary.array(registered, HostMcpInputReference.slots);
+        for (const [index, entry] of supplied.entries()) {
             const value: HostJsonObject = HostMcpProtocol.request({
                 jsonrpc: '2.0',
                 method: 'input',
@@ -81,7 +80,18 @@ export class ConnectorMcpInputPlan {
                 ([key]: [string, HostJsonValue]): boolean => key !== 'inputs',
             ),
         );
-        const entries: McpConfigEntries = McpConfigInput.read(this.#rewrite(settings, definitions));
+        const parsed: McpConfigEntries = McpConfigInput.read(
+            registered === undefined ? settings : this.#rewrite(settings, definitions),
+        );
+        const files: Map<string, HostMcpInputValue> = new Map();
+        const entries: McpConfigEntries = Object.fromEntries(
+            Object.entries(parsed).map(
+                ([id, server]: [string, McpConfigServer]): readonly [string, McpConfigServer] => [
+                    id,
+                    this.#file(server, ticket, workspace, files),
+                ],
+            ),
+        );
         const prompts: ConnectorMcpInputPrompt[] = [];
         for (const input of definitions.values()) {
             const targets: Set<string> = new Set();
@@ -106,15 +116,16 @@ export class ConnectorMcpInputPlan {
                 });
             }
         }
-        return new ConnectorMcpInputPlan(entries, prompts, ticket);
+        return new ConnectorMcpInputPlan(entries, prompts, ticket, files);
     }
 
     public record(answers: ReadonlyMap<string, string>): HostMcpInputRecord | undefined {
-        if (this.prompts.length === 0) {
+        if (this.prompts.length === 0 && this.files.size === 0) {
             return undefined;
         }
-        const inputs: Readonly<Record<string, HostMcpInputValue>> = Object.fromEntries(
-            this.prompts.map(
+        const inputs: Readonly<Record<string, HostMcpInputValue>> = Object.fromEntries([
+            ...this.files,
+            ...this.prompts.map(
                 (input: ConnectorMcpInputPrompt): readonly [string, HostMcpInputValue] => {
                     const value: string = ConnectorMcpInputPlan.#value(answers.get(input.name));
                     if (
@@ -128,11 +139,53 @@ export class ConnectorMcpInputPlan {
                     return [input.name, { value, targets: input.targets }];
                 },
             ),
-        );
+        ]);
         return {
             ticket: this.ticket,
             inputs,
         };
+    }
+
+    static #file(
+        server: McpConfigServer,
+        ticket: string,
+        workspace: string | undefined,
+        files: Map<string, HostMcpInputValue>,
+    ): McpConfigServer {
+        if ('url' in server || server.envFile === undefined) {
+            return server;
+        }
+        if (workspace === undefined) {
+            throw new Error('Import the MCP environment file through /mcp on this computer');
+        }
+        const { envFile, ...configured }: McpConfigStdio = server;
+        if (
+            Object.hasOwn(configured.env ?? {}, HostMcpInputReference.environmentFileKey) ||
+            HostMcpInputReference.references(envFile).length !== 0 ||
+            envFile.includes(this.#reference)
+        ) {
+            throw new Error(
+                'Give the MCP environment file a local path without editor input references',
+            );
+        }
+        const value: string = HostMcpEnvironmentFile.path(envFile, workspace);
+        const name: string = HostMcpInputReference.name(
+            ticket,
+            HostMcpInputReference.slots + files.size,
+        );
+        const entry: McpConfigStdio = {
+            ...configured,
+            env: {
+                ...configured.env,
+                [HostMcpInputReference.environmentFileKey]: HostMcpInputReference.reference(name),
+            },
+        };
+        files.set(name, {
+            value,
+            targets: [this.#target(entry, workspace)],
+            environmentFile: true,
+        });
+        return entry;
     }
 
     static #target(server: McpConfigServer, workspace: string | undefined): string {

@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { McpConfigLimits } from 'nerva-connector-protocol/protocol/McpConfigInput.js';
 import { ExecutionMachineBoundary as Boundary } from 'nerva-connector-protocol/execution/ExecutionMachineBoundary.js';
+import { HostMcpEnvironmentFile } from './HostMcpEnvironmentFile.ts';
 import { HostMcpInputReference } from './HostMcpInputReference.ts';
 import { ProtectedFiles } from '../local/ProtectedFiles.ts';
 import {
@@ -20,6 +21,7 @@ import {
 export interface HostMcpInputValue {
     readonly value: string;
     readonly targets: readonly string[];
+    readonly environmentFile?: true;
 }
 
 export interface HostMcpInputRecord {
@@ -29,7 +31,7 @@ export interface HostMcpInputRecord {
 
 /** Keep answers in the native owner-private state directory. */
 export class HostMcpInputStore {
-    static readonly #bytes = 65536;
+    static readonly #bytes = 131072;
 
     public static async write(record: HostMcpInputRecord): Promise<void> {
         const root: string = await this.#root();
@@ -66,6 +68,7 @@ export class HostMcpInputStore {
     public static async resolve(
         names: readonly string[],
         target: string,
+        file?: string,
     ): Promise<ReadonlyMap<string, string>> {
         const files: Map<string, Readonly<Record<string, unknown>>> = new Map();
         const values: Map<string, string> = new Map();
@@ -88,7 +91,7 @@ export class HostMcpInputStore {
                         value === null ||
                         typeof value !== 'object' ||
                         Array.isArray(value) ||
-                        Object.keys(value).length > HostMcpInputReference.slots
+                        Object.keys(value).length > HostMcpInputReference.recordSlots
                     ) {
                         throw new Error('Invalid saved MCP input record');
                     }
@@ -98,14 +101,26 @@ export class HostMcpInputStore {
                     bytes.fill(0);
                 }
             }
-            const entry: Readonly<Record<string, unknown>> = Boundary.record(inputs[name], [
-                'value',
-                'targets',
-            ]);
+            const environmentFile: boolean = name === file;
+            const entry: Readonly<Record<string, unknown>> = Boundary.record(
+                inputs[name],
+                environmentFile ? ['value', 'targets', 'environmentFile'] : ['value', 'targets'],
+            );
+            if (environmentFile && entry['environmentFile'] !== true) {
+                throw new Error('Invalid saved MCP environment file reference');
+            }
             if (!Boundary.array(entry['targets'], McpConfigLimits.Servers).includes(target)) {
                 throw new Error('Saved MCP input belongs to a different server');
             }
-            values.set(name, Boundary.text(entry['value'], HostMcpInputReference.valueBytes));
+            values.set(
+                name,
+                Boundary.text(
+                    entry['value'],
+                    environmentFile
+                        ? HostMcpEnvironmentFile.maximumPathBytes
+                        : HostMcpInputReference.valueBytes,
+                ),
+            );
         }
         return values;
     }

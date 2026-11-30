@@ -4,11 +4,14 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { normalize } from 'node:path';
 import { ExecutionMachineBoundary as Boundary } from 'nerva-connector-protocol/execution/ExecutionMachineBoundary.js';
+import { McpConfigLimits } from 'nerva-connector-protocol/protocol/McpConfigInput.js';
 import type { McpStdioFields } from 'nerva-connector-protocol/protocol/McpStdioLaunch.js';
 
 /** An opaque environment name refers to a device-owned value for an admitted MCP target. */
 export class HostMcpInputReference {
     public static readonly slots = 16;
+    public static readonly recordSlots: number = this.slots + McpConfigLimits.Servers;
+    public static readonly environmentFileKey = 'NERVA_CONNECTOR_MCP_ENV_FILE';
     public static readonly valueBytes = 4096;
     static readonly #prefix = 'NERVA_CONNECTOR_MCP_INPUT_';
     static readonly #template = '${env:' + HostMcpInputReference.#prefix;
@@ -19,11 +22,21 @@ export class HostMcpInputReference {
     }
 
     public static name(ticket: string, index: number): string {
-        return this.#prefix + ticket + '_' + Boundary.count(index, 0, this.slots - 1).toString();
+        return (
+            this.#prefix + ticket + '_' + Boundary.count(index, 0, this.recordSlots - 1).toString()
+        );
     }
 
     public static reference(name: string): string {
         return '${env:' + name + '}';
+    }
+
+    public static fileName(value: string): string {
+        const [name]: readonly string[] = this.references(value);
+        if (name === undefined || value !== this.reference(name)) {
+            throw new Error('Import the MCP environment file through /mcp on this computer');
+        }
+        return name;
     }
 
     public static reserved(name: string): boolean {
@@ -43,7 +56,7 @@ export class HostMcpInputReference {
             !this.validTicket(ticket) ||
             !Number.isInteger(slot) ||
             slot < 0 ||
-            slot >= this.slots ||
+            slot >= this.recordSlots ||
             slot.toString() !== index
         ) {
             throw new Error('Invalid MCP input reference');
