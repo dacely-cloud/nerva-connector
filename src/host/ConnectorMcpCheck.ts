@@ -14,6 +14,8 @@ import {
 } from './HostMcpProtocol.js';
 import { ConnectorMcpCheckProcess } from './ConnectorMcpCheckProcess.js';
 import { ConnectorMcpCheckStdio, ConnectorMcpCheckStdioClosed } from './ConnectorMcpCheckStdio.js';
+import { ConnectorMcpCheckFailure } from './ConnectorMcpCheckFailure.js';
+import { ConnectorMcpCheckTrace } from './ConnectorMcpCheckTrace.js';
 
 /** One check reads the server's advertised catalog and never calls a tool. */
 export interface ConnectorMcpCheckResult {
@@ -33,13 +35,46 @@ export class ConnectorMcpCheck {
         [HostMcpRevision.ClientCapabilities]: {},
     };
 
+    /**
+     * Connect to one configured server and count the tools it offers.
+     *
+     * @param directory - The workspace a stdio program starts in
+     * @param server - One server configuration
+     * @param signal - Cancels the check; a cancellation is rethrown as is
+     * @returns The number of offered tools that the configuration allows
+     * @throws {ConnectorMcpCheckFailure} With the concrete cause and the program's last error output
+     */
     public static async run(
         directory: string,
         server: HostJsonObject,
         signal: AbortSignal,
     ): Promise<ConnectorMcpCheckResult> {
-        const deadline: AbortSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
-        const configuration: McpConfigServer = McpConfigInput.server(server);
+        const timeout: AbortSignal = AbortSignal.timeout(10000);
+        const deadline: AbortSignal = AbortSignal.any([signal, timeout]);
+        const trace: ConnectorMcpCheckTrace = new ConnectorMcpCheckTrace();
+        let network: boolean = false;
+        try {
+            const configuration: McpConfigServer = McpConfigInput.server(server);
+            network = 'url' in configuration;
+            return await this.#check(directory, configuration, deadline, trace);
+        } catch (caught: unknown) {
+            signal.throwIfAborted();
+            throw ConnectorMcpCheckFailure.describe(caught, {
+                stage: trace.stage,
+                program: trace.program,
+                closed: caught instanceof ConnectorMcpCheckStdioClosed,
+                timedOut: timeout.aborted,
+                network,
+            });
+        }
+    }
+
+    static async #check(
+        directory: string,
+        configuration: McpConfigServer,
+        deadline: AbortSignal,
+        trace: ConnectorMcpCheckTrace,
+    ): Promise<ConnectorMcpCheckResult> {
         const selection: McpToolSelection = new McpToolSelection(
             configuration.tools,
             configuration.excludeTools,
@@ -50,19 +85,24 @@ export class ConnectorMcpCheck {
             configuration.protocol === 'legacy' ||
             ('url' in configuration && configuration.transport === McpConfigTransport.Sse);
         const discover: boolean = pin === HostMcpRevision.Modern || (pin === undefined && !legacy);
-        const connect: () => Promise<HostMcpDiagnosticPeer> = (): Promise<HostMcpDiagnosticPeer> =>
-            'url' in configuration
-                ? ConnectorMcpCheckProcess.connect(
-                      {
-                          url: configuration.url,
-                          transport: configuration.transport ?? null,
-                          headers: configuration.headers ?? {},
-                          protocols: configuration.protocols ?? [],
-                          oauth: configuration.oauth !== undefined,
-                      },
-                      deadline,
-                  )
-                : ConnectorMcpCheckStdio.open(directory, configuration, deadline);
+        const connect: () => Promise<HostMcpDiagnosticPeer> =
+            async (): Promise<HostMcpDiagnosticPeer> => {
+                trace.begin();
+                return trace.track(
+                    'url' in configuration
+                        ? await ConnectorMcpCheckProcess.connect(
+                              {
+                                  url: configuration.url,
+                                  transport: configuration.transport ?? null,
+                                  headers: configuration.headers ?? {},
+                                  protocols: configuration.protocols ?? [],
+                                  oauth: configuration.oauth !== undefined,
+                              },
+                              deadline,
+                          )
+                        : await ConnectorMcpCheckStdio.open(directory, configuration, deadline),
+                );
+            };
         {
             await using peer: HostMcpDiagnosticPeer = await connect();
             const modern: ConnectorMcpCheckResult | typeof ReopenForInitialize | null = discover

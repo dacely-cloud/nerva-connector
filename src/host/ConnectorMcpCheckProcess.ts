@@ -16,7 +16,17 @@ export class ConnectorMcpCheckProcess implements HostMcpDiagnosticPeer {
             if (reply !== null && typeof reply === 'object' && Reflect.get(reply, 'ok') === true) {
                 pending?.resolve(Reflect.get(reply, 'result'));
             } else {
-                pending?.reject(new Error('The MCP connection check failed.'));
+                const reason: unknown =
+                    reply !== null && typeof reply === 'object'
+                        ? Reflect.get(reply, 'error')
+                        : undefined;
+                pending?.reject(
+                    new Error(
+                        typeof reason === 'string' && reason.length > 0 && reason.length <= 300
+                            ? reason
+                            : 'The MCP connection check failed.',
+                    ),
+                );
             }
         });
         const closed: () => void = (): void => {

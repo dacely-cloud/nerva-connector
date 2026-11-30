@@ -751,7 +751,7 @@ it.each([200, 400, 401])(
             expect(calls).toEqual([HostMcpRevision.Discover, 'tools/list', 'tools/list']);
         } else {
             await expect(check).rejects.toThrow(
-                status === 400 ? 'refused discovery' : 'check failed',
+                status === 400 ? 'refused discovery' : 'The MCP server returned HTTP 401.',
             );
             expect(calls).toEqual([HostMcpRevision.Discover]);
         }
@@ -880,4 +880,93 @@ it.skipIf(process.platform === 'win32').each(['modern', 'exit', 'ignore'])(
             vi.unstubAllEnvs();
         }
     },
+);
+
+it('a failed check names the exit code, the step, the program output and the start error', async (): Promise<void> => {
+    const signal: AbortSignal = new AbortController().signal;
+    const exiting: string =
+        "process.stderr.write('studio is not running\\nlast line from stderr\\n'); process.exit(3);";
+    await expect(
+        ConnectorMcpCheck.run(
+            process.cwd(),
+            { command: process.execPath, args: ['-e', exiting], protocol: 'legacy' },
+            signal,
+        ),
+    ).rejects.toMatchObject({
+        name: 'ConnectorMcpCheckFailure',
+        message: 'The MCP program exited with code 3 before answering the initialize request.',
+        details: ['studio is not running', 'last line from stderr'],
+    });
+    const chatty: string =
+        "process.stdout.write('C:\\\\Roblox>StudioMCP.exe\\n'); setInterval(() => {}, 1000);";
+    await expect(
+        ConnectorMcpCheck.run(
+            process.cwd(),
+            { command: process.execPath, args: ['-e', chatty], protocol: 'legacy' },
+            signal,
+        ),
+    ).rejects.toThrow(
+        'The MCP program printed text that is not a JSON-RPC message: "C:\\Roblox>StudioMCP.exe"',
+    );
+    await expect(
+        ConnectorMcpCheck.run(
+            process.cwd(),
+            { command: 'nerva-missing-mcp-program-for-test', args: [], protocol: 'legacy' },
+            signal,
+        ),
+    ).rejects.toThrow(/^Could not start the MCP program/u);
+    const silent: string =
+        "process.stderr.write('waiting for studio\\n'); setInterval(() => {}, 1000);";
+    await expect(
+        ConnectorMcpCheck.run(
+            process.cwd(),
+            { command: process.execPath, args: ['-e', silent], protocol: 'legacy' },
+            signal,
+        ),
+    ).rejects.toMatchObject({
+        message: 'No answer to the initialize request within 10 seconds.',
+        details: ['waiting for studio'],
+    });
+}, 30000);
+
+it.skipIf(process.platform !== 'linux')(
+    'the MCP manager shows why a test failed instead of a generic notice',
+    async (): Promise<void> => {
+        await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
+        await fixture.persist();
+        await fixture.grant();
+        const store: ConnectorMcpCatalog = await ConnectorMcpCatalog.open(
+            fixture.identity.configurationFile,
+        );
+        const back: ConnectorPromptResult = { action: ConnectorPromptAction.Back };
+        const questions: McpQuestions = new McpQuestions([
+            submit(
+                JSON.stringify({
+                    mcpServers: {
+                        studio: {
+                            command: process.execPath,
+                            args: ['-e', "console.error('Studio is closed'); process.exit(2)"],
+                            protocol: 'legacy',
+                        },
+                    },
+                }),
+            ),
+            submit('studio'),
+            submit('test'),
+            back,
+            back,
+        ]);
+        await new ConnectorMcpWizard().run(store, questions);
+        const shown: ConnectorPromptPanel | undefined = questions.panels.findLast(
+            (panel: ConnectorPromptPanel): boolean => panel.title === 'studio',
+        );
+        expect(shown?.description[0]).toBe(
+            'Connection failed: The MCP program exited with code 2 before answering the initialize request.',
+        );
+        expect(shown?.details).toEqual([{ label: 'Program output', value: 'Studio is closed' }]);
+        expect(
+            questions.choices.flatMap((screen) => screen.choices.map((choice) => choice.badge)),
+        ).toContain('Connection failed');
+    },
+    30000,
 );

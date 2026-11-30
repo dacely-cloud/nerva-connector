@@ -16,20 +16,28 @@ import {
     type HostJsonValue,
     type HostMcpDiagnosticPeer,
 } from './HostMcpProtocol.js';
-import type { HostProcessSnapshot } from './HostWorkspaceTypes.js';
+import { HostProcessFailure, type HostProcessSnapshot } from './HostWorkspaceTypes.js';
+import type { ConnectorMcpCheckProgram } from './ConnectorMcpCheckFailure.js';
 
 /** The owned process closed its output before returning the requested response. */
 export class ConnectorMcpCheckStdioClosed extends Error {
-    public constructor() {
-        super('The MCP program closed before replying.');
+    public constructor(options?: ErrorOptions) {
+        super('The MCP program closed before replying.', options);
     }
 }
 
 /** Reuse native Job Object and process-group ownership for temporary stdio checks. */
 export class ConnectorMcpCheckStdio implements HostMcpDiagnosticPeer {
+    static readonly #stderrBytes: number = 8192;
+    static readonly #stderrLines: number = 6;
     #stdout: bigint = 0n;
     #stderr: bigint = 0n;
     #pending: Buffer = Buffer.alloc(0);
+    #errors: Buffer = Buffer.alloc(0);
+    #ended: boolean = false;
+    #launchFailed: boolean = false;
+    #exitCode: number | null = null;
+    #signal: string | null = null;
 
     private constructor(
         public readonly workspace: HostWorkspace,
@@ -85,26 +93,47 @@ export class ConnectorMcpCheckStdio implements HostMcpDiagnosticPeer {
         }
     }
 
+    /** What the check has seen of the program: its last error-output lines and how it ended. */
+    public get program(): ConnectorMcpCheckProgram {
+        const lines: readonly string[] = new TextDecoder('utf-8')
+            .decode(this.#errors)
+            .split(/\r?\n|\r/u)
+            .map((line: string): string => line.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim())
+            .filter((line: string): boolean => line !== '');
+        return {
+            stderr: lines
+                .slice(-ConnectorMcpCheckStdio.#stderrLines)
+                .map((line: string): string =>
+                    line.length > 200 ? line.slice(0, 199) + '…' : line,
+                ),
+            exited: this.#ended,
+            launchFailed: this.#launchFailed,
+            exitCode: this.#exitCode,
+            signal: this.#signal,
+        };
+    }
+
     public async send(message: HostJsonObject, signal: AbortSignal): Promise<unknown> {
-        await this.workspace.input(
-            this.processId,
-            Buffer.from(JSON.stringify(message) + '\n'),
-            false,
-        );
+        try {
+            await this.workspace.input(
+                this.processId,
+                Buffer.from(JSON.stringify(message) + '\n'),
+                false,
+            );
+        } catch (caught: unknown) {
+            const output: HostProcessSnapshot = await this.#read();
+            if (!output.running) {
+                throw new ConnectorMcpCheckStdioClosed({ cause: caught });
+            }
+            throw caught;
+        }
         const id: HostJsonValue | undefined = message['id'];
         if (id === undefined) {
             return undefined;
         }
         for (;;) {
             signal.throwIfAborted();
-            const output: HostProcessSnapshot = await this.workspace.output(
-                this.processId,
-                this.#stdout,
-                this.#stderr,
-                16384,
-            );
-            this.#stdout = output.stdout.nextOffset;
-            this.#stderr = output.stderr.nextOffset;
+            const output: HostProcessSnapshot = await this.#read();
             if (
                 output.stdout.truncated ||
                 this.#pending.length + output.stdout.bytes.length > HostMcpProtocol.maximumBytes
@@ -114,12 +143,12 @@ export class ConnectorMcpCheckStdio implements HostMcpDiagnosticPeer {
             this.#pending = Buffer.concat([this.#pending, output.stdout.bytes]);
             let newline: number = this.#pending.indexOf(10);
             while (newline !== -1) {
-                const line: string = new TextDecoder('utf-8', { fatal: true }).decode(
+                const line: string = ConnectorMcpCheckStdio.#text(
                     this.#pending.subarray(0, newline),
                 );
                 this.#pending = this.#pending.subarray(newline + 1);
                 if (line.trim() !== '') {
-                    const response: unknown = JSON.parse(line);
+                    const response: unknown = ConnectorMcpCheckStdio.#parse(line);
                     if (HostMcpProtocol.matches(response, id)) {
                         return response;
                     }
@@ -131,6 +160,63 @@ export class ConnectorMcpCheckStdio implements HostMcpDiagnosticPeer {
             }
             await delay(25, undefined, { signal });
         }
+    }
+
+    /** JSON-RPC over stdio is UTF-8; other bytes mean the program is not speaking the protocol. */
+    static #text(bytes: Buffer): string {
+        try {
+            return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        } catch (caught: unknown) {
+            throw new Error('The MCP program printed output that is not UTF-8 text.', {
+                cause: caught,
+            });
+        }
+    }
+
+    /**
+     * A stdio MCP program may write only JSON-RPC messages to its output.
+     *
+     * @remarks
+     * A batch file without `@echo off`, a banner or a log line on stdout breaks the protocol. The failure quotes
+     * the start of that line so the user can see what the program printed.
+     */
+    static #parse(line: string): unknown {
+        try {
+            return JSON.parse(line);
+        } catch (caught: unknown) {
+            const shown: string = line.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim();
+            throw new Error(
+                'The MCP program printed text that is not a JSON-RPC message: "' +
+                    (shown.length > 80 ? shown.slice(0, 79) + '…' : shown) +
+                    '"',
+                { cause: caught },
+            );
+        }
+    }
+
+    /** Read new output and keep a bounded tail of the program's error output and its exit status. */
+    async #read(): Promise<HostProcessSnapshot> {
+        const output: HostProcessSnapshot = await this.workspace.output(
+            this.processId,
+            this.#stdout,
+            this.#stderr,
+            16384,
+        );
+        this.#stdout = output.stdout.nextOffset;
+        this.#stderr = output.stderr.nextOffset;
+        if (output.stderr.bytes.length > 0) {
+            const errors: Buffer = Buffer.concat([this.#errors, output.stderr.bytes]);
+            this.#errors = errors.subarray(
+                Math.max(0, errors.length - ConnectorMcpCheckStdio.#stderrBytes),
+            );
+        }
+        if (!output.running) {
+            this.#ended = output.treeRunning !== true;
+            this.#launchFailed = output.failure === HostProcessFailure.Launch;
+            this.#exitCode = output.exitCode;
+            this.#signal = output.signal;
+        }
+        return output;
     }
 
     public async [Symbol.asyncDispose](): Promise<void> {

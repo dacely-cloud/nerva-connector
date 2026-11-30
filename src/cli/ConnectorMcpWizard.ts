@@ -10,6 +10,7 @@ import {
     type ConnectorMcpImport,
 } from '../runtime/ConnectorMcpCatalog.js';
 import { ConnectorMcpCheck, type ConnectorMcpCheckResult } from '../host/ConnectorMcpCheck.js';
+import { ConnectorMcpCheckFailure } from '../host/ConnectorMcpCheckFailure.js';
 import type { HostMcpInputRecord } from '../host/HostMcpInputStore.js';
 import { ConnectorMcpOAuthPrompts, ConnectorMcpOAuthResult } from './ConnectorMcpOAuthPrompts.js';
 import { ConnectorMcpInputPrompts } from './ConnectorMcpInputPrompts.js';
@@ -20,6 +21,7 @@ import {
     ConnectorPromptKind,
     ConnectorPromptTone,
     type ConnectorPromptChoice,
+    type ConnectorPromptDetail,
     type ConnectorPromptResult,
 } from './ConnectorPromptTypes.js';
 
@@ -43,6 +45,8 @@ interface ConnectorMcpEdit {
 interface McpCheckStatus {
     readonly config: string;
     readonly result: ConnectorMcpCheckResult | null;
+    /** Why the last check failed; null when it succeeded. */
+    readonly failure: ConnectorMcpCheckFailure | null;
 }
 
 /** Console manager. Changes persist locally, and diagnostics never call an MCP tool. */
@@ -192,15 +196,20 @@ export class ConnectorMcpWizard {
             },
         ];
         while (!questions.signal.aborted) {
-            const checked: ConnectorMcpCheckResult | null | undefined =
-                this.#checks.get(id)?.result;
+            const status: McpCheckStatus | undefined = this.#checks.get(id);
+            const checked: ConnectorMcpCheckResult | null | undefined = status?.result;
+            const failure: ConnectorMcpCheckFailure | null = this.#current(id, server)
+                ? (status?.failure ?? null)
+                : null;
             questions.show({
                 context: 'MCP',
                 title: id,
                 description: [
-                    this.#status(id, server),
+                    failure === null
+                        ? this.#status(id, server)
+                        : 'Connection failed: ' + failure.message,
                     ...(authNotice === null ? [] : [authNotice]),
-                    ...(checked === null
+                    ...(failure !== null
                         ? [
                               endpoint === null || disabled
                                   ? 'Check the URL, command or credentials and try again.'
@@ -210,14 +219,31 @@ export class ConnectorMcpWizard {
                           ]
                         : []),
                 ],
-                ...(checked == null
+                ...(checked == null && failure === null
                     ? {}
                     : {
                           details: [
-                              {
-                                  label: 'Last checked',
-                                  value: new Date(checked.checkedAt).toLocaleTimeString(),
-                              },
+                              ...(checked == null
+                                  ? []
+                                  : [
+                                        {
+                                            label: 'Last checked',
+                                            value: new Date(checked.checkedAt).toLocaleTimeString(),
+                                        },
+                                    ]),
+                              ...(failure === null
+                                  ? []
+                                  : failure.details
+                                        .slice(-5)
+                                        .map(
+                                            (
+                                                line: string,
+                                                index: number,
+                                            ): ConnectorPromptDetail => ({
+                                                label: index === 0 ? 'Program output' : '',
+                                                value: line,
+                                            }),
+                                        )),
                           ],
                       }),
             });
@@ -445,20 +471,37 @@ export class ConnectorMcpWizard {
                 tone: ConnectorPromptTone.Neutral,
             },
         });
-        const checking: Promise<ConnectorMcpCheckResult | null> =
-            (async (): Promise<ConnectorMcpCheckResult | null> => {
-                try {
-                    return await ConnectorMcpCheck.run(
+        const checking: Promise<McpCheckStatus> = (async (): Promise<McpCheckStatus> => {
+            const config: string = JSON.stringify(server);
+            try {
+                return {
+                    config,
+                    result: await ConnectorMcpCheck.run(
                         store.directory,
                         ConnectorMcpCatalog.forCheck(server),
                         signal,
-                    );
-                } catch {
-                    return null;
-                } finally {
-                    release.abort();
-                }
-            })();
+                    ),
+                    failure: null,
+                };
+            } catch (caught: unknown) {
+                return {
+                    config,
+                    result: null,
+                    failure:
+                        caught instanceof ConnectorMcpCheckFailure
+                            ? caught
+                            : new ConnectorMcpCheckFailure(
+                                  caught instanceof Error && caught.message !== ''
+                                      ? caught.message
+                                      : 'The MCP check failed.',
+                                  [],
+                                  { cause: caught },
+                              ),
+                };
+            } finally {
+                release.abort();
+            }
+        })();
         try {
             const result: ConnectorPromptResult = await questions.wait(
                 {
@@ -473,9 +516,9 @@ export class ConnectorMcpWizard {
                 active.abort();
             }
         } finally {
-            const result: ConnectorMcpCheckResult | null = await checking;
+            const checked: McpCheckStatus = await checking;
             if (!signal.aborted) {
-                this.#checks.set(id, { config: JSON.stringify(server), result });
+                this.#checks.set(id, checked);
             }
         }
     }
@@ -485,13 +528,18 @@ export class ConnectorMcpWizard {
             return 'Disabled';
         }
         const checked: McpCheckStatus | undefined = this.#checks.get(id);
-        if (checked === undefined || checked.config !== JSON.stringify(server)) {
+        if (checked === undefined || !this.#current(id, server)) {
             return 'Not tested';
         }
         if (checked.result === null) {
             return 'Connection failed';
         }
         return `Working (${checked.result.tools.toString()} ${checked.result.tools === 1 ? 'tool' : 'tools'})`;
+    }
+
+    /** A stored check describes only the exact configuration it ran with. */
+    #current(id: string, server: HostJsonObject): boolean {
+        return this.#checks.get(id)?.config === JSON.stringify(server);
     }
 
     #disabled(server: HostJsonObject): boolean {

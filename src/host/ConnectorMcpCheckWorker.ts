@@ -57,9 +57,9 @@ export class ConnectorMcpCheckWorker {
                 );
                 process.send?.({ ok: true, result });
             }
-        } catch {
+        } catch (caught: unknown) {
             if (process.connected) {
-                process.send?.({ ok: false });
+                process.send?.({ ok: false, error: this.#reason(caught) });
             }
         } finally {
             await requests.return?.();
@@ -67,6 +67,29 @@ export class ConnectorMcpCheckWorker {
                 process.disconnect?.();
             }
         }
+    }
+
+    /** One bounded line naming the failure and, for a socket error, its system code. */
+    static #reason(caught: unknown): string {
+        if (!(caught instanceof Error)) {
+            return 'The MCP connection check failed.';
+        }
+        const cause: unknown = caught.cause;
+        const code: unknown = cause instanceof Error ? Reflect.get(cause, 'code') : undefined;
+        const text: string = (
+            caught.message +
+            (cause instanceof Error && cause.message !== '' && cause.message !== caught.message
+                ? ': ' + cause.message
+                : '') +
+            (typeof code === 'string' && !caught.message.includes(code) ? ' (' + code + ')' : '')
+        )
+            .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+            .trim();
+        return text === ''
+            ? 'The MCP connection check failed.'
+            : text.length > 300
+              ? text.slice(0, 299) + '…'
+              : text;
     }
 
     static #object(raw: unknown): HostJsonObject {
