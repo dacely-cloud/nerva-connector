@@ -4,8 +4,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import {
+    IdentityLengths,
     SignaturePurpose,
     SignatureSuite,
 } from 'nerva-connector-protocol/identity/IdentityFormat.js';
@@ -27,6 +28,10 @@ import type { ConnectorActivitySink } from '../../src/runtime/ConnectorActivity.
 import type { ConnectorConnectionLog } from '../../src/runtime/ConnectorConnectionLog.js';
 import { ConnectorSessionFixture } from './ConnectorSessionFixture.js';
 import { ProtectedFiles } from '../../src/local/ProtectedFiles.js';
+import {
+    ConnectorDirectoryPurpose,
+    ConnectorPrivateDirectory,
+} from '../../src/runtime/ConnectorPrivateDirectory.js';
 import { WindowsStateOwner } from '../../src/windows/WindowsStateOwner.js';
 import {
     WindowsStateOperation,
@@ -104,23 +109,38 @@ export class ConnectorHostFixture implements AsyncDisposable {
 
     /** The CLI approval test reads actual protected generated key/config files through its normal loader. */
     public async persist(): Promise<void> {
+        await using owner: ConnectorPrivateDirectory = await ConnectorPrivateDirectory.open(
+            this.directory,
+            ConnectorDirectoryPurpose.Installation,
+        );
         const secret: Buffer = this.peer.device.encode();
         try {
-            await writeFile(this.identity.settings.privateKeyFile, secret, { mode: 0o600 });
+            await owner.write(
+                basename(this.identity.settings.privateKeyFile),
+                secret,
+                IdentityLengths.privateRecord,
+                true,
+            );
         } finally {
             secret.fill(0);
         }
-        await writeFile(
-            this.identity.settings.authorityPublicKeyFile,
-            JSON.stringify({
-                suite: SignatureSuite.MlDsa44Ed25519,
-                publicKey: this.peer.authority.publicKey,
-            }),
-            { mode: 0o600 },
+        await owner.write(
+            basename(this.identity.settings.authorityPublicKeyFile),
+            Buffer.from(
+                JSON.stringify({
+                    suite: SignatureSuite.MlDsa44Ed25519,
+                    publicKey: this.peer.authority.publicKey,
+                }),
+            ),
+            16384,
+            true,
         );
-        await writeFile(this.identity.configurationFile, JSON.stringify(this.identity.settings), {
-            mode: 0o600,
-        });
+        await owner.write(
+            basename(this.identity.configurationFile),
+            Buffer.from(JSON.stringify(this.identity.settings)),
+            16384,
+            true,
+        );
     }
     /** Keep every opened owner in fixture cleanup, including after a negative assertion fails. */
     public async open(
