@@ -712,6 +712,76 @@ it.each([200, 400, 401])(
     },
 );
 
+it.each([false, true])(
+    'uses an SSE endpoint for a plain URL and preserves an explicit HTTP transport (explicit: %s)',
+    async (explicit: boolean): Promise<void> => {
+        let stream: ServerResponse | undefined;
+        const requests: string[] = [];
+        await using http: Server = createServer(
+            async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+                try {
+                    if (request.method === 'GET') {
+                        requests.push('open stream');
+                        stream = response.writeHead(200, { 'content-type': 'text/event-stream' });
+                        stream.write('event: endpoint\ndata: /messages\n\n');
+                        return;
+                    }
+                    const frame: HostMcpRequest = await readRequest(request);
+                    requests.push(`${request.url ?? ''}: ${frame.method}`);
+                    if (request.url !== '/messages') {
+                        response.writeHead(405).end();
+                        return;
+                    }
+                    response.writeHead(202).end();
+                    if (frame.id !== undefined) {
+                        const result =
+                            frame.method === 'initialize'
+                                ? { protocolVersion: '2025-06-18', capabilities: { tools: {} } }
+                                : { tools: [{ name: 'inspect' }] };
+                        stream?.write(
+                            `data: ${JSON.stringify({ jsonrpc: '2.0', id: frame.id, result })}\n\n`,
+                        );
+                    }
+                } catch (error: unknown) {
+                    response.destroy(error instanceof Error ? error : undefined);
+                }
+            },
+        );
+        http.listen(0, '127.0.0.1');
+        await once(http, 'listening');
+        const address: string | AddressInfo | null = http.address();
+        if (address === null || typeof address === 'string') {
+            throw new Error('Missing fixture address');
+        }
+        try {
+            const result: ReturnType<typeof ConnectorMcpCheck.run> = ConnectorMcpCheck.run(
+                process.cwd(),
+                {
+                    url: `http://127.0.0.1:${address.port.toString()}/rpc`,
+                    ...(explicit ? { transport: 'http' } : {}),
+                },
+                AbortSignal.timeout(5000),
+            );
+            if (explicit) {
+                await expect(result).rejects.toThrow();
+                expect(requests).toEqual(['/rpc: server/discover', '/rpc: initialize']);
+            } else {
+                await expect(result).resolves.toMatchObject({ tools: 1 });
+                expect(requests).toEqual([
+                    '/rpc: server/discover',
+                    '/rpc: initialize',
+                    'open stream',
+                    '/messages: initialize',
+                    '/messages: notifications/initialized',
+                    '/messages: tools/list',
+                ]);
+            }
+        } finally {
+            stream?.end();
+        }
+    },
+);
+
 it.skipIf(process.platform === 'win32').each(['modern', 'exit', 'ignore'])(
     'checks the %s stdio peer without calling tools',
     async (mode: string): Promise<void> => {

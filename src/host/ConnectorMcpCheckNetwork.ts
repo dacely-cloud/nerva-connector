@@ -29,13 +29,15 @@ export class ConnectorMcpCheckNetwork implements HostMcpDiagnosticPeer {
     #events: AsyncGenerator<ConnectorMcpCheckEvent> | null = null;
     #target: URL;
     readonly #stop: AbortController = new AbortController();
+    readonly #allowLegacySseFallback: boolean;
     public readonly url: URL;
     public readonly headers: Headers;
 
-    private constructor(url: URL, headers: Headers) {
+    private constructor(url: URL, headers: Headers, allowLegacySseFallback: boolean) {
         this.url = url;
         this.headers = headers;
         this.#target = url;
+        this.#allowLegacySseFallback = allowLegacySseFallback;
     }
 
     public static async connect(
@@ -82,7 +84,13 @@ export class ConnectorMcpCheckNetwork implements HostMcpDiagnosticPeer {
                 await import('./HostMcpOAuth.ts');
             headers.set('authorization', await new HostMcpOAuth(target).authorization(signal));
         }
-        const peer: ConnectorMcpCheckNetwork = new ConnectorMcpCheckNetwork(target, headers);
+        const peer: ConnectorMcpCheckNetwork = new ConnectorMcpCheckNetwork(
+            target,
+            headers,
+            (server['transport'] === null || server['transport'] === undefined) &&
+                server['type'] === undefined &&
+                server['oauth'] !== true,
+        );
         if (server['type'] === 'sse' || server['transport'] === 'sse') {
             try {
                 await peer.#openEventStream(signal);
@@ -102,28 +110,30 @@ export class ConnectorMcpCheckNetwork implements HostMcpDiagnosticPeer {
             redirect: 'error',
             signal: AbortSignal.any([signal, this.#stop.signal]),
         });
+        if (
+            reply.ok &&
+            reply.headers.get('content-type')?.split(';')[0]?.trim() !== 'text/event-stream'
+        ) {
+            await reply.body?.cancel();
+            throw new Error('The MCP endpoint did not provide an SSE stream.');
+        }
         this.#events = ConnectorMcpCheckNetwork.#receiveEvents(
             ConnectorMcpCheckNetwork.#body(reply),
         );
-        for (;;) {
-            const event: IteratorResult<ConnectorMcpCheckEvent> = await this.#events.next();
-            if (event.done === true) {
-                throw new Error('The MCP event stream closed before sending its endpoint.');
-            }
-            if (event.value.type === 'endpoint') {
-                const target: URL = new URL(event.value.data, this.url);
-                if (
-                    target.origin !== this.url.origin ||
-                    target.username ||
-                    target.password ||
-                    target.hash
-                ) {
-                    throw new Error('The MCP event stream changed its origin.');
-                }
-                this.#target = target;
-                return;
-            }
+        const event: IteratorResult<ConnectorMcpCheckEvent> = await this.#events.next();
+        if (event.done === true || event.value.type !== 'endpoint') {
+            throw new Error('The MCP event stream must advertise its POST endpoint first.');
         }
+        const target: URL = new URL(event.value.data, this.url);
+        if (
+            target.origin !== this.url.origin ||
+            target.username ||
+            target.password ||
+            target.hash
+        ) {
+            throw new Error('The MCP event stream changed its origin.');
+        }
+        this.#target = target;
     }
 
     public async send(
@@ -162,7 +172,23 @@ export class ConnectorMcpCheckNetwork implements HostMcpDiagnosticPeer {
             id !== undefined &&
             [400, 404, 405, 415].includes(reply.status)
         ) {
-            return await ConnectorMcpCheckNetwork.#rejectedDiscovery(reply, id);
+            return await ConnectorMcpCheckNetwork.#rejectedHandshake(reply, id);
+        }
+        if (
+            this.#allowLegacySseFallback &&
+            this.#session === null &&
+            stream === null &&
+            !modern &&
+            message['method'] === 'initialize' &&
+            id !== undefined &&
+            [400, 404, 405].includes(reply.status)
+        ) {
+            const rejected: unknown = await ConnectorMcpCheckNetwork.#rejectedHandshake(reply, id);
+            if (rejected !== null) {
+                return rejected;
+            }
+            await this.#openEventStream(signal);
+            return await this.send(message, signal, version);
         }
         if (!reply.ok || id === undefined || stream !== null) {
             await reply.body?.cancel();
@@ -193,18 +219,23 @@ export class ConnectorMcpCheckNetwork implements HostMcpDiagnosticPeer {
         return result;
     }
 
-    /** Legacy HTTP handlers can reject discovery at HTTP level. Preserve explicit modern RPC errors. */
-    static async #rejectedDiscovery(reply: Response, id: HostJsonValue): Promise<unknown> {
-        if (
-            reply.status !== 400 ||
-            reply.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/json'
-        ) {
+    /** Preserve protocol-level errors when an HTTP endpoint rejects the handshake. */
+    static async #rejectedHandshake(reply: Response, id: HostJsonValue): Promise<unknown> {
+        if (reply.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/json') {
             await reply.body?.cancel();
             return null;
         }
         try {
             const result: unknown = await this.#json(reply, true);
-            return HostMcpProtocol.matches(result, id) ? result : null;
+            if (
+                HostMcpProtocol.matches(result, id) &&
+                typeof result === 'object' &&
+                result !== null &&
+                Object.hasOwn(result, 'error')
+            ) {
+                return result;
+            }
+            return null;
         } catch (error: unknown) {
             if (error instanceof SyntaxError) {
                 return null;
