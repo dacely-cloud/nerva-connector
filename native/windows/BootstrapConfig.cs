@@ -28,6 +28,7 @@ public static partial class NexaConnectorStateOwner
         internal string Command;
         internal string Destination;
         internal string Offline;
+        internal string Workspace;
         internal string Control;
         internal CancellationToken Cancellation;
         internal long Issued;
@@ -60,7 +61,11 @@ public static partial class NexaConnectorStateOwner
         }
         BootstrapConfig result = new BootstrapConfig();
         result.Control = BootstrapText(config, "control");
-        if (result.Control != "none" && result.Control != "stdin-v1")
+        if (
+            result.Control != "none"
+            && result.Control != "stdin-v1"
+            && result.Control != "stdin-mcp-v1"
+        )
         {
             throw new Failure("invalid");
         }
@@ -180,6 +185,27 @@ public static partial class NexaConnectorStateOwner
         }
         object[] arguments =
             new BootstrapJson(BootstrapText(config, "argumentsJson")).Read() as object[];
+        if (result.Control == "stdin-mcp-v1")
+        {
+            if (
+                arguments == null
+                || (arguments.Length != 4 && arguments.Length != 6)
+                || (arguments[0] as string) != "host-mcp"
+                || (arguments[1] as string) != "--full-computer-access"
+                || (arguments[2] as string) != "--directory"
+                || (arguments.Length == 6 && (arguments[4] as string) != "--installation")
+            )
+            {
+                throw new Failure("invalid");
+            }
+            result.Command = "host-mcp";
+            result.Workspace = Canonical(arguments[3] as string);
+            if (arguments.Length == 6)
+            {
+                result.Destination = Canonical(arguments[5] as string);
+            }
+            return result;
+        }
         if (
             arguments == null
             || arguments.Length < 1

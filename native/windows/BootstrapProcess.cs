@@ -26,7 +26,8 @@ internal static partial class NexaConnectorBootstrapProcess
         string[] arguments,
         string directory,
         bool interactive,
-        CancellationToken cancellation = default(CancellationToken)
+        CancellationToken cancellation = default(CancellationToken),
+        bool inheritInput = false
     )
     {
         if (
@@ -89,15 +90,17 @@ internal static partial class NexaConnectorBootstrapProcess
                 Length = Marshal.SizeOf(typeof(SecurityAttributes)),
                 Inherit = true,
             };
-            input = CreateFileW(
-                interactive ? "CONIN$" : "NUL",
-                interactive ? 0xC0000000U : 0x80000000U,
-                3,
-                ref security,
-                3,
-                0,
-                IntPtr.Zero
-            );
+            input = inheritInput
+                ? DuplicateStandard(-10)
+                : CreateFileW(
+                    interactive ? "CONIN$" : "NUL",
+                    interactive ? 0xC0000000U : 0x80000000U,
+                    3,
+                    ref security,
+                    3,
+                    0,
+                    IntPtr.Zero
+                );
             if (input == null || input.IsInvalid)
             {
                 throw Invalid();

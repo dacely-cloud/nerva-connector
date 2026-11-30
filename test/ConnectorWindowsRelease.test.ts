@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile, readdir, mkdir, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -21,6 +21,79 @@ import { ConnectorReleaseInstallation } from '../src/install/ConnectorReleaseIns
 import { ConnectorWindowsBootstrap } from '../src/install/ConnectorWindowsBootstrap.js';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
 import { ConnectorReleaseFixture } from './support/ConnectorReleaseFixture.js';
+
+it.skipIf(process.platform !== 'linux')(
+    'the Windows npm launcher separates its pinned bootstrap header from pipelined MCP bytes and EOF',
+    async (): Promise<void> => {
+        await using fixture: ConnectorReleaseFixture = await ConnectorReleaseFixture.create(
+            false,
+            undefined,
+            ConnectorReleasePlatform.Windows,
+        );
+        const helper: Buffer = Buffer.alloc(512);
+        const executable: string = join(fixture.directory, 'nerva-connector-bootstrap.exe');
+        await writeFile(executable, helper, { mode: 0o700 });
+        const launcher: string = join(fixture.directory, 'launcher.cjs');
+        await writeFile(
+            launcher,
+            ConnectorWindowsBootstrap.launcher(
+                ConnectorWindowsBootstrap.configuration(
+                    fixture.release,
+                    fixture.key.publicKey,
+                    'https://downloads.example.com/windows/',
+                ),
+                {
+                    bytes: helper.length,
+                    sha256: createHash('sha256').update(helper).digest('hex'),
+                    sourceSha256: 'a'.repeat(64),
+                },
+                '0.1.0',
+            ),
+        );
+        const argv: readonly string[] = [
+            'host-mcp',
+            '--full-computer-access',
+            '--directory',
+            'C:\\Users\\MCP Example\\Tasks',
+        ];
+        const nativeFixture: string = [
+            'let header="", configured=false;',
+            'process.stdin.setEncoding("utf8");',
+            'process.stdin.on("data", part => { if (configured) { process.stdout.write(part); return; } header+=part; const newline=header.indexOf("\\n"); if(newline<0)return; const config=JSON.parse(header.slice(0,newline));',
+            'if(config.control!=="stdin-mcp-v1" || config.argumentsJson!==' +
+                JSON.stringify(JSON.stringify(argv)) +
+                ') throw Error("Unexpected bootstrap configuration");',
+            'configured=true; process.stdout.write(header.slice(newline+1)); });',
+            'process.stdin.on("end",()=>{if(!configured)process.exitCode=2;});',
+        ].join('');
+        const harness: string = [
+            'const cp=require("node:child_process"),realSpawn=cp.spawn;',
+            'cp.spawn=(file,args,options)=>realSpawn(process.execPath,["-e",' +
+                JSON.stringify(nativeFixture) +
+                '],options);',
+            'Object.defineProperty(process,"platform",{value:"win32"});',
+            'process.argv=[process.execPath,' +
+                JSON.stringify(launcher) +
+                ',"connector",...' +
+                JSON.stringify(argv) +
+                '];',
+            'require(' + JSON.stringify(launcher) + ');',
+        ].join('');
+        const input: string =
+            '{"jsonrpc":"2.0","id":1,"method":"server/discover"}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"display":"€"}}\n';
+        const result: SpawnSyncReturns<string> = spawnSync(process.execPath, ['-e', harness], {
+            input,
+            encoding: 'utf8',
+            timeout: 5000,
+            maxBuffer: 8192,
+            env: { ...process.env, NODE_OPTIONS: '' },
+        });
+        expect(result.error).toBeUndefined();
+        expect(result.status).toBe(0);
+        expect(result.stdout).toBe(input);
+        expect(result.stderr).toBe('');
+    },
+);
 
 it.skipIf(process.platform !== 'linux')(
     'the generated npm launcher keeps its private control pipe open, sends cancellation and waits for the owned child to finish',

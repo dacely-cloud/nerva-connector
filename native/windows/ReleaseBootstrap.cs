@@ -39,7 +39,7 @@ public static partial class NexaConnectorStateOwner
         {
             throw new Failure("invalid");
         }
-        BootstrapConfig config = ValidateBootstrapConfig(ReadLine());
+        BootstrapConfig config = ValidateBootstrapConfig(ReadBootstrapHeader());
         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
         if (config.Control == "none" && Console.In.Peek() != -1)
         {
@@ -95,6 +95,34 @@ public static partial class NexaConnectorStateOwner
             CancelBootstrap(stop);
             stop.Dispose();
         }
+    }
+
+    // MCP frames can follow the bootstrap header in the same pipe write. Leave them on stdin for
+    // the verified child by consuming exactly the header and newline, without Console.In buffering.
+    internal static string ReadBootstrapHeader()
+    {
+        using (Stream input = Console.OpenStandardInput())
+        using (MemoryStream header = new MemoryStream())
+        {
+            byte[] next = new byte[1];
+            while (input.Read(next, 0, next.Length) != 0)
+            {
+                if (next[0] == 10)
+                {
+                    return new UTF8Encoding(false, true).GetString(
+                        header.GetBuffer(),
+                        0,
+                        checked((int)header.Length)
+                    );
+                }
+                if (header.Length >= 262144)
+                {
+                    throw new Failure("limit");
+                }
+                header.WriteByte(next[0]);
+            }
+        }
+        throw new Failure("invalid");
     }
 
     private static void CancelBootstrap(CancellationTokenSource stop)
@@ -176,7 +204,7 @@ public static partial class NexaConnectorStateOwner
             }
             if (
                 Array.IndexOf(
-                    new string[] { "status", "run", "logout", "renew-pairing" },
+                    new string[] { "status", "run", "logout", "renew-pairing", "host-mcp" },
                     config.Command
                 ) >= 0
             )

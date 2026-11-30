@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
+import { HostMcpRevision } from '../src/host/HostMcpProtocol.js';
 
 /** Bounded executable observation includes the real protocol stdout and separate diagnostics. */
 interface HostCliResult {
@@ -16,9 +17,12 @@ interface HostCliResult {
 
 /** Launch the shipped CLI, close its protocol input and join all owned resources. */
 async function run(args: readonly string[], input: string): Promise<HostCliResult> {
+    const launcher: string | undefined = process.env['NERVA_HOST_MCP_TEST_LAUNCHER'];
     const child: ChildProcessWithoutNullStreams = spawn(
-        process.execPath,
-        [resolve('build/nerva-connector.mjs'), 'connector', ...args],
+        launcher ?? process.execPath,
+        launcher === undefined
+            ? [resolve('build/nerva-connector.mjs'), 'connector', ...args]
+            : args,
         {
             stdio: ['pipe', 'pipe', 'pipe'],
             env: { ...process.env, NODE_OPTIONS: '' },
@@ -159,5 +163,67 @@ it('the built standalone MCP serves portable file operations with exact bytes an
         expect(responses[3]).toMatchObject({ id: 4, result: { isError: true } });
     } finally {
         await rm(directory, { force: true, recursive: true });
+    }
+});
+
+it('the standalone MCP door serves modern discovery and a real host tool before any initialization', async (): Promise<void> => {
+    const directory: string = await mkdtemp(join(tmpdir(), 'nerva-host-mcp-modern-'));
+    try {
+        const metadata = {
+            [HostMcpRevision.Version]: HostMcpRevision.Modern,
+            [HostMcpRevision.ClientCapabilities]: {},
+        } as const;
+        const frames: readonly string[] = [
+            JSON.stringify({
+                jsonrpc: '2.0',
+                id: 1,
+                method: 'server/discover',
+                params: { _meta: metadata },
+            }),
+            JSON.stringify({
+                jsonrpc: '2.0',
+                id: 2,
+                method: 'tools/list',
+                params: { _meta: metadata },
+            }),
+            JSON.stringify({
+                jsonrpc: '2.0',
+                id: 3,
+                method: 'tools/call',
+                params: {
+                    _meta: metadata,
+                    name: 'file_write',
+                    arguments: { path: 'write.txt', data: '€', encoding: 'utf8', mode: 'create' },
+                },
+            }),
+        ];
+        const result: HostCliResult = await run(
+            ['host-mcp', '--full-computer-access', '--directory', directory],
+            frames.join('\n') + '\n',
+        );
+        expect(result.code).toBe(0);
+        const responses: readonly unknown[] = result.stdout
+            .trim()
+            .split('\n')
+            .map((line: string): unknown => JSON.parse(line));
+        expect(responses).toHaveLength(3);
+        expect(responses[0]).toMatchObject({
+            id: 1,
+            result: { resultType: 'complete', supportedVersions: HostMcpRevision.Supported },
+        });
+        expect(responses[1]).toMatchObject({
+            id: 2,
+            result: {
+                resultType: 'complete',
+                tools: expect.arrayContaining([expect.objectContaining({ name: 'file_write' })]),
+            },
+        });
+        expect(responses[2]).toMatchObject({
+            id: 3,
+            result: { resultType: 'complete', isError: false },
+        });
+        expect(await readFile(join(directory, 'write.txt'), 'utf8')).toBe('€');
+    } finally {
+        await rm(directory, { recursive: true, force: true });
     }
 });

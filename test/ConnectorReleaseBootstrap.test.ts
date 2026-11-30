@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
@@ -34,10 +34,85 @@ import {
 } from '../src/install/ConnectorRelease.js';
 import { ConnectorReleaseCodec } from '../src/install/ConnectorReleaseCodec.js';
 import { createHash } from 'node:crypto';
+import { ConnectorNpmLauncher } from '../src/install/ConnectorNpmLauncher.js';
 
 /** The release preparation script of this checkout. */
 const prepareRelease: string = fileURLToPath(
     new URL('../script/prepare-release.ts', import.meta.url),
+);
+
+it.skipIf(process.platform !== 'linux' || process.arch !== 'x64')(
+    'the signed Linux npm launcher keeps host MCP stdin and stdout transparent',
+    async (): Promise<void> => {
+        await using fixture: ConnectorReleaseFixture = await ConnectorReleaseFixture.create();
+        const installed: string = join(fixture.directory, 'installed');
+        const workspace: string = join(fixture.directory, 'space in path');
+        const launcher: string = join(fixture.directory, 'launcher.sh');
+        const runtime: Buffer = Buffer.from('#!/bin/sh\nprintf "%s\\n" "$@" >&2\nexec cat\n');
+        const manifest: ConnectorReleaseManifest = {
+            ...fixture.release.manifest,
+            artifacts: fixture.release.manifest.artifacts.map(
+                (artifact: ConnectorReleaseArtifact): ConnectorReleaseArtifact =>
+                    artifact.name === ConnectorReleaseFile.Runtime
+                        ? {
+                              ...artifact,
+                              sizeBytes: BigInt(runtime.length),
+                              sha256: createHash('sha256').update(runtime).digest('hex'),
+                          }
+                        : artifact,
+            ),
+        };
+        const release: ConnectorSignedRelease = {
+            manifest,
+            signature: fixture.key.sign(
+                SignaturePurpose.Release,
+                ConnectorReleaseCodec.payload(manifest),
+            ),
+        };
+        await fixture.publish(release);
+        await mkdir(installed, { mode: 0o700 });
+        await mkdir(workspace, { mode: 0o700 });
+        await writeFile(join(installed, 'ready.json'), '{}', { mode: 0o600 });
+        await writeFile(join(installed, 'node'), runtime, { mode: 0o700 });
+        for (const leaf of ['release.json', 'nerva-connector.mjs']) {
+            await copyFile(join(fixture.directory, 'assets', leaf), join(installed, leaf));
+        }
+        await copyFile(
+            join(fixture.directory, 'release-public.json'),
+            join(installed, 'release-public.json'),
+        );
+        const installer: string = await readFile(join(fixture.directory, 'install.sh'), 'utf8');
+        await writeFile(
+            launcher,
+            ConnectorNpmLauncher.create(release, fixture.key.publicKey, installer, '0.1.0'),
+            { mode: 0o700 },
+        );
+        const input: string = '{"jsonrpc":"2.0","id":1,"method":"server/discover"}\n';
+        const result: SpawnSyncReturns<string> = spawnSync(
+            '/bin/sh',
+            [
+                launcher,
+                'connector',
+                'host-mcp',
+                '--full-computer-access',
+                '--directory',
+                workspace,
+                '--installation',
+                installed,
+            ],
+            { input, encoding: 'utf8', timeout: 5000, maxBuffer: 8192 },
+        );
+        expect(result.error).toBeUndefined();
+        expect(result.status).toBe(0);
+        expect(result.stdout).toBe(input);
+        expect(result.stderr.trimEnd().split('\n')).toEqual([
+            join(installed, 'nerva-connector.mjs'),
+            'host-mcp',
+            '--full-computer-access',
+            '--directory',
+            workspace,
+        ]);
+    },
 );
 
 it.skipIf(process.platform !== 'linux')(

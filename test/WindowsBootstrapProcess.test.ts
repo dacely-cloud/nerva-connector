@@ -2,13 +2,51 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { ConnectorWindowsSources } from '../script/ConnectorWindowsSources.ts';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
+import { ConnectorWindowsCompiler } from '../script/ConnectorWindowsCompiler.ts';
+
+it.skipIf(process.platform !== 'win32')(
+    'the native bootstrap hands the remaining pipelined MCP bytes and EOF to the launched child',
+    async (): Promise<void> => {
+        const directory: string = await mkdtemp(join(tmpdir(), 'nerva-bootstrap-stdio-'));
+        try {
+            const executable: string = join(directory, 'stdio.exe');
+            await ConnectorWindowsCompiler.compile({
+                sources: [
+                    ...ConnectorWindowsSources.bootstrap,
+                    resolve('test/support/WindowsBootstrapStdioFixture.cs'),
+                ],
+                entrypoint: 'WindowsBootstrapStdioFixture',
+                destination: executable,
+            });
+            const payload: string = '{"jsonrpc":"2.0","id":"€","method":"server/discover"}\n';
+            const result: SpawnSyncReturns<string> = spawnSync(
+                executable,
+                [process.execPath, directory],
+                {
+                    input: '{"header":"€"}\n' + payload,
+                    encoding: 'utf8',
+                    timeout: 15000,
+                    maxBuffer: 8192,
+                    windowsHide: true,
+                },
+            );
+            expect(result.error).toBeUndefined();
+            expect(result.status).toBe(0);
+            expect(result.stdout).toBe(payload);
+            expect(result.stderr).toBe('');
+        } finally {
+            await rm(directory, { recursive: true, force: true });
+        }
+    },
+    60000,
+);
 
 it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/mcs'))(
     'the C#5 bootstrap launcher preserves argument quoting and bounds its sanitized child environment without Windows APIs',

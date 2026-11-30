@@ -23,6 +23,10 @@ class HostMcpGrant implements HostWorkspaceAuthorization {
 
 /** Local MCP entrypoint requires a visible full-computer grant on every launch. */
 export class HostMcpCommand {
+    /** Installation-independent stdio entry point and arguments. */
+    public static readonly usage: string =
+        'host-mcp --full-computer-access --directory <absolute directory>';
+
     /** No listen socket, stored permission change, pairing change or implicit cloud grant is created. */
     public static async run(args: readonly string[], signal: AbortSignal): Promise<void> {
         if (
@@ -32,9 +36,7 @@ export class HostMcpCommand {
             args[2] !== '--directory' ||
             args[3] === undefined
         ) {
-            throw new Error(
-                'Use nexa connector host-mcp --full-computer-access --directory <absolute directory>',
-            );
+            throw new Error('Use nexa connector ' + HostMcpCommand.usage);
         }
         const windowsLauncher: string | undefined =
             process.platform === 'win32' ? await HostWindowsBuild.verifiedExecutable() : undefined;
@@ -43,9 +45,7 @@ export class HostMcpCommand {
             authorization: new HostMcpGrant(signal),
             ...(windowsLauncher === undefined ? {} : { windowsLauncher }),
         });
-        process.stderr.write(
-            'Full-computer MCP access is active for this stdio session with your OS user permissions.\n',
-        );
+        process.stderr.write('Full-computer MCP access is active.\n');
         await new HostMcpServer(
             new HostMcpWorkspaceTools(
                 workspace,

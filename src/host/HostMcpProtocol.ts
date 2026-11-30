@@ -25,6 +25,16 @@ export interface HostMcpTools {
     call(name: string, argumentsValue: HostJsonObject): Promise<string>;
 }
 
+/** MCP revisions and namespaced fields used by both stateless and handshake-era clients. */
+export const HostMcpRevision = {
+    Modern: '2026-07-28',
+    Handshake: '2025-11-25',
+    Supported: ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'],
+    Version: 'io.modelcontextprotocol/protocolVersion',
+    ClientCapabilities: 'io.modelcontextprotocol/clientCapabilities',
+    ServerInfo: 'io.modelcontextprotocol/serverInfo',
+} as const;
+
 /** One validated JSON-RPC request or notification. */
 export interface HostMcpRequest {
     readonly id: string | number | null;
@@ -35,10 +45,17 @@ export interface HostMcpRequest {
 
 /** Strict JSON-RPC admission before dispatching any computer operation. */
 export class HostMcpProtocol {
-    /** Current implementation supports one explicit protocol version. */
-    public static readonly version: string = '2025-11-25';
+    /** Default version for initialize clients that have not requested a supported legacy version. */
+    public static readonly version: string = HostMcpRevision.Handshake;
     /** Bound frames before decoding or allocating a parsed request tree. */
     public static readonly maximumBytes: number = 262144;
+
+    public static legacyVersion(requested: string): string {
+        const supported: readonly string[] = HostMcpRevision.Supported;
+        return requested !== HostMcpRevision.Modern && supported.includes(requested)
+            ? requested
+            : HostMcpProtocol.version;
+    }
 
     /** Validate message identity, method, and complete JSON arguments at the untrusted boundary. */
     public static request(raw: unknown): HostMcpRequest {

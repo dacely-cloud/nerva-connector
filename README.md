@@ -23,7 +23,7 @@
 <br/>
 <br/>
 
-[Install](#install) · [First start](#first-start) · [Development & deployment](DEPLOYMENT.md)
+[Install](#install) · [First start](#first-start) · [MCP](#mcp) · [Development & deployment](DEPLOYMENT.md)
 
 </div>
 
@@ -141,6 +141,47 @@ Type `/` to open the menu:
 | `/pair`         | Link the computer, if it is not linked              |
 | `/logout`       | Unlink this computer from your account              |
 | `/quit`         | Close the connector                                 |
+
+## MCP
+
+### Use an MCP server on a paired computer from Nexa
+
+1. Install the server on the computer that runs Nerva Connector. Link the computer and enable **Full computer** in the connector.
+2. In Nexa chat, ask **“Select my connector `<computer name>` and add this MCP configuration.”** Paste the server's `mcpServers` JSON with its `command`, `args`, and any `cwd` and `env` it needs. The copied command and paths are for the selected computer.
+3. Ask Nexa to list the server's tools and make a read-only call to confirm it works. If you use two computers, repeat setup on each one. Name the computer whenever you ask Nexa to call an MCP tool.
+
+For Roblox Studio, open Studio on the paired Windows or Mac computer and enable Studio as an MCP server under **Assistant → Manage MCP Servers**. Copy the configuration for that computer from the [Roblox Studio MCP guide](https://create.roblox.com/docs/studio/mcp). On Linux, use an MCP server with a Linux executable, or select a Windows or Mac connector to use Studio remotely.
+
+### Use Nerva Connector as an MCP server in another client
+
+Add this stdio entry to the MCP client on the computer you want to control. Set `command` to the absolute path to the executable and `--directory` to your working folder. The explicit access flag grants the client this OS user's computer access for the lifetime of the process.
+
+```json
+{
+    "mcpServers": {
+        "nerva_connector": {
+            "command": "nexa",
+            "args": [
+                "connector",
+                "host-mcp",
+                "--full-computer-access",
+                "--directory",
+                "/absolute/work/folder"
+            ]
+        }
+    }
+}
+```
+
+For an npm installation, use the installed connector's `nexa` launcher from that package. For the desktop installer, use the following command and arguments:
+
+| Platform | `command`                                                                  | `args`                                                                                                                                          |
+| -------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux    | `~/.local/lib/nerva-connector/nerva-connector`                             | `host-mcp --full-computer-access --directory /absolute/work/folder`                                                                             |
+| macOS    | `/Applications/Nerva Connector.app/Contents/Resources/app/nerva-connector` | `host-mcp --full-computer-access --directory /absolute/work/folder`                                                                             |
+| Windows  | `node.exe` in the Nerva Connector installation folder                      | Absolute path to the adjacent `nerva-connector.mjs`, then `host-mcp --full-computer-access --directory` and the absolute Windows working folder |
+
+Expand `~` and environment variables to absolute paths in JSON. Enter each argument as its own array item, including paths containing spaces. Start the MCP client and use its tool list to confirm the connection. The connector serves tools over MCP `2026-07-28` and supports the earlier `initialize` handshake for existing clients.
 
 ## Update
 

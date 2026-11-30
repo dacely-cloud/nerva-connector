@@ -16,20 +16,26 @@ public static partial class NexaConnectorStateOwner
         {
             List<SafeFileHandle> pins = BootstrapPins(owner, directory, config);
             bool interactive = config.Command == "connect" || config.Command == "pair";
+            bool mcp = config.Command == "host-mcp";
+            string script = directory + "\\nerva-connector.mjs";
             try
             {
                 return NexaConnectorBootstrapProcess.Run(
                     directory + "\\node.exe",
-                    new string[]
-                    {
-                        directory + "\\nerva-connector.mjs",
-                        config.Command,
-                        "--installation",
-                        directory,
-                    },
+                    mcp
+                        ? new string[]
+                        {
+                            script,
+                            config.Command,
+                            "--full-computer-access",
+                            "--directory",
+                            config.Workspace,
+                        }
+                        : new string[] { script, config.Command, "--installation", directory },
                     directory,
                     interactive,
-                    config.Cancellation
+                    config.Cancellation,
+                    mcp
                 );
             }
             finally

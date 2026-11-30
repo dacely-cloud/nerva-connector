@@ -44,6 +44,8 @@ jobs:
             - run: npm run build
             - name: Exercise Windows state discovery and legacy storage
               run: npx vitest run test/WindowsStateExecutable.test.ts
+            - name: Exercise standalone and packaged MCP stdio on Windows
+              run: npx vitest run test/HostMcpCli.test.ts test/WindowsBootstrapProcess.test.ts
             - name: Exercise native custom installation directory policy
               run: npx vitest run test/WindowsInstaller.test.ts -t "custom installation directories"
             - name: Qualify native screen encoding, physical input and manual updates

@@ -6,6 +6,7 @@ import { expect, it } from 'vitest';
 import { HostMcpServer } from '../src/host/HostMcpServer.js';
 import {
     HostMcpProtocol,
+    HostMcpRevision,
     type HostJsonObject,
     type HostMcpTools,
     type HostMcpTool,
@@ -91,6 +92,88 @@ it('negotiates MCP once and dispatches tools only after initialized notification
         id: 3,
         result: { content: [{ type: 'text', text: '{"value":"ok"}' }], isError: false },
     });
+    expect(tools.calls).toEqual(['probe']);
+});
+
+it('serves per-request discovery, tools and protocol errors without a legacy handshake', async (): Promise<void> => {
+    const tools: McpToolsFixture = new McpToolsFixture();
+    const metadata: HostJsonObject = {
+        [HostMcpRevision.Version]: HostMcpRevision.Modern,
+        [HostMcpRevision.ClientCapabilities]: {},
+    };
+    const result: string = await run(
+        [
+            JSON.stringify({
+                jsonrpc: '2.0',
+                id: 1,
+                method: 'server/discover',
+                params: { _meta: metadata },
+            }),
+            JSON.stringify({
+                jsonrpc: '2.0',
+                id: 2,
+                method: 'tools/list',
+                params: { _meta: metadata },
+            }),
+            JSON.stringify({
+                jsonrpc: '2.0',
+                id: 3,
+                method: 'tools/call',
+                params: { _meta: metadata, name: 'probe', arguments: { text: '€' } },
+            }),
+            JSON.stringify({
+                jsonrpc: '2.0',
+                id: 4,
+                method: 'tools/call',
+                params: {
+                    _meta: { ...metadata, [HostMcpRevision.Version]: '2099-01-01' },
+                    name: 'probe',
+                },
+            }),
+            JSON.stringify({
+                jsonrpc: '2.0',
+                id: 5,
+                method: 'tools/call',
+                params: {
+                    _meta: { [HostMcpRevision.Version]: HostMcpRevision.Modern },
+                    name: 'probe',
+                },
+            }),
+        ],
+        tools,
+    );
+    const replies: readonly unknown[] = result
+        .trim()
+        .split('\n')
+        .map((line: string): unknown => JSON.parse(line));
+    expect(replies).toMatchObject([
+        {
+            id: 1,
+            result: {
+                resultType: 'complete',
+                supportedVersions: HostMcpRevision.Supported,
+                capabilities: { tools: {} },
+                _meta: { [HostMcpRevision.ServerInfo]: { name: 'nerva-connector-host' } },
+            },
+        },
+        { id: 2, result: { resultType: 'complete', tools: [{ name: 'probe' }] } },
+        {
+            id: 3,
+            result: {
+                resultType: 'complete',
+                content: [{ type: 'text', text: '{"text":"€"}' }],
+                isError: false,
+            },
+        },
+        {
+            id: 4,
+            error: {
+                code: -32022,
+                data: { supported: HostMcpRevision.Supported, requested: '2099-01-01' },
+            },
+        },
+        { id: 5, error: { code: -32602 } },
+    ]);
     expect(tools.calls).toEqual(['probe']);
 });
 
