@@ -100,6 +100,9 @@ internal sealed partial class NexaConnectorHostJob : IDisposable
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateJobObjectW(IntPtr attributes, string name);
 
+    [DllImport("kernel32.dll")]
+    private static extern void SetLastError(uint error);
+
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetInformationJobObject(

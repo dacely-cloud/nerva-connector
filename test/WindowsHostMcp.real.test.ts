@@ -2,8 +2,21 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { expect, it } from 'vitest';
-import { realpath } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+    McpStdioLaunch,
+    type McpStdioFields,
+} from 'nerva-connector-protocol/protocol/McpStdioLaunch.js';
 import { ConnectorMcpCheck } from '../src/host/ConnectorMcpCheck.js';
+import { HostWindowsBuild } from '../src/host/HostWindowsBuild.js';
+import { HostWorkspace } from '../src/host/HostWorkspace.js';
+import type {
+    HostProcessRequest,
+    HostProcessSnapshot,
+    HostWorkspaceOptions,
+} from '../src/host/HostWorkspaceTypes.js';
 import { ConnectorMcpCatalog } from '../src/runtime/ConnectorMcpCatalog.js';
 import {
     HostMcpProtocol,
@@ -33,6 +46,7 @@ async function exercise(
 ): Promise<void> {
     const originalLocal: string | undefined = process.env['LOCALAPPDATA'];
     await using fixture: WindowsHostMcp = await WindowsHostMcp.create(launch, arguments_);
+    let conflictingServer: HostJsonObject | undefined;
     if (
         launch === WindowsHostMcpLaunch.RobloxPublished ||
         launch === WindowsHostMcpLaunch.RobloxCommand
@@ -42,20 +56,24 @@ async function exercise(
                 mcpServers: {
                     Roblox_Studio: {
                         ...(launch === WindowsHostMcpLaunch.RobloxPublished
-                            ? WindowsHostMcp.robloxPublished
-                            : WindowsHostMcp.robloxCommand),
+                            ? WindowsHostMcp.robloxCommand
+                            : WindowsHostMcp.robloxPublished),
                         env: fixture.studioEnvironment,
                     },
                 },
             }),
         );
-        const server: HostJsonObject | undefined = servers['Roblox_Studio'];
-        if (server === undefined) {
+        conflictingServer = servers['Roblox_Studio'];
+        if (conflictingServer === undefined) {
             throw new Error('Missing imported Roblox Studio server');
         }
         await expect(
-            ConnectorMcpCheck.run(fixture.directory, server, new AbortController().signal),
-        ).resolves.toMatchObject({ tools: 1 });
+            ConnectorMcpCheck.run(
+                fixture.robloxDirectory,
+                conflictingServer,
+                new AbortController().signal,
+            ),
+        ).rejects.toThrow('This MCP server already has a connection');
     }
     const initialized: HostJsonObject = await fixture.request(WindowsHostMcpMethod.Initialize, {
         protocolVersion: HostMcpProtocol.version,
@@ -110,6 +128,15 @@ async function exercise(
     });
     expect(fixture.starts).toBe(1);
     await fixture.release();
+    if (conflictingServer !== undefined) {
+        await expect(
+            ConnectorMcpCheck.run(
+                fixture.directory,
+                conflictingServer,
+                new AbortController().signal,
+            ),
+        ).resolves.toMatchObject({ tools: 1 });
+    }
     expect(process.env['LOCALAPPDATA']).toBe(originalLocal);
 }
 
@@ -121,6 +148,73 @@ nativeMcp(
 nativeMcp(
     'actual Windows published Roblox Studio JSON passes the Connector check and retains stdio',
     (): Promise<void> => exercise(WindowsHostMcpLaunch.RobloxPublished, []),
+    60000,
+);
+nativeMcp(
+    'actual Windows admits only one concurrent stdio launch and lets the other owner start after release',
+    async (): Promise<void> => {
+        const directory: string = await mkdtemp(join(tmpdir(), 'nerva-win-mcp-admission-'));
+        try {
+            const options: HostWorkspaceOptions = {
+                directory,
+                authorization: { authorize: (): Promise<void> => Promise.resolve() },
+                windowsLauncher: await HostWindowsBuild.verifiedExecutable(),
+            };
+            await using first: HostWorkspace = await HostWorkspace.create(options);
+            await using second: HostWorkspace = await HostWorkspace.create(options);
+            const launch: McpStdioFields = McpStdioLaunch.deviceEnvelope(
+                {
+                    command: process.execPath,
+                    args: [
+                        '-e',
+                        "require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {detached: true, stdio: 'ignore', windowsHide: true}).unref()",
+                    ],
+                    cwd: null,
+                    env: {},
+                },
+                directory,
+            );
+            const input: HostProcessRequest = {
+                executable: launch.command,
+                arguments: launch.args,
+                directory: launch.cwd,
+                environment: launch.env,
+                shell: null,
+                command: null,
+                timeoutMs: 30000,
+            };
+            const [a, b]: readonly [
+                PromiseSettledResult<HostProcessSnapshot>,
+                PromiseSettledResult<HostProcessSnapshot>,
+            ] = await Promise.allSettled([first.start(input), second.start(input)]);
+            const admitted: PromiseSettledResult<HostProcessSnapshot> =
+                a.status === 'fulfilled' ? a : b;
+            const refused: PromiseSettledResult<HostProcessSnapshot> =
+                a.status === 'fulfilled' ? b : a;
+            if (admitted.status !== 'fulfilled' || refused.status !== 'rejected') {
+                throw new Error('Expected one native MCP launch and one refusal');
+            }
+            expect(refused.reason).toMatchObject({ code: 'already-exists', definitive: true });
+            const owner: HostWorkspace = a.status === 'fulfilled' ? first : second;
+            const next: HostWorkspace = a.status === 'fulfilled' ? second : first;
+            const id: string = admitted.value.processId;
+            await expect
+                .poll((): Promise<HostProcessSnapshot> => owner.output(id, 0n, 0n, 1024), {
+                    timeout: 10000,
+                })
+                .toMatchObject({ running: false, treeRunning: true, exitCode: 0 });
+            await expect(next.start(input)).rejects.toMatchObject({
+                code: 'already-exists',
+                definitive: true,
+            });
+            await owner.release(id);
+            const reopened: HostProcessSnapshot = await next.start(input);
+            expect(reopened.processId).not.toBe(id);
+            await next.release(reopened.processId);
+        } finally {
+            await rm(directory, { recursive: true, force: true });
+        }
+    },
     60000,
 );
 nativeMcp(

@@ -55,7 +55,7 @@ it('requires the complete finite Windows report and every actual workspace, envi
     expect(WindowsRuntimeQualification.read(report(), 'win32')).toEqual({
         platform: 'win32',
         suites: 11,
-        passed: 48,
+        passed: 49,
         skipped: 0,
     });
     expect((): void => {

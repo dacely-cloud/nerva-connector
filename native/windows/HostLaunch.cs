@@ -16,12 +16,12 @@ public static partial class NexaConnectorHostProcess
 {
     private sealed class HostLaunch : IDisposable
     {
-        private readonly NexaConnectorHostJob job = new NexaConnectorHostJob();
+        private NexaConnectorHostJob job;
         private HostOutputPump stdout;
         private HostOutputPump stderr;
         internal bool RootCreated
         {
-            get { return job.RootCreated; }
+            get { return job != null && job.RootCreated; }
         }
         internal long StdoutBytes
         {
@@ -37,17 +37,21 @@ public static partial class NexaConnectorHostProcess
         }
         internal bool TreeRunning
         {
-            get { return job.TreeRunning; }
+            get { return job != null && job.TreeRunning; }
         }
 
         internal bool TryRootExit(out uint exit)
         {
-            return job.TryRootExit(out exit);
+            exit = 0;
+            return job != null && job.TryRootExit(out exit);
         }
 
         internal void StopAndJoin()
         {
-            job.StopAndJoin();
+            if (job != null)
+            {
+                job.StopAndJoin();
+            }
         }
 
         internal void WaitOutput(int milliseconds)
@@ -84,7 +88,7 @@ public static partial class NexaConnectorHostProcess
                 >(json);
                 if (
                     launch == null
-                    || launch.Count != 3
+                    || launch.Count != (launch.ContainsKey("mcpEnvironmentKey") ? 4 : 3)
                     || !launch.ContainsKey("executable")
                     || !launch.ContainsKey("arguments")
                     || !launch.ContainsKey("windowsVerbatimArguments")
@@ -121,6 +125,7 @@ public static partial class NexaConnectorHostProcess
                     arguments[index] = argument;
                 }
                 bool verbatim = (bool)launch["windowsVerbatimArguments"];
+                string mcpEnvironmentKey = NexaConnectorHostMcpJob.EnvironmentKey(launch);
                 string applicationName = null;
                 StringBuilder command;
                 string batch = verbatim
@@ -153,6 +158,14 @@ public static partial class NexaConnectorHostProcess
                 {
                     throw new InvalidOperationException("launch-length");
                 }
+                string jobName = NexaConnectorHostMcpJob.Name(
+                    mcpEnvironmentKey,
+                    command,
+                    batch,
+                    executable,
+                    arguments
+                );
+                job = new NexaConnectorHostJob(jobName);
                 IntPtr self = GetCurrentProcess();
                 if (!DuplicateHandle(self, GetStdHandle(-10), self, out input, 0, true, 2))
                 {
@@ -215,7 +228,10 @@ public static partial class NexaConnectorHostProcess
 
         public void Dispose()
         {
-            job.Dispose();
+            if (job != null)
+            {
+                job.Dispose();
+            }
             if (stdout != null)
             {
                 stdout.Dispose();
