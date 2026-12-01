@@ -549,6 +549,17 @@ export class ConnectorClientHost implements AsyncDisposable {
                 );
             }
             const argumentsValue: HostJsonObject = ConnectorClientHost.#arguments(argumentsJson);
+            if (
+                permit.request.toolName === ConnectorHostTool.ProcessWrite &&
+                argumentsValue['awaitOutputMs'] !== undefined &&
+                !this.grant.profile.tools.includes(ConnectorHostTool.ProcessRead)
+            ) {
+                throw new HostOperationError(
+                    ConnectorHostErrorCode.AdmissionDenied,
+                    'Waiting for output on process_write also requires process_read access',
+                    true,
+                );
+            }
             const resultJson: string =
                 permit.request.toolName === ConnectorHostTool.ComputerInfo &&
                 ConnectorHostLogs.requested(argumentsValue) &&

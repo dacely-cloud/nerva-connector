@@ -156,6 +156,85 @@ it('host commands preserve cwd, environment, binary input, exit status and retai
     );
 });
 
+it('waited reads wake on new bytes, exit and the deadline without consuming output', async (): Promise<void> => {
+    await using fixture: HostWorkspaceFixture = await HostWorkspaceFixture.create();
+    const started: HostProcessSnapshot = await fixture.host.start(
+        command("process.stdin.on('data', b => process.stdout.write(b))"),
+    );
+    const signal: AbortSignal = AbortSignal.timeout(5000);
+    const pending: Promise<HostProcessSnapshot> = fixture.host.awaitOutput(
+        started.processId,
+        0n,
+        0n,
+        100,
+        1000,
+        signal,
+    );
+    await fixture.host.input(started.processId, Buffer.from('chunk'), false);
+    expect((await pending).stdout.bytes.toString()).toBe('chunk');
+    expect(
+        (await fixture.host.output(started.processId, 0n, 0n, 100)).stdout.bytes.toString(),
+    ).toBe('chunk');
+
+    const before: number = performance.now();
+    const empty: HostProcessSnapshot = await fixture.host.awaitOutput(
+        started.processId,
+        5n,
+        0n,
+        100,
+        25,
+        signal,
+    );
+    expect(performance.now() - before).toBeGreaterThanOrEqual(20);
+    expect(empty.running).toBe(true);
+    expect(empty.stdout.bytes.length).toBe(0);
+
+    const exiting: Promise<HostProcessSnapshot> = fixture.host.awaitOutput(
+        started.processId,
+        5n,
+        0n,
+        100,
+        1000,
+        signal,
+    );
+    await fixture.host.input(started.processId, Buffer.alloc(0), true);
+    expect((await exiting).running).toBe(false);
+});
+
+it('a waited write returns the complete stdout line and validates its cursors before sending input', async (): Promise<void> => {
+    await using fixture: HostWorkspaceFixture = await HostWorkspaceFixture.create();
+    const started: HostProcessSnapshot = await fixture.host.start(
+        command(
+            "process.stdin.on('data', b => { process.stdout.write(b); setTimeout(() => process.stdout.write(' done\\n'), 40); })",
+        ),
+    );
+    const signal: AbortSignal = AbortSignal.timeout(5000);
+    await expect(
+        fixture.host.inputWithOutput(
+            started.processId,
+            Buffer.from('invalid'),
+            false,
+            1n,
+            0n,
+            100,
+            1000,
+            signal,
+        ),
+    ).rejects.toThrow('Invalid host output offset');
+    const response: HostProcessSnapshot = await fixture.host.inputWithOutput(
+        started.processId,
+        Buffer.from('reply'),
+        false,
+        0n,
+        0n,
+        100,
+        1000,
+        signal,
+    );
+    expect(response.stdout.bytes.toString()).toBe('reply done\n');
+    expect(response.stdout.nextOffset).toBe(11n);
+});
+
 it.skipIf(process.platform === 'win32')(
     'bash commands can use host programs and working-directory files',
     async (): Promise<void> => {

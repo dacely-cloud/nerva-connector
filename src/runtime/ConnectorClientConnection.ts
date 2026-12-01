@@ -10,6 +10,7 @@ import type { ConnectorHostServerFrame } from '../protocol/ConnectorTransport.js
 import type { ExecutionDeliveryLink } from '../execution/ExecutionDeliveryLink.js';
 import { SystemInfo } from '../system/SystemInfo.js';
 import type { SystemSpecification } from 'nerva-connector-protocol/system/SystemSpecification.js';
+import { ConnectorHostCapability } from 'nerva-connector-protocol/system/ConnectorHostCapability.js';
 import type { McpServerSummary } from 'nerva-connector-protocol/system/McpServerSummary.js';
 import { ConnectorClientSession } from './ConnectorClientSession.js';
 import type {
@@ -597,7 +598,13 @@ export class ConnectorClientConnection {
             const mcpServers: readonly McpServerSummary[] | null =
                 (await this.host?.mcpServers()) ?? null;
             const specification: SystemSpecification =
-                mcpServers === null ? system : { ...system, mcpServers };
+                this.host?.grant.profile.enabled === true
+                    ? {
+                          ...system,
+                          hostCapabilities: [ConnectorHostCapability.ProcessOutputWait],
+                          ...(mcpServers === null ? {} : { mcpServers }),
+                      }
+                    : system;
             if (
                 !signal.aborted &&
                 !this.#pendingHandshake &&

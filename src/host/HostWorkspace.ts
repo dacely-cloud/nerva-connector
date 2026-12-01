@@ -6,7 +6,10 @@ import { randomUUID } from 'node:crypto';
 import { stat, realpath } from 'node:fs/promises';
 import { HostDesktop } from './HostDesktop.js';
 import { HostOperationError } from './HostOperationError.js';
-import { ConnectorHostErrorCode } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
+import {
+    ConnectorHostErrorCode,
+    ConnectorHostLimits,
+} from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import { McpStdioLaunch } from 'nerva-connector-protocol/protocol/McpStdioLaunch.js';
 import { HostMcpStdioLaunch } from './HostMcpStdioLaunch.js';
 import {
@@ -567,6 +570,108 @@ export class HostWorkspace implements AsyncDisposable {
             (process: HostProcess): Promise<HostProcessSnapshot> =>
                 Promise.resolve(process.snapshot(stdoutOffset, stderrOffset, maximum)),
         );
+    }
+
+    /**
+     * Output past the offsets, waiting up to `waitMs` until some exists, the process ends, or the wait runs out.
+     */
+    public async awaitOutput(
+        processId: string,
+        stdoutOffset: bigint,
+        stderrOffset: bigint,
+        maximum: number,
+        waitMs: number,
+        signal: AbortSignal,
+    ): Promise<HostProcessSnapshot> {
+        HostWorkspaceValidation.count(waitMs, 0, ConnectorHostLimits.outputWaitMs);
+        return await this.#process(
+            HostOperation.Output,
+            processId,
+            (process: HostProcess): Promise<HostProcessSnapshot> =>
+                this.#waitForOutput(
+                    process,
+                    stdoutOffset,
+                    stderrOffset,
+                    maximum,
+                    waitMs,
+                    false,
+                    signal,
+                ),
+        );
+    }
+
+    /** Checks both permissions and cursors before writing, then waits for a stdout line, exit or deadline. */
+    public async inputWithOutput(
+        processId: string,
+        bytes: Buffer,
+        end: boolean,
+        stdoutOffset: bigint,
+        stderrOffset: bigint,
+        maximum: number,
+        waitMs: number,
+        signal: AbortSignal,
+    ): Promise<HostProcessSnapshot> {
+        HostWorkspaceValidation.count(waitMs, 0, ConnectorHostLimits.outputWaitMs);
+        HostWorkspaceValidation.count(maximum, 1, HostWorkspaceLimits.chunkBytes);
+        return await this.#process(
+            HostOperation.Output,
+            processId,
+            (): Promise<HostProcessSnapshot> =>
+                this.#process(
+                    HostOperation.Input,
+                    processId,
+                    async (process: HostProcess): Promise<HostProcessSnapshot> => {
+                        signal.throwIfAborted();
+                        process.snapshot(stdoutOffset, stderrOffset, 1);
+                        await process.input(bytes, end);
+                        return await this.#waitForOutput(
+                            process,
+                            stdoutOffset,
+                            stderrOffset,
+                            maximum,
+                            waitMs,
+                            true,
+                            signal,
+                        );
+                    },
+                ),
+        );
+    }
+
+    async #waitForOutput(
+        process: HostProcess,
+        stdoutOffset: bigint,
+        stderrOffset: bigint,
+        maximum: number,
+        waitMs: number,
+        line: boolean,
+        signal: AbortSignal,
+    ): Promise<HostProcessSnapshot> {
+        const deadline: number = performance.now() + waitMs;
+        for (;;) {
+            const revision: bigint | null = process.changes.closed ? null : process.changes.current;
+            const snapshot: HostProcessSnapshot = process.snapshot(
+                stdoutOffset,
+                stderrOffset,
+                maximum,
+            );
+            const left: number = Math.ceil(deadline - performance.now());
+            if (
+                revision === null ||
+                left < 1 ||
+                !snapshot.running ||
+                snapshot.stdout.truncated ||
+                snapshot.stderr.truncated ||
+                snapshot.stdout.bytes.length === maximum ||
+                snapshot.stderr.bytes.length === maximum ||
+                (line
+                    ? snapshot.stdout.bytes.includes(10)
+                    : snapshot.stdout.bytes.length + snapshot.stderr.bytes.length > 0)
+            ) {
+                return snapshot;
+            }
+            await process.changes.wait(revision, signal, left);
+        }
     }
 
     /** Piped binary input supports persistent command and stdio MCP sessions. */

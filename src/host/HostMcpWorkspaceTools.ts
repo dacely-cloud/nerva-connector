@@ -340,16 +340,36 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                 );
             case ConnectorHostTool.ProcessRead:
                 return this.#snapshot(
-                    await host.output(
+                    await host.awaitOutput(
                         args.text('processId'),
                         args.optionalDecimal('stdoutOffset', 0n),
                         args.optionalDecimal('stderrOffset', 0n),
                         this.#maximumBytes(args),
+                        args.optionalInteger('waitMs', 0),
+                        this.signal,
                     ),
                 );
-            case ConnectorHostTool.ProcessWrite:
-                await host.input(args.text('processId'), this.#input(args), args.boolean('end'));
-                return '{"accepted":true}';
+            case ConnectorHostTool.ProcessWrite: {
+                const id: string = args.text('processId');
+                const bytes: Buffer = this.#input(args);
+                const end: boolean = args.boolean('end');
+                const waitMs: number = args.optionalInteger('awaitOutputMs', -1);
+                if (waitMs < 0) {
+                    await host.input(id, bytes, end);
+                    return '{"accepted":true}';
+                }
+                const output: HostProcessSnapshot = await host.inputWithOutput(
+                    id,
+                    bytes,
+                    end,
+                    args.optionalDecimal('stdoutOffset', 0n),
+                    args.optionalDecimal('stderrOffset', 0n),
+                    this.#maximumBytes(args),
+                    waitMs,
+                    this.signal,
+                );
+                return `{"accepted":true,"output":${this.#snapshot(output)}}`;
+            }
             case ConnectorHostTool.ProcessStop:
                 await host.stop(args.text('processId'));
                 return '{"stopped":true}';
