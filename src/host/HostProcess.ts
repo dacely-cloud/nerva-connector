@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { HostProcessOutputState } from './HostProcessOutputState.js';
 import { HostReadRevision } from './HostReadRevision.js';
 import { HostProcessReportCodec, type HostProcessReport } from './HostProcessReport.js';
@@ -59,7 +58,6 @@ export class HostProcess implements AsyncDisposable {
         windowsLauncher: string | undefined,
         channel: HostWindowsProcessChannel | null,
         expired: (process: HostProcess) => void,
-        mcpStdio: boolean,
     ) {
         this.#channel = channel;
         this.#timeoutMs = request.timeoutMs;
@@ -76,14 +74,8 @@ export class HostProcess implements AsyncDisposable {
                 );
             }
             executable = windowsLauncher;
-            const message: HostProcessLaunchOptions = mcpStdio
-                ? {
-                      ...launch,
-                      mcpEnvironmentKey: HostProcess.#mcpEnvironmentKey(request),
-                  }
-                : launch;
             arguments_ = [
-                Buffer.from(JSON.stringify(message)).toString('base64'),
+                Buffer.from(JSON.stringify(launch)).toString('base64'),
                 channel.path,
                 channel.token,
             ];
@@ -195,30 +187,6 @@ export class HostProcess implements AsyncDisposable {
         }
     }
 
-    /** Identify the configured environment without exposing it in the broker's argument vector. */
-    static #mcpEnvironmentKey(request: HostProcessRequest): string {
-        return createHash('sha256')
-            .update(
-                JSON.stringify([
-                    Object.entries(request.environment)
-                        .map(([key, value]: [string, string]): [string, string] => [
-                            key.toUpperCase(),
-                            value,
-                        ])
-                        .sort(([left]: [string, string], [right]: [string, string]): number =>
-                            left < right ? -1 : left > right ? 1 : 0,
-                        ),
-                    request.unsetEnvironment
-                        ?.map((key: string): string => key.toUpperCase())
-                        .sort() ?? [],
-                    request.inheritEnvironment
-                        ?.map((key: string): string => key.toUpperCase())
-                        .sort() ?? null,
-                ]),
-            )
-            .digest('hex');
-    }
-
     /** Restrict the worker as well as its child, without applying caller overrides to the POSIX worker. */
     static #inheritedEnvironment(
         names: readonly string[],
@@ -247,7 +215,6 @@ export class HostProcess implements AsyncDisposable {
         windowsLauncher: string | undefined,
         expired: (process: HostProcess) => void = (): void => undefined,
         created: (process: HostProcess) => void = (): void => undefined,
-        mcpStdio: boolean = false,
     ): Promise<HostProcess> {
         const launch: HostProcessLaunchOptions = HostProcessLaunch.prepare(request);
         let owner: HostProcess | null = null;
@@ -310,7 +277,6 @@ export class HostProcess implements AsyncDisposable {
                 windowsLauncher,
                 channel,
                 expired,
-                mcpStdio,
             );
             created(owner);
             if (process.platform === 'win32') {

@@ -44,7 +44,7 @@ it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/mcs'))(
                 execFile,
             )('/usr/bin/mono', [executable], options);
             const lines: readonly string[] = output.stdout.toString().trim().split(/\r?\n/u);
-            expect(lines).toHaveLength(30);
+            expect(lines).toHaveLength(28);
             const reasons: string[] = [];
             for (const line of lines) {
                 const raw: unknown = JSON.parse(line);
@@ -62,7 +62,6 @@ it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/mcs'))(
                     'CreateProcess: Win32 error 2',
                     'canceled',
                     'batch-command: Win32 error 87',
-                    'This MCP server already has a connection. Close it in the client or conversation that opened it before retrying.',
                     'launch-contract',
                     'MissingMethodException: Method not found: `System.String[] System.String.Split(Char, System.StringSplitOptions)`.',
                     'IOException (HRESULT 0x80131620)',

@@ -46,7 +46,7 @@ async function exercise(
 ): Promise<void> {
     const originalLocal: string | undefined = process.env['LOCALAPPDATA'];
     await using fixture: WindowsHostMcp = await WindowsHostMcp.create(launch, arguments_);
-    let conflictingServer: HostJsonObject | undefined;
+    let parallelServer: HostJsonObject | undefined;
     if (
         launch === WindowsHostMcpLaunch.RobloxPublished ||
         launch === WindowsHostMcpLaunch.RobloxCommand
@@ -73,17 +73,17 @@ async function exercise(
                 },
             }),
         );
-        conflictingServer = servers['Roblox_Studio'];
-        if (conflictingServer === undefined) {
+        parallelServer = servers['Roblox_Studio'];
+        if (parallelServer === undefined) {
             throw new Error('Missing imported Roblox Studio server');
         }
         await expect(
             ConnectorMcpCheck.run(
                 fixture.robloxDirectory,
-                conflictingServer,
+                parallelServer,
                 new AbortController().signal,
             ),
-        ).rejects.toThrow('This MCP server already has a connection');
+        ).resolves.toMatchObject({ tools: 1 });
     }
     const initialized: HostJsonObject = await fixture.request(WindowsHostMcpMethod.Initialize, {
         protocolVersion: HostMcpProtocol.version,
@@ -138,13 +138,9 @@ async function exercise(
     });
     expect(fixture.starts).toBe(1);
     await fixture.release();
-    if (conflictingServer !== undefined) {
+    if (parallelServer !== undefined) {
         await expect(
-            ConnectorMcpCheck.run(
-                fixture.directory,
-                conflictingServer,
-                new AbortController().signal,
-            ),
+            ConnectorMcpCheck.run(fixture.directory, parallelServer, new AbortController().signal),
         ).resolves.toMatchObject({ tools: 1 });
     }
     expect(process.env['LOCALAPPDATA']).toBe(originalLocal);
@@ -161,9 +157,9 @@ nativeMcp(
     60000,
 );
 nativeMcp(
-    'actual Windows admits only one concurrent stdio launch and lets the other owner start after release',
+    'actual Windows allows concurrent stdio owners and stops only the selected process tree',
     async (): Promise<void> => {
-        const directory: string = await mkdtemp(join(tmpdir(), 'nerva-win-mcp-admission-'));
+        const directory: string = await mkdtemp(join(tmpdir(), 'nerva-win-mcp-owners-'));
         try {
             const options: HostWorkspaceOptions = {
                 directory,
@@ -193,34 +189,33 @@ nativeMcp(
                 command: null,
                 timeoutMs: 30000,
             };
-            const [a, b]: readonly [
-                PromiseSettledResult<HostProcessSnapshot>,
-                PromiseSettledResult<HostProcessSnapshot>,
-            ] = await Promise.allSettled([first.start(input), second.start(input)]);
-            const admitted: PromiseSettledResult<HostProcessSnapshot> =
-                a.status === 'fulfilled' ? a : b;
-            const refused: PromiseSettledResult<HostProcessSnapshot> =
-                a.status === 'fulfilled' ? b : a;
-            if (admitted.status !== 'fulfilled' || refused.status !== 'rejected') {
-                throw new Error('Expected one native MCP launch and one refusal');
+            const [a, b]: readonly [HostProcessSnapshot, HostProcessSnapshot] = await Promise.all([
+                first.start(input),
+                second.start(input),
+            ]);
+            expect(a.processId).not.toBe(b.processId);
+            for (const [owner, id] of [
+                [first, a.processId],
+                [second, b.processId],
+            ] as const) {
+                await expect
+                    .poll((): Promise<HostProcessSnapshot> => owner.output(id, 0n, 0n, 1024), {
+                        timeout: 10000,
+                    })
+                    .toMatchObject({ running: false, treeRunning: true, exitCode: 0 });
             }
-            expect(refused.reason).toMatchObject({ code: 'already-exists', definitive: true });
-            const owner: HostWorkspace = a.status === 'fulfilled' ? first : second;
-            const next: HostWorkspace = a.status === 'fulfilled' ? second : first;
-            const id: string = admitted.value.processId;
-            await expect
-                .poll((): Promise<HostProcessSnapshot> => owner.output(id, 0n, 0n, 1024), {
-                    timeout: 10000,
-                })
-                .toMatchObject({ running: false, treeRunning: true, exitCode: 0 });
-            await expect(next.start(input)).rejects.toMatchObject({
-                code: 'already-exists',
-                definitive: true,
+            await first.stop(a.processId);
+            expect(await first.output(a.processId, 0n, 0n, 1024)).toMatchObject({
+                treeRunning: false,
             });
-            await owner.release(id);
-            const reopened: HostProcessSnapshot = await next.start(input);
-            expect(reopened.processId).not.toBe(id);
-            await next.release(reopened.processId);
+            expect(await second.output(b.processId, 0n, 0n, 1024)).toMatchObject({
+                treeRunning: true,
+            });
+            const reopened: HostProcessSnapshot = await first.start(input);
+            expect(reopened.processId).not.toBe(a.processId);
+            await first.release(a.processId);
+            await first.release(reopened.processId);
+            await second.release(b.processId);
         } finally {
             await rm(directory, { recursive: true, force: true });
         }

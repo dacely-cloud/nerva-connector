@@ -69,7 +69,7 @@ export class WindowsRuntimeQualification {
         'WindowsHostMcp.real.test.ts': [
             'actual Windows cmd.exe standard MCP config preserves environment, persistent stdio and verified Job EOF release',
             'actual Windows published Roblox Studio JSON passes the Connector check and retains stdio',
-            'actual Windows admits only one concurrent stdio launch and lets the other owner start after release',
+            'actual Windows allows concurrent stdio owners and stops only the selected process tree',
             'actual Windows resolves a vendor-neutral environment batch path without treating spaces or ampersands as syntax',
             'actual Windows explicit batch MCP path keeps structured arguments and native Job ownership',
             'actual Windows PATH and PATHEXT resolve a vendor MCP shim without changing structured arguments',

@@ -18,8 +18,6 @@ internal sealed class NexaConnectorHostJobUnconfirmedException : Exception
 /// <summary>A failed CreateProcess preserves its immediate Win32 code; only a separate empty-job observation proves rejection.</summary>
 internal sealed class NexaConnectorHostCreateException : InvalidOperationException
 {
-    internal const uint AlreadyExists = 183;
-    internal const string McpAdmissionStep = "mcp-job";
     internal readonly uint NativeError;
 
     /// <summary>The fixed launch step that refused creation: CreateProcess itself or a preceding command check.</summary>
@@ -34,12 +32,7 @@ internal sealed class NexaConnectorHostCreateException : InvalidOperationExcepti
 
     internal string ErrorCode
     {
-        get { return McpConflict ? "already-exists" : Classify(NativeError); }
-    }
-
-    internal bool McpConflict
-    {
-        get { return Step == McpAdmissionStep && NativeError == AlreadyExists; }
+        get { return Classify(NativeError); }
     }
 
     internal static string Classify(uint error)
@@ -107,26 +100,12 @@ internal sealed partial class NexaConnectorHostJob : IDisposable
     private bool rootCreated;
     private uint rootExit;
 
-    internal NexaConnectorHostJob(string name = null)
+    internal NexaConnectorHostJob()
     {
-        if (name != null)
-        {
-            // .NET Framework preserves prior last-error state across P/Invoke calls.
-            SetLastError(0);
-        }
-        job = CreateJobObjectW(IntPtr.Zero, name);
-        uint creationError = unchecked((uint)Marshal.GetLastWin32Error());
+        job = CreateJobObjectW(IntPtr.Zero, null);
         if (job == null || job.IsInvalid)
         {
             throw new NexaConnectorHostStepException("job-create");
-        }
-        if (name != null && creationError == NexaConnectorHostCreateException.AlreadyExists)
-        {
-            job.Dispose();
-            throw new NexaConnectorHostCreateException(
-                creationError,
-                NexaConnectorHostCreateException.McpAdmissionStep
-            );
         }
         JobLimits limits = new JobLimits { Basic = new JobBasicLimits { Flags = 0x2000 } };
         if (!SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf(typeof(JobLimits))))

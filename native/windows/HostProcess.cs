@@ -237,10 +237,6 @@ public static partial class NexaConnectorHostProcess
         NexaConnectorHostCreateException create = error as NexaConnectorHostCreateException;
         if (create != null)
         {
-            if (create.McpConflict)
-            {
-                return "This MCP server already has a connection. Close it in the client or conversation that opened it before retrying.";
-            }
             return create.Step
                 + ": Win32 error "
                 + create.NativeError.ToString(CultureInfo.InvariantCulture);

@@ -78,7 +78,6 @@ export class HostProcessWindowsProtocol {
             Boundary.record(raw, ['token', 'kind', 'errorCode', 'nativeError', 'reason']);
             const errorCode: ConnectorHostErrorCode | undefined = [
                 ConnectorHostErrorCode.NotFound,
-                ConnectorHostErrorCode.AlreadyExists,
                 ConnectorHostErrorCode.PermissionDenied,
                 ConnectorHostErrorCode.ResourceLimit,
                 ConnectorHostErrorCode.Unsupported,

@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Web.Script.Serialization;
 
 /// <summary>Pure native policy checks never call a Windows API or launch a desktop application.</summary>
@@ -11,7 +10,6 @@ public static class WindowsHostProcessFixture
 {
     public static void Main()
     {
-        CheckMcpAdmission();
         uint[] errors =
         {
             0,
@@ -24,7 +22,6 @@ public static class WindowsHostProcessFixture
             50,
             120,
             126,
-            183,
             193,
             206,
             216,
@@ -49,7 +46,6 @@ public static class WindowsHostProcessFixture
             "unsupported",
             "unsupported",
             "not-found",
-            "operation-failed",
             "unsupported",
             "invalid-request",
             "unsupported",
@@ -136,15 +132,6 @@ public static class WindowsHostProcessFixture
         );
         Reason(
             json,
-            new NexaConnectorHostCreateException(
-                NexaConnectorHostCreateException.AlreadyExists,
-                NexaConnectorHostCreateException.McpAdmissionStep
-            ),
-            "already-exists",
-            "This MCP server already has a connection. Close it in the client or conversation that opened it before retrying."
-        );
-        Reason(
-            json,
             new InvalidOperationException("launch-contract"),
             "operation-failed",
             "launch-contract"
@@ -184,32 +171,6 @@ public static class WindowsHostProcessFixture
         if (bounded.Length != 256 || bounded.IndexOf('\'') >= 0)
         {
             throw new InvalidOperationException("process-reason-bound-contract");
-        }
-    }
-
-    /// <summary>The documented wrapper and direct batch use the same launch identity.</summary>
-    private static void CheckMcpAdmission()
-    {
-        string localAppData = Path.Combine("Fixture", "nested", "..");
-        string studio = Path.GetFullPath(Path.Combine(localAppData, "Roblox", "mcp.bat"));
-        if (
-            NexaConnectorHostMcpJob.RobloxBatch(
-                localAppData,
-                null,
-                "CMD.EXE",
-                new[] { "/C", @"cd /d %LOCALAPPDATA%\Roblox && .\mcp.bat" }
-            ) != studio
-            || NexaConnectorHostMcpJob.RobloxBatch(localAppData, studio, studio, new string[0]) != studio
-            || NexaConnectorHostMcpJob.RobloxBatch(
-                localAppData,
-                null,
-                "cmd.exe",
-                new[] { "/c", @"cd /d %LOCALAPPDATA%\Roblox && .\mcp.bat && exit" }
-            ) != null
-            || NexaConnectorHostMcpJob.RobloxBatch(localAppData, "other.bat", "other.bat", new string[0]) != null
-        )
-        {
-            throw new InvalidOperationException("mcp-roblox-job-identity");
         }
     }
 

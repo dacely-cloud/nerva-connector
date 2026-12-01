@@ -444,15 +444,6 @@ export class HostWorkspace implements AsyncDisposable {
         maximum: number = HostWorkspaceLimits.chunkBytes,
         observation?: HostReadObservationStart,
     ): Promise<HostProcessSnapshot> {
-        return await this.#start(request, maximum, observation, false);
-    }
-
-    async #start(
-        request: HostProcessRequest,
-        maximum: number,
-        observation: HostReadObservationStart | undefined,
-        mcpStdio: boolean,
-    ): Promise<HostProcessSnapshot> {
         HostWorkspaceValidation.process(request);
         HostWorkspaceValidation.count(maximum, 1, HostWorkspaceLimits.chunkBytes);
         const directory: string = HostWorkspaceValidation.path(
@@ -468,11 +459,10 @@ export class HostWorkspace implements AsyncDisposable {
                     processId: null,
                 },
                 async (): Promise<HostProcessSnapshot> =>
-                    await this.#start(
+                    await this.start(
                         await HostMcpStdioLaunch.resolve(request, directory),
                         maximum,
                         observation,
-                        true,
                     ),
             );
         }
@@ -510,7 +500,6 @@ export class HostWorkspace implements AsyncDisposable {
                                 ),
                             );
                         },
-                        mcpStdio,
                     );
                     if (this.#closed) {
                         this.#processes.set(id, process);

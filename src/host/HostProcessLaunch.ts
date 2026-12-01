@@ -13,7 +13,6 @@ export interface HostProcessLaunchOptions {
     readonly executable: string;
     readonly arguments: readonly string[];
     readonly windowsVerbatimArguments: boolean;
-    readonly mcpEnvironmentKey?: string;
 }
 
 /** Shell mappings use installed user programs; this layer neither downloads tools nor claims to sandbox them. */
