@@ -283,6 +283,9 @@ explicit. Windows application lookup also checks Start menu shortcuts, App Paths
 When the app is already running, Windows restores and focuses its existing window instead of starting a second
 copy, and the result says `already-running`. A program that Windows refuses to start logs the refusing step and
 its Windows error code, for example `Windows rejected process creation: CreateProcess: Win32 error 2`.
+Windows types text one character about every 30 ms, so the target keeps up (Windows 11 Notepad scrambled
+faster input); a line break is an Enter key press, and 2 KB takes about a minute. If the window, its focus or
+a held key changes partway, typing stops and reports `keyboard-text-interrupted`.
 
 **Screen snapshots ask for an updated approval.** Install the latest connector, then open `/settings`,
 choose **Full computer** and approve the review. Updates that add computer tools need a new local approval;

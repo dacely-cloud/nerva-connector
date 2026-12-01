@@ -224,11 +224,8 @@ internal static partial class NexaConnectorHostDesktop
                         NexaConnectorHostDesktopWindow window =
                             NexaConnectorHostDesktopWindow.Acquire(target)
                     )
-                        NexaConnectorHostKeyboard.Text(
-                            Text(request, "text"),
-                            window,
-                            new KeyboardSender()
-                        );
+                    using (KeyboardSender sender = new KeyboardSender())
+                        NexaConnectorHostKeyboard.Text(Text(request, "text"), window, sender);
                 }
             }
             else
@@ -258,6 +255,7 @@ internal static partial class NexaConnectorHostDesktop
                 "keyboard-text-invalid",
                 "keyboard-input-rejected",
                 "keyboard-input-partial",
+                "keyboard-text-interrupted",
                 "keyboard-release-unconfirmed",
                 "keyboard-field-invalid",
                 "keyboard-field-unsupported",

@@ -14,12 +14,15 @@ internal struct NexaConnectorHostKeyboardStroke
     internal uint Flags;
 }
 
-/// <summary>The production sender owns only SendInput and immediate native error capture.</summary>
+/// <summary>The production sender owns only SendInput, immediate native error capture and the typing pace.</summary>
 internal interface INexaConnectorHostKeyboardSender
 {
     bool Down(ushort key);
     uint Send(NexaConnectorHostKeyboardStroke[] input);
     int Error { get; }
+
+    /// <summary>Wait between typed characters so the target translates one before the next arrives.</summary>
+    void Pace();
 }
 
 /// <summary>One bounded key chord or Unicode text batch owns its fresh key-downs and all failure releases.</summary>
@@ -67,6 +70,14 @@ internal static class NexaConnectorHostKeyboard
         Deliver(input, action == "down", target, sender);
     }
 
+    /// <summary>Types Unicode text one unit at a time with the sender's pace between units.</summary>
+    /// <remarks>Windows translates a VK_PACKET key-down into its character when the target calls
+    /// TranslateMessage, using the last packet character it received rather than the message's own.
+    /// A target that falls behind therefore repeats or drops characters (Windows 11 Notepad typed
+    /// "typed dddd" for "typed by…"), so each UTF-16 unit is its own key press, followed by the pace.
+    /// A line break (LF, CR or CRLF) is one Enter key press: a VK_PACKET line feed inserts nothing in
+    /// many editors. Each unit keeps the target, focus and held-key checks. Once a unit has been typed,
+    /// a later stop is reported as keyboard-text-interrupted, never as a failure that sent nothing.</remarks>
     internal static void Text(
         string text,
         INexaConnectorHostKeyboardTarget target,
@@ -74,30 +85,58 @@ internal static class NexaConnectorHostKeyboard
     )
     {
         ValidateText(text);
-        NexaConnectorHostKeyboardStroke[] input = new NexaConnectorHostKeyboardStroke[
-            text.Length * 2
-        ];
-        for (int index = 0; index < text.Length; index++)
-        {
-            input[index * 2] = new NexaConnectorHostKeyboardStroke
-            {
-                Scan = text[index],
-                Flags = 4,
-            };
-            input[index * 2 + 1] = new NexaConnectorHostKeyboardStroke
-            {
-                Scan = text[index],
-                Flags = 6,
-            };
-        }
         target.Focus();
-        CheckModifiers(sender, new HashSet<string>());
-        if (input.Length == 0)
+        HashSet<string> none = new HashSet<string>();
+        CheckModifiers(sender, none);
+        if (text.Length == 0)
         {
             target.Check();
             return;
         }
-        Deliver(input, false, target, sender);
+        bool typed = false;
+        for (int index = 0; index < text.Length; index++)
+        {
+            if (text[index] == '\r' && index + 1 < text.Length && text[index + 1] == '\n')
+                continue;
+            NexaConnectorHostKeyboardStroke[] unit = Unit(text[index]);
+            if (!typed)
+            {
+                Deliver(unit, false, target, sender);
+                typed = true;
+                continue;
+            }
+            sender.Pace();
+            try
+            {
+                CheckModifiers(sender, none);
+                Deliver(unit, false, target, sender);
+            }
+            catch (Win32Exception error)
+            {
+                if (error.Message == "keyboard-release-unconfirmed")
+                    throw;
+                throw new Win32Exception(error.NativeErrorCode, "keyboard-text-interrupted");
+            }
+            catch (InvalidOperationException)
+            {
+                throw new InvalidOperationException("keyboard-text-interrupted");
+            }
+        }
+    }
+
+    private static NexaConnectorHostKeyboardStroke[] Unit(char value)
+    {
+        if (value == '\n' || value == '\r')
+            return new NexaConnectorHostKeyboardStroke[]
+            {
+                Stroke(0x0D, false),
+                Stroke(0x0D, true),
+            };
+        return new NexaConnectorHostKeyboardStroke[]
+        {
+            new NexaConnectorHostKeyboardStroke { Scan = value, Flags = 4 },
+            new NexaConnectorHostKeyboardStroke { Scan = value, Flags = 6 },
+        };
     }
 
     internal static void ValidateText(string text)

@@ -121,6 +121,22 @@ export class HostDesktopLimits {
     public static readonly resultBytes: number = ConnectorHostLimits.resultBytes;
     /** Desktop program invocations have a finite wall deadline. */
     public static readonly timeoutMs: number = 10000;
+    /** Budget per typed UTF-16 unit: the helper's 30 ms pause between units plus its send, focus and held-key checks. */
+    public static readonly textUnitMs: number = 40;
+
+    /**
+     * The deadline for typing one text, which grows with its length.
+     *
+     * @remarks
+     * Windows typing paces each UTF-16 unit so the target translates it before the next arrives. The largest
+     * accepted text (16384 UTF-8 bytes, at most 16384 units) gets 10 seconds plus about 11 minutes.
+     *
+     * @param text - The text to type
+     * @returns Milliseconds the desktop helper may run
+     */
+    public static textTimeoutMs(text: string): number {
+        return HostDesktopLimits.timeoutMs + text.length * HostDesktopLimits.textUnitMs;
+    }
 }
 
 /** Platform drivers perform fixed desktop commands after the workspace owner authorizes an operation. */

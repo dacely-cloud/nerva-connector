@@ -33,6 +33,7 @@ export class HostDesktopError extends Error {
         'keyboard-text-invalid',
         'keyboard-input-rejected',
         'keyboard-input-partial',
+        'keyboard-text-interrupted',
         'keyboard-release-unconfirmed',
         'keyboard-field-invalid',
         'keyboard-field-unsupported',
@@ -190,6 +191,8 @@ export class HostDesktopError extends Error {
                 return 'Use one key, or press a chord of distinct Control, Alt, Shift or Meta modifiers followed by one key. No input was sent.';
             case 'keyboard-input-rejected':
                 return 'Windows rejected the entire keyboard input batch. No input was inserted.';
+            case 'keyboard-text-interrupted':
+                return 'Typing stopped partway because the target window, its focus or the held keys changed. Part of the text was typed; inspect a fresh snapshot before continuing. The rest was not typed and the action was not retried.';
             case 'keyboard-input-partial':
                 return 'Windows accepted only part of the keyboard input; owned held keys were released where possible. The operation was not retried.';
             case 'keyboard-release-unconfirmed':

@@ -214,7 +214,13 @@ export class HostDesktopWindows implements HostDesktopDriver {
         if (field === undefined && this.#keys.size > 0) {
             throw new HostDesktopError('text', 'keyboard-key-active', 0);
         }
-        await this.#run({ operation: 'text', text, target, ...(field ?? {}) }, 4096);
+        await this.#run(
+            { operation: 'text', text, target, ...(field ?? {}) },
+            4096,
+            field === undefined
+                ? HostDesktopLimits.textTimeoutMs(text)
+                : HostDesktopLimits.timeoutMs,
+        );
     }
 
     #target(raw: string | undefined, operation: string): string {
@@ -231,6 +237,7 @@ export class HostDesktopWindows implements HostDesktopDriver {
     async #run(
         request: Readonly<Record<string, string | number | boolean | null>>,
         maximum: number,
+        timeoutMs: number = HostDesktopLimits.timeoutMs,
     ): Promise<Buffer> {
         if (this.executable === undefined) {
             throw new Error('Verified Windows desktop helper unavailable');
@@ -241,6 +248,9 @@ export class HostDesktopWindows implements HostDesktopDriver {
             this.environment,
             maximum,
             JSON.stringify(request),
+            ...(timeoutMs === HostDesktopLimits.timeoutMs
+                ? []
+                : [{ signal: new AbortController().signal, timeoutMs }]),
         );
     }
 

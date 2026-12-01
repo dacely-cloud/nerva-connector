@@ -73,7 +73,9 @@ it('the Windows driver puts only its fixed mode in argv and sends request JSON a
             {},
             4096,
             JSON.stringify({ operation: 'text', text, target }),
+            expect.objectContaining({ timeoutMs: 10000 + text.length * 40 }),
         );
+        expect(HostDesktopLimits.textTimeoutMs('x'.repeat(16384))).toBe(665360);
     } finally {
         run.mockRestore();
     }

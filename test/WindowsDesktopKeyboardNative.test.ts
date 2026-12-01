@@ -13,7 +13,7 @@ import { ConnectorWindowsCompiler } from '../script/ConnectorWindowsCompiler.ts'
 it.skipIf(
     process.platform !== 'win32' && !(process.platform === 'linux' && existsSync('/usr/bin/mcs')),
 )(
-    'actual native key plans fail closed on target denial and release only injected prefixes without desktop access',
+    'actual native key plans fail closed on target denial, pace text per UTF-16 unit, type line breaks as Enter and release only injected prefixes without desktop access',
     async (): Promise<void> => {
         const directory: string = await mkdtemp(resolve('build/desktop-keyboard-test-'));
         try {
@@ -43,7 +43,7 @@ it.skipIf(
             ]);
             expect(value['checks']).toBeGreaterThanOrEqual(60);
             expect(value['chordBatches']).toBe(1);
-            expect(value['unicodeBatches']).toBe(1);
+            expect(value['unicodeBatches']).toBe(8);
             expect(value['deniedBatches']).toBe(0);
             expect(output.stderr.toString()).toBe('');
         } finally {

@@ -9,9 +9,12 @@ using System.Text;
 internal static partial class NexaConnectorHostDesktop
 {
     /// <summary>Logical keyboard batches share the already qualified INPUT layout.</summary>
-    private sealed class KeyboardSender : INexaConnectorHostKeyboardSender
+    private sealed class KeyboardSender : INexaConnectorHostKeyboardSender, IDisposable
     {
+        /// <summary>Milliseconds between typed units. Windows 11 Notepad on a 4-vCPU VM typed 2 KB of mixed text exactly at 25 and 40 ms and scrambled it at 10 ms. HostDesktopLimits.textUnitMs budgets for it.</summary>
+        private const int PaceMs = 30;
         private int error;
+        private bool fineTimer;
 
         public int Error
         {
@@ -37,7 +40,30 @@ internal static partial class NexaConnectorHostDesktop
             error = Marshal.GetLastWin32Error();
             return accepted;
         }
+
+        /// <summary>A one-millisecond timer for this helper keeps the pause near PaceMs instead of the 15.6 ms default tick.</summary>
+        public void Pace()
+        {
+            if (!fineTimer)
+                fineTimer = timeBeginPeriod(1) == 0;
+            System.Threading.Thread.Sleep(PaceMs);
+        }
+
+        public void Dispose()
+        {
+            if (fineTimer)
+            {
+                timeEndPeriod(1);
+                fineTimer = false;
+            }
+        }
     }
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeBeginPeriod(uint period);
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeEndPeriod(uint period);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Input

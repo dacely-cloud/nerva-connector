@@ -39,9 +39,17 @@ internal static class WindowsDesktopKeyboardFixture
             new List<NexaConnectorHostKeyboardStroke[]>();
         internal uint First = UInt32.MaxValue;
         internal bool RejectRelease;
+        internal int Paces;
+        internal int ControlAfterPace;
         public int Error
         {
             get { return 5; }
+        }
+
+        public void Pace()
+        {
+            if (++Paces == ControlAfterPace)
+                DownKeys.Add(0x11);
         }
 
         public bool Down(ushort key)
@@ -268,18 +276,56 @@ internal static class WindowsDesktopKeyboardFixture
             );
             Assert(held.Batches.Count == 2 && held.DownKeys.Count == 0, "changed-held-release");
 
-            string text = "A\ud83d\ude80\n";
+            string text = "A\ud83d\ude80";
             Sender unicode = new Sender();
-            NexaConnectorHostKeyboard.Text(text, new Target(), unicode);
+            Target paced = new Target();
+            NexaConnectorHostKeyboard.Text(text + "\r\nb\nc\r", paced, unicode);
             Assert(
-                unicode.Batches.Count == 1 && unicode.Batches[0].Length == text.Length * 2,
-                "atomic-unicode"
+                unicode.Batches.Count == 8 && unicode.Paces == 7 && paced.Checks == 16,
+                "paced-unicode"
             );
             for (int index = 0; index < text.Length; index++)
             {
-                Stroke(unicode.Batches[0][index * 2], 0, text[index], 4);
-                Stroke(unicode.Batches[0][index * 2 + 1], 0, text[index], 6);
+                Assert(unicode.Batches[index].Length == 2, "paced-unit");
+                Stroke(unicode.Batches[index][0], 0, text[index], 4);
+                Stroke(unicode.Batches[index][1], 0, text[index], 6);
             }
+            foreach (int enter in new[] { 3, 5, 7 })
+            {
+                Stroke(unicode.Batches[enter][0], 0x0D, 0, 0);
+                Stroke(unicode.Batches[enter][1], 0x0D, 0, 2);
+            }
+            Stroke(unicode.Batches[4][0], 0, 'b', 4);
+            Stroke(unicode.Batches[6][0], 0, 'c', 4);
+            Sender moved = new Sender();
+            Failure(
+                delegate
+                {
+                    NexaConnectorHostKeyboard.Text("private", new Target { FailCheck = 3 }, moved);
+                },
+                "keyboard-text-interrupted"
+            );
+            Assert(moved.Batches.Count == 1 && moved.DownKeys.Count == 0, "moved-stops-typing");
+            Sender chorded = new Sender { ControlAfterPace = 2 };
+            Failure(
+                delegate
+                {
+                    NexaConnectorHostKeyboard.Text("private", new Target(), chorded);
+                },
+                "keyboard-text-interrupted"
+            );
+            Assert(
+                chorded.Batches.Count == 2 && chorded.DownKeys.Contains(0x11),
+                "modifier-stops-typing"
+            );
+            Sender rejected = new Sender { RejectRelease = true };
+            Failure(
+                delegate
+                {
+                    NexaConnectorHostKeyboard.Text("ab", new Target(), rejected);
+                },
+                "keyboard-text-interrupted"
+            );
             Sender partialText = new Sender { First = 1 };
             Failure(
                 delegate
