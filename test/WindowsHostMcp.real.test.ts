@@ -51,6 +51,13 @@ async function exercise(
         launch === WindowsHostMcpLaunch.RobloxPublished ||
         launch === WindowsHostMcpLaunch.RobloxCommand
     ) {
+        const environment: Readonly<Record<string, string>> = fixture.studioEnvironment;
+        const localAppDataKey: string | undefined = Object.keys(environment).find(
+            (name: string): boolean => name.toUpperCase() === 'LOCALAPPDATA',
+        );
+        if (localAppDataKey === undefined) {
+            throw new Error('Missing fixture LOCALAPPDATA');
+        }
         const servers = ConnectorMcpCatalog.parse(
             JSON.stringify({
                 mcpServers: {
@@ -58,7 +65,10 @@ async function exercise(
                         ...(launch === WindowsHostMcpLaunch.RobloxPublished
                             ? WindowsHostMcp.robloxCommand
                             : WindowsHostMcp.robloxPublished),
-                        env: fixture.studioEnvironment,
+                        env: {
+                            ...environment,
+                            [localAppDataKey]: fixture.localAppData + '\\..\\Local',
+                        },
                     },
                 },
             }),

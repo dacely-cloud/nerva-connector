@@ -86,21 +86,32 @@ internal static class NexaConnectorHostMcpJob
         string[] arguments
     )
     {
-        if (
-            String.IsNullOrEmpty(localAppData)
-            || localAppData.IndexOfAny(Path.GetInvalidPathChars()) >= 0
-        )
+        if (String.IsNullOrEmpty(localAppData))
         {
             return null;
         }
-        string directory = Path.Combine(localAppData, "Roblox");
-        string expected = Path.Combine(directory, "mcp.bat");
-        if (batch != null && arguments.Length == 0)
+        string operand = batch == null ? RobloxDirectory(executable, arguments) : null;
+        if (batch == null ? operand == null : arguments.Length != 0)
         {
-            return String.Equals(batch, expected, StringComparison.OrdinalIgnoreCase)
-                ? expected
-                : null;
+            return null;
         }
+        string expected = FullPath(localAppData, Path.Combine("Roblox", "mcp.bat"));
+        if (expected == null)
+        {
+            return null;
+        }
+        if (String.Equals(operand, @"%LOCALAPPDATA%\Roblox", StringComparison.OrdinalIgnoreCase))
+        {
+            return expected;
+        }
+        string target = batch != null ? FullPath(batch, null) : FullPath(operand, "mcp.bat");
+        return String.Equals(target, expected, StringComparison.OrdinalIgnoreCase)
+            ? expected
+            : null;
+    }
+
+    private static string RobloxDirectory(string executable, string[] arguments)
+    {
         if (
             arguments.Length != 2
             || !String.Equals(arguments[0], "/c", StringComparison.OrdinalIgnoreCase)
@@ -114,14 +125,18 @@ internal static class NexaConnectorHostMcpJob
             return null;
         }
         Match match = RobloxCommand.Match(arguments[1]);
-        if (!match.Success)
+        return match.Success ? match.Groups["directory"].Value.Trim() : null;
+    }
+
+    /// <summary>Use the same normalization as the batch resolver, including Windows short path segments.</summary>
+    private static string FullPath(string path, string child)
+    {
+        try
         {
-            return null;
+            return Path.GetFullPath(child == null ? path : Path.Combine(path, child));
         }
-        string operand = match.Groups["directory"].Value.Trim();
-        return String.Equals(operand, @"%LOCALAPPDATA%\Roblox", StringComparison.OrdinalIgnoreCase)
-            || String.Equals(operand, directory, StringComparison.OrdinalIgnoreCase)
-            ? expected
-            : null;
+        catch (ArgumentException) { return null; }
+        catch (NotSupportedException) { return null; }
+        catch (PathTooLongException) { return null; }
     }
 }

@@ -190,8 +190,8 @@ public static class WindowsHostProcessFixture
     /// <summary>The documented wrapper and direct batch use the same launch identity.</summary>
     private static void CheckMcpAdmission()
     {
-        const string localAppData = "Fixture";
-        string studio = Path.Combine(Path.Combine(localAppData, "Roblox"), "mcp.bat");
+        string localAppData = Path.Combine("Fixture", "nested", "..");
+        string studio = Path.GetFullPath(Path.Combine(localAppData, "Roblox", "mcp.bat"));
         if (
             NexaConnectorHostMcpJob.RobloxBatch(
                 localAppData,

@@ -90,8 +90,8 @@ export class ConnectorMacInstaller {
      * @remarks
      * `hdiutil` runs without `-quiet` because that option closes its output and leaves only exit status 1, so a
      * failure would carry no reason. A create detaches its intermediate image at the end, and on hosted macOS runners
-     * another process can briefly hold that device, so only that `Resource busy` refusal is retried, after a bounded
-     * wait and with each reason written to standard error. Any other failure stops the build with the tool's message.
+     * another process can briefly hold that device. Create and verify retry resource contention within bounded
+     * waits and report each refusal to standard error. Other failures stop the build with the tool's message.
      */
     public static async build(
         work: string,
@@ -133,7 +133,15 @@ export class ConnectorMacInstaller {
                 },
                 signal,
             );
-            await this.#run('/usr/bin/hdiutil', ['verify', partial], signal);
+            await ConnectorBuildRetry.run(
+                (): Promise<void> => this.#run('/usr/bin/hdiutil', ['verify', partial], signal),
+                /^hdiutil: verify failed - Resource (?:busy|temporarily unavailable)\s*$/mu,
+                [1000, 2000, 4000],
+                (line: string): void => {
+                    process.stderr.write('hdiutil verify: ' + line + '\n');
+                },
+                signal,
+            );
             signal.throwIfAborted();
             await ConnectorBuildArtifact.publish(destination, await readFile(partial), 0o600);
         } finally {
