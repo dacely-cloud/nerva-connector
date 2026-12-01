@@ -4,6 +4,7 @@
 import { execFile } from 'node:child_process';
 import { lstat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { ConnectorUpdatePaths } from './ConnectorUpdatePaths.js';
 import {
@@ -58,7 +59,7 @@ export class ConnectorUpdatePackage {
             try {
                 await promisify(execFile)(
                     '/usr/bin/hdiutil',
-                    ['attach', '-quiet', '-readonly', '-nobrowse', '-mountpoint', image, installer],
+                    ['attach', '-readonly', '-nobrowse', '-mountpoint', image, installer],
                     { timeout: 60000, maxBuffer: 65536, signal, env: this.environment() },
                 );
                 const source: string = join(image, 'Nerva Connector.app');
@@ -129,11 +130,29 @@ export class ConnectorUpdatePackage {
             Awaited<ReturnType<typeof lstat>>,
         ] = await Promise.all([lstat(image), lstat(work)]);
         if (mounted.dev !== parent.dev) {
-            await promisify(execFile)('/usr/bin/hdiutil', ['detach', '-quiet', image], {
-                timeout: 30000,
-                maxBuffer: 65536,
-                env: this.environment(),
-            });
+            const signal: AbortSignal = AbortSignal.timeout(30000);
+            const env: Record<string, string> = this.environment();
+            for (let attempt: number = 0; ; attempt += 1) {
+                try {
+                    await promisify(execFile)('/usr/bin/hdiutil', ['detach', image], {
+                        timeout: 30000,
+                        maxBuffer: 65536,
+                        signal,
+                        env,
+                    });
+                    return;
+                } catch (error: unknown) {
+                    if (
+                        attempt >= 2 ||
+                        signal.aborted ||
+                        !(error instanceof Error) ||
+                        !/\bResource busy\b/u.test(error.message)
+                    ) {
+                        throw error;
+                    }
+                    await delay(250 * (attempt + 1), undefined, { signal });
+                }
+            }
         }
     }
 }
