@@ -6,6 +6,7 @@ import { mkdir, readFile, rm, symlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { ConnectorBuildArtifact } from './ConnectorBuildArtifact.ts';
+import { ConnectorBuildRetry } from './ConnectorBuildRetry.ts';
 
 /** Native macOS tools build an application that opens the connector's console in Terminal, inside a drag-to-install disk image. */
 export class ConnectorMacInstaller {
@@ -83,7 +84,15 @@ export class ConnectorMacInstaller {
         return payload;
     }
 
-    /** Ad-hoc signing checks local bundle integrity; Developer ID signing and notarization remain a publisher step. */
+    /**
+     * Ad-hoc signing checks local bundle integrity; Developer ID signing and notarization remain a publisher step.
+     *
+     * @remarks
+     * `hdiutil` runs without `-quiet` because that option closes its output and leaves only exit status 1, so a
+     * failure would carry no reason. A create detaches its intermediate image at the end, and on hosted macOS runners
+     * another process can briefly hold that device, so only that `Resource busy` refusal is retried, after a bounded
+     * wait and with each reason written to standard error. Any other failure stops the build with the tool's message.
+     */
     public static async build(
         work: string,
         destination: string,
@@ -99,22 +108,32 @@ export class ConnectorMacInstaller {
         );
         const partial: string = join(work, 'Nerva-Connector.dmg');
         try {
-            await this.#run(
-                '/usr/bin/hdiutil',
-                [
-                    'create',
-                    '-quiet',
-                    '-format',
-                    'UDZO',
-                    '-volname',
-                    'Nerva Connector',
-                    '-srcfolder',
-                    image,
-                    partial,
-                ],
+            await ConnectorBuildRetry.run(
+                async (): Promise<void> => {
+                    await rm(partial, { force: true });
+                    await this.#run(
+                        '/usr/bin/hdiutil',
+                        [
+                            'create',
+                            '-format',
+                            'UDZO',
+                            '-volname',
+                            'Nerva Connector',
+                            '-srcfolder',
+                            image,
+                            partial,
+                        ],
+                        signal,
+                    );
+                },
+                /\bResource busy\b/u,
+                [2000, 4000, 8000, 16000],
+                (line: string): void => {
+                    process.stderr.write(`hdiutil create: ${line}\n`);
+                },
                 signal,
             );
-            await this.#run('/usr/bin/hdiutil', ['verify', '-quiet', partial], signal);
+            await this.#run('/usr/bin/hdiutil', ['verify', partial], signal);
             signal.throwIfAborted();
             await ConnectorBuildArtifact.publish(destination, await readFile(partial), 0o600);
         } finally {
@@ -129,7 +148,7 @@ export class ConnectorMacInstaller {
     ): Promise<void> {
         await promisify(execFile)(command, [...arguments_], {
             timeout: 180000,
-            maxBuffer: 65536,
+            maxBuffer: 1048576,
             signal,
         });
     }
