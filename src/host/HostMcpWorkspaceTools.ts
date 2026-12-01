@@ -34,10 +34,11 @@ import {
     type HostDesktopKeyRequest,
     type HostDesktopTextField,
 } from './HostDesktopTypes.js';
-import type {
-    HostProcessRequest,
-    HostProcessSnapshot,
-    HostProcessOutput,
+import {
+    HostWorkspaceLimits,
+    type HostProcessRequest,
+    type HostProcessSnapshot,
+    type HostProcessOutput,
 } from './HostWorkspaceTypes.js';
 import type { HostJsonObject, HostMcpTool, HostMcpTools } from './HostMcpProtocol.js';
 import type { HostMcpWorkspaceBounds } from './HostMcpWorkspaceBounds.js';
@@ -75,6 +76,10 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
             !Number.isSafeInteger(bounds.defaultChunkBytes) ||
             bounds.defaultChunkBytes < 1 ||
             bounds.defaultChunkBytes > bounds.maximumChunkBytes ||
+            (bounds.waitedOutputChunkBytes !== undefined &&
+                (!Number.isSafeInteger(bounds.waitedOutputChunkBytes) ||
+                    bounds.waitedOutputChunkBytes < bounds.defaultChunkBytes ||
+                    bounds.waitedOutputChunkBytes > HostWorkspaceLimits.chunkBytes)) ||
             !Number.isSafeInteger(bounds.maximumDirectoryEntries) ||
             bounds.maximumDirectoryEntries < 1 ||
             bounds.maximumDirectoryEntries > 1000
@@ -364,7 +369,10 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                     end,
                     args.optionalDecimal('stdoutOffset', 0n),
                     args.optionalDecimal('stderrOffset', 0n),
-                    this.#maximumBytes(args),
+                    args.optionalInteger(
+                        'maximumBytes',
+                        this.#bounds.waitedOutputChunkBytes ?? this.#bounds.defaultChunkBytes,
+                    ),
                     waitMs,
                     this.signal,
                 );

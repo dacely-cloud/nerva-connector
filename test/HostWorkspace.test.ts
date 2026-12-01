@@ -8,6 +8,8 @@ import { expect, it } from 'vitest';
 import { HostWorkspace } from '../src/host/HostWorkspace.js';
 import { HostWorkspaceFixture } from './support/HostWorkspaceFixture.js';
 import { HostByteRing } from '../src/host/HostByteRing.js';
+import { HostMcpWorkspaceTools } from '../src/host/HostMcpWorkspaceTools.js';
+import { ConnectorHostTool } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import {
     HostFileKind,
     HostProcessFailure,
@@ -233,6 +235,45 @@ it('a waited write returns the complete stdout line and validates its cursors be
     );
     expect(response.stdout.bytes.toString()).toBe('reply done\n');
     expect(response.stdout.nextOffset).toBe(11n);
+});
+
+it('waited writes can return a large MCP catalog in one reply while ordinary reads retain their bound', async (): Promise<void> => {
+    await using fixture: HostWorkspaceFixture = await HostWorkspaceFixture.create();
+    const started: HostProcessSnapshot = await fixture.host.start(
+        command("process.stdin.on('data', () => process.stdout.write('a'.repeat(40000) + '\\n'))"),
+    );
+    const tools: HostMcpWorkspaceTools = new HostMcpWorkspaceTools(
+        fixture.host,
+        AbortSignal.timeout(5000),
+        {
+            maximumChunkBytes: 32768,
+            defaultChunkBytes: 32768,
+            waitedOutputChunkBytes: 65536,
+            maximumDirectoryEntries: 100,
+        },
+    );
+    const args: {
+        readonly processId: string;
+        readonly data: string;
+        readonly encoding: string;
+        readonly end: boolean;
+    } = {
+        processId: started.processId,
+        data: 'tools/list\n',
+        encoding: 'utf8',
+        end: false,
+    };
+    const result: unknown = JSON.parse(
+        await tools.call(ConnectorHostTool.ProcessWrite, { ...args, awaitOutputMs: 1000 }),
+    );
+    expect(result).toMatchObject({
+        accepted: true,
+        output: { stdout: { nextOffset: '40001', endOffset: '40001' } },
+    });
+    const read: unknown = JSON.parse(
+        await tools.call(ConnectorHostTool.ProcessRead, { processId: args.processId }),
+    );
+    expect(read).toMatchObject({ stdout: { nextOffset: '32768', endOffset: '40001' } });
 });
 
 it.skipIf(process.platform === 'win32')(
