@@ -15,8 +15,11 @@ interface HostCliResult {
     readonly stderr: string;
 }
 
-/** Launch the shipped CLI, close its protocol input and join all owned resources. */
-async function run(args: readonly string[], input: string): Promise<HostCliResult> {
+/** Each batch except the last produces one reply that the next batch depends on. */
+async function run(
+    args: readonly string[],
+    batches: readonly string[] = [],
+): Promise<HostCliResult> {
     const launcher: string | undefined = process.env['NERVA_HOST_MCP_TEST_LAUNCHER'];
     const child: ChildProcessWithoutNullStreams = spawn(
         launcher ?? process.execPath,
@@ -31,6 +34,15 @@ async function run(args: readonly string[], input: string): Promise<HostCliResul
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let bytes: number = 0;
+    let sent: number = 0;
+    const sendNext = (): void => {
+        const input: string | undefined = batches[sent++];
+        if (input === undefined || sent === batches.length) {
+            child.stdin.end(input);
+        } else {
+            child.stdin.write(input);
+        }
+    };
     const timer: NodeJS.Timeout = setTimeout((): void => {
         child.kill('SIGKILL');
     }, 10000);
@@ -47,6 +59,9 @@ async function run(args: readonly string[], input: string): Promise<HostCliResul
                         child.kill('SIGKILL');
                     } else {
                         stdout.push(chunk);
+                        if (sent < batches.length && chunk.includes(0x0a)) {
+                            sendNext();
+                        }
                     }
                 });
                 child.stderr.on('data', (chunk: Buffer): void => {
@@ -65,7 +80,7 @@ async function run(args: readonly string[], input: string): Promise<HostCliResul
                     }),
                 );
                 child.stdin.on('error', (): void => undefined);
-                child.stdin.end(input);
+                sendNext();
             },
         );
     } finally {
@@ -74,7 +89,7 @@ async function run(args: readonly string[], input: string): Promise<HostCliResul
 }
 
 it('requires explicit full-computer consent before serving MCP or creating files', async (): Promise<void> => {
-    const result: HostCliResult = await run(['host-mcp', '--directory', tmpdir()], '');
+    const result: HostCliResult = await run(['host-mcp', '--directory', tmpdir()]);
     expect(result.code).toBe(1);
     expect(result.stdout).toBe('');
     expect(result.stderr).toContain('--full-computer-access');
@@ -84,7 +99,7 @@ it('the built standalone MCP serves portable file operations with exact bytes an
     const directory: string = await mkdtemp(join(tmpdir(), 'nerva-host-mcp-'));
     try {
         const data: string = 'hello\nworld\0';
-        const frames: readonly string[] = [
+        const frames = [
             JSON.stringify({
                 jsonrpc: '2.0',
                 id: 1,
@@ -125,10 +140,15 @@ it('the built standalone MCP serves portable file operations with exact bytes an
                     },
                 },
             }),
-        ];
+        ] as const;
         const result: HostCliResult = await run(
             ['host-mcp', '--full-computer-access', '--directory', directory],
-            frames.join('\n') + '\n',
+            [
+                frames[0] + '\n',
+                frames[1] + '\n' + frames[2] + '\n',
+                frames[3] + '\n',
+                frames[4] + '\n',
+            ],
         );
         expect(result.code).toBe(0);
         expect(result.stderr).toContain('Full-computer MCP access is active');
@@ -199,7 +219,7 @@ it('the standalone MCP serves modern discovery and a host tool without initializ
         ];
         const result: HostCliResult = await run(
             ['host-mcp', '--full-computer-access', '--directory', directory],
-            frames.join('\n') + '\n',
+            [frames.join('\n') + '\n'],
         );
         expect(result.code).toBe(0);
         const responses: readonly unknown[] = result.stdout

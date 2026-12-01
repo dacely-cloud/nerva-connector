@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -69,7 +69,7 @@ class HostMcpProcessFixture implements AsyncDisposable {
 
     /** The child fixture implements a normal persistent newline-delimited MCP lifecycle. */
     public static async create(): Promise<HostMcpProcessFixture> {
-        const directory: string = await mkdtemp(join(tmpdir(), 'nerva-host-mcp-'));
+        const directory: string = await mkdtemp(join(await realpath(tmpdir()), 'nerva-host-mcp-'));
         const fixture: HostMcpProcessFixture = new HostMcpProcessFixture(directory);
         try {
             await writeFile(

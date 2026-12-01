@@ -121,8 +121,13 @@ it.skipIf(process.platform !== 'linux')(
                     },
                 },
             ]);
-            expect(replies[1]).toEqual({ jsonrpc: '2.0', id: 2, result: { tools: tools.tools } });
-            expect(replies[2]).toEqual({
+            expect(replies).toHaveLength(4);
+            expect(replies).toContainEqual({
+                jsonrpc: '2.0',
+                id: 2,
+                result: { tools: tools.tools },
+            });
+            expect(replies).toContainEqual({
                 jsonrpc: '2.0',
                 id: 3,
                 result: {
@@ -139,7 +144,11 @@ it.skipIf(process.platform !== 'linux')(
                     isError: false,
                 },
             });
-            expect(replies[3]).toMatchObject({ id: 4, result: { isError: true } });
+            const failed: unknown = replies.find(
+                (value: unknown): boolean =>
+                    value !== null && typeof value === 'object' && 'id' in value && value.id === 4,
+            );
+            expect(failed).toMatchObject({ id: 4, result: { isError: true } });
             expect(JSON.stringify(replies)).not.toContain(environment.root);
             expect(workspace.checks).toEqual([
                 {

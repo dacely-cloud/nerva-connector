@@ -25,6 +25,7 @@ internal static class NexaConnectorHostBatchCommand
     // to JIT on Windows with MissingMethodException.
     private static readonly char[] ExtensionSeparator = { ';' };
     private static readonly char[] PathQuote = { '"' };
+    private static readonly char[] TrailingNameCharacters = { ' ', '.' };
 
     /// <summary>Resolve a single absolute batch operand before cmd parses its device-local path.</summary>
     internal static string ResolveInterpreterCommand(string executable, string[] arguments)
@@ -72,7 +73,7 @@ internal static class NexaConnectorHostBatchCommand
     /// <summary>Keep Windows executable precedence. Only explicit paths and absolute PATH entries can select a shim.</summary>
     internal static string Resolve(string executable)
     {
-        string name = executable.TrimEnd(' ', '.');
+        string name = executable.TrimEnd(TrailingNameCharacters);
         if (name.Length == 0 || name.IndexOfAny(InvalidPathCharacters) >= 0)
         {
             return null;
