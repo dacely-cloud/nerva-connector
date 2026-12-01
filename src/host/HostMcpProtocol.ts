@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import type { HostReadObservationStart } from './HostReadObservationStart.js';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
 
 /** JSON values admitted at the MCP transport boundary. */
@@ -22,7 +23,12 @@ export interface HostMcpTool {
 /** Transport-independent tool owner; returned text preserves exact serialized quantities. */
 export interface HostMcpTools {
     readonly tools: readonly HostMcpTool[];
-    call(name: string, argumentsValue: HostJsonObject): Promise<string>;
+    call(
+        name: string,
+        argumentsValue: HostJsonObject,
+        observation?: HostReadObservationStart,
+        signal?: AbortSignal,
+    ): Promise<string>;
 }
 
 /** A connected transport for an explicit MCP check on this computer. */

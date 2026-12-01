@@ -33,6 +33,8 @@ import type {
 import { HostFileDigest } from './HostFileDigest.js';
 import { HostFilesystem } from './HostFilesystem.js';
 import { HostProcess } from './HostProcess.js';
+import type { HostMcpPool } from './HostMcpPool.js';
+import type { HostMcpChannel } from './HostMcpChannel.js';
 import { HostPtyPool } from './HostPtyPool.js';
 import type { HostReadObservationStart } from './HostReadObservationStart.js';
 import {
@@ -56,9 +58,12 @@ import {
 } from './HostWorkspaceTypes.js';
 import type { ConnectorHostWriteMode } from 'nerva-connector-protocol/protocol/ConnectorHostArgumentChoices.js';
 
+/** Both native processes and private MCP handles observe the same host I/O ownership contract. */
+type HostWorkspaceProcess = HostProcess | HostMcpChannel;
+
 /** A pending process registers its exact owner before native launch admission can settle. */
 interface HostProcessAdmission {
-    owner: HostProcess | null;
+    owner: HostWorkspaceProcess | null;
 }
 
 /** Full-computer workspace owner keeps authorization, process lifetime and pending I/O under one explicit session. */
@@ -69,11 +74,12 @@ export class HostWorkspace implements AsyncDisposable {
     public get observationRuntimeId(): string {
         return this.#observations.runtimeId;
     }
-    readonly #processes: Map<string, HostProcess> = new Map();
+    readonly #processes: Map<string, HostWorkspaceProcess> = new Map();
+    #mcp: Promise<HostMcpPool> | null = null;
     readonly #http: HostHttpPool = new HostHttpPool();
     readonly #observations: HostReadObservation = new HostReadObservation();
     readonly #pending: Set<Promise<void>> = new Set();
-    readonly #lateCleanupFailures: Map<HostProcess, Error> = new Map();
+    readonly #lateCleanupFailures: Map<HostWorkspaceProcess, Error> = new Map();
     readonly #options: HostWorkspaceOptions;
     #desktop: HostDesktop | null = null;
     #closed: boolean = false;
@@ -444,6 +450,15 @@ export class HostWorkspace implements AsyncDisposable {
         maximum: number = HostWorkspaceLimits.chunkBytes,
         observation?: HostReadObservationStart,
     ): Promise<HostProcessSnapshot> {
+        return await this.#startProcess(request, maximum, observation, false);
+    }
+
+    async #startProcess(
+        request: HostProcessRequest,
+        maximum: number,
+        observation: HostReadObservationStart | undefined,
+        shared: boolean,
+    ): Promise<HostProcessSnapshot> {
         HostWorkspaceValidation.process(request);
         HostWorkspaceValidation.count(maximum, 1, HostWorkspaceLimits.chunkBytes);
         const directory: string = HostWorkspaceValidation.path(
@@ -459,10 +474,11 @@ export class HostWorkspace implements AsyncDisposable {
                     processId: null,
                 },
                 async (): Promise<HostProcessSnapshot> =>
-                    await this.start(
+                    await this.#startProcess(
                         await HostMcpStdioLaunch.resolve(request, directory),
                         maximum,
                         observation,
+                        this.#options.shareMcp === true,
                     ),
             );
         }
@@ -478,29 +494,42 @@ export class HostWorkspace implements AsyncDisposable {
                 const admission: HostProcessAdmission = { owner: null };
                 try {
                     observation?.reserve(id);
-                    const process: HostProcess = await HostProcess.create(
-                        id,
-                        request,
-                        directory,
-                        this.#options.windowsLauncher,
-                        (expired: HostProcess): void => {
-                            if (this.#processes.get(id) === expired) {
-                                this.#processes.delete(id);
-                            }
-                            this.#lateCleanupFailures.delete(expired);
-                        },
-                        (created: HostProcess): void => {
-                            admission.owner = created;
-                            this.#processes.set(id, created);
-                            observation?.created(
-                                this.#observations.capture(
-                                    id,
-                                    HostReadObservationKind.Process,
-                                    created.changes,
-                                ),
-                            );
-                        },
-                    );
+                    const expire = (expired: HostWorkspaceProcess): void => {
+                        if (this.#processes.get(id) === expired) {
+                            this.#processes.delete(id);
+                        }
+                        this.#lateCleanupFailures.delete(expired);
+                    };
+                    const register = (created: HostWorkspaceProcess): void => {
+                        admission.owner = created;
+                        this.#processes.set(id, created);
+                        observation?.created(
+                            this.#observations.capture(
+                                id,
+                                HostReadObservationKind.Process,
+                                created.changes,
+                            ),
+                        );
+                    };
+                    const process: HostWorkspaceProcess = shared
+                        ? await (
+                              await (this.#mcp ??= this.#loadMcp())
+                          ).open(
+                              id,
+                              request,
+                              directory,
+                              this.#options.windowsLauncher,
+                              expire,
+                              register,
+                          )
+                        : await HostProcess.create(
+                              id,
+                              request,
+                              directory,
+                              this.#options.windowsLauncher,
+                              expire,
+                              register,
+                          );
                     if (this.#closed) {
                         this.#processes.set(id, process);
                         try {
@@ -531,7 +560,7 @@ export class HostWorkspace implements AsyncDisposable {
                     );
                     return process.snapshot(0n, 0n, maximum);
                 } catch (caught: unknown) {
-                    const captured: HostProcess | null = admission.owner;
+                    const captured: HostWorkspaceProcess | null = admission.owner;
                     if (captured !== null && this.#processes.get(id) === captured) {
                         try {
                             await captured[Symbol.asyncDispose]();
@@ -557,6 +586,17 @@ export class HostWorkspace implements AsyncDisposable {
         );
     }
 
+    /** The shared stdio router ships in the signed host worker and loads once, on first use by this grant. */
+    async #loadMcp(): Promise<HostMcpPool> {
+        const entry: string = import.meta.url.endsWith('.ts')
+            ? './HostMcpPool.ts'
+            : './nerva-connector-host-worker.mjs';
+        const module = await (import(new URL(entry, import.meta.url).href) as Promise<
+            typeof import('./HostMcpPool.js')
+        >);
+        return new module.HostMcpPool(HostProcess);
+    }
+
     /** Retained output survives initial command exit until explicit release. */
     public async output(
         processId: string,
@@ -567,7 +607,7 @@ export class HostWorkspace implements AsyncDisposable {
         return await this.#process(
             HostOperation.Output,
             processId,
-            (process: HostProcess): Promise<HostProcessSnapshot> =>
+            (process: HostWorkspaceProcess): Promise<HostProcessSnapshot> =>
                 Promise.resolve(process.snapshot(stdoutOffset, stderrOffset, maximum)),
         );
     }
@@ -587,7 +627,7 @@ export class HostWorkspace implements AsyncDisposable {
         return await this.#process(
             HostOperation.Output,
             processId,
-            (process: HostProcess): Promise<HostProcessSnapshot> =>
+            (process: HostWorkspaceProcess): Promise<HostProcessSnapshot> =>
                 this.#waitForOutput(
                     process,
                     stdoutOffset,
@@ -620,7 +660,7 @@ export class HostWorkspace implements AsyncDisposable {
                 this.#process(
                     HostOperation.Input,
                     processId,
-                    async (process: HostProcess): Promise<HostProcessSnapshot> => {
+                    async (process: HostWorkspaceProcess): Promise<HostProcessSnapshot> => {
                         signal.throwIfAborted();
                         process.snapshot(stdoutOffset, stderrOffset, 1);
                         await process.input(bytes, end);
@@ -639,7 +679,7 @@ export class HostWorkspace implements AsyncDisposable {
     }
 
     async #waitForOutput(
-        process: HostProcess,
+        process: HostWorkspaceProcess,
         stdoutOffset: bigint,
         stderrOffset: bigint,
         maximum: number,
@@ -676,8 +716,10 @@ export class HostWorkspace implements AsyncDisposable {
 
     /** Piped binary input supports persistent command and stdio MCP sessions. */
     public async input(processId: string, bytes: Buffer, end: boolean): Promise<void> {
-        await this.#process(HostOperation.Input, processId, (process: HostProcess): Promise<void> =>
-            process.input(bytes, end),
+        await this.#process(
+            HostOperation.Input,
+            processId,
+            (process: HostWorkspaceProcess): Promise<void> => process.input(bytes, end),
         );
     }
 
@@ -686,7 +728,7 @@ export class HostWorkspace implements AsyncDisposable {
         return await this.#process(
             HostOperation.Output,
             processId,
-            (owner: HostProcess): Promise<HostReadObservationSource> =>
+            (owner: HostWorkspaceProcess): Promise<HostReadObservationSource> =>
                 Promise.resolve(
                     this.#observations.capture(
                         processId,
@@ -699,8 +741,10 @@ export class HostWorkspace implements AsyncDisposable {
 
     /** Stop joins owned processes before returning. */
     public async stop(processId: string): Promise<void> {
-        await this.#process(HostOperation.Stop, processId, (process: HostProcess): Promise<void> =>
-            process.stop(),
+        await this.#process(
+            HostOperation.Stop,
+            processId,
+            (process: HostWorkspaceProcess): Promise<void> => process.stop(),
         );
     }
 
@@ -709,7 +753,7 @@ export class HostWorkspace implements AsyncDisposable {
         await this.#process(
             HostOperation.Release,
             processId,
-            async (process: HostProcess): Promise<void> => {
+            async (process: HostWorkspaceProcess): Promise<void> => {
                 await process[Symbol.asyncDispose]();
                 this.#processes.delete(processId);
             },
@@ -759,7 +803,7 @@ export class HostWorkspace implements AsyncDisposable {
     async #process<T>(
         operation: HostOperation,
         processId: string,
-        action: (process: HostProcess) => Promise<T>,
+        action: (process: HostWorkspaceProcess) => Promise<T>,
     ): Promise<T> {
         if (typeof processId !== 'string' || processId.length > 128) {
             throw new HostOperationError(
@@ -771,7 +815,7 @@ export class HostWorkspace implements AsyncDisposable {
         return await this.#run(
             { operation, path: null, destinationPath: null, processId },
             (): Promise<T> => {
-                const process: HostProcess | undefined = this.#processes.get(processId);
+                const process: HostWorkspaceProcess | undefined = this.#processes.get(processId);
                 if (process === undefined) {
                     throw new HostOperationError(
                         ConnectorHostErrorCode.NotFound,
@@ -845,15 +889,15 @@ export class HostWorkspace implements AsyncDisposable {
         const http: Promise<readonly PromiseSettledResult<void>[]> = Promise.allSettled([
             this.#http[Symbol.asyncDispose](),
         ]);
-        const captured: ReadonlySet<HostProcess> = new Set(this.#processes.values());
+        const captured: ReadonlySet<HostWorkspaceProcess> = new Set(this.#processes.values());
         const outcomes: readonly PromiseSettledResult<void>[] =
             await this.#releaseProcesses(captured);
         await Promise.all(this.#pending);
         const lateTerminals: readonly PromiseSettledResult<void>[] = await Promise.allSettled([
             this.terminals[Symbol.asyncDispose](),
         ]);
-        const late: readonly HostProcess[] = Array.from(this.#processes.values()).filter(
-            (process: HostProcess): boolean =>
+        const late: readonly HostWorkspaceProcess[] = Array.from(this.#processes.values()).filter(
+            (process: HostWorkspaceProcess): boolean =>
                 !captured.has(process) && !this.#lateCleanupFailures.has(process),
         );
         const lateOutcomes: readonly PromiseSettledResult<void>[] =
@@ -882,10 +926,10 @@ export class HostWorkspace implements AsyncDisposable {
     }
 
     async #releaseProcesses(
-        processes: Iterable<HostProcess>,
+        processes: Iterable<HostWorkspaceProcess>,
     ): Promise<readonly PromiseSettledResult<void>[]> {
         return await Promise.allSettled(
-            Array.from(processes, async (process: HostProcess): Promise<void> => {
+            Array.from(processes, async (process: HostWorkspaceProcess): Promise<void> => {
                 await process[Symbol.asyncDispose]();
                 if (this.#processes.get(process.id) === process) {
                     this.#processes.delete(process.id);

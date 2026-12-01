@@ -98,8 +98,13 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
         name: string,
         argumentsValue: HostJsonObject,
         observation?: HostReadObservationStart,
+        operationSignal?: AbortSignal,
     ): Promise<string> {
-        this.signal.throwIfAborted();
+        const signal: AbortSignal =
+            operationSignal === undefined
+                ? this.signal
+                : AbortSignal.any([this.signal, operationSignal]);
+        signal.throwIfAborted();
         if (
             observation !== undefined &&
             name !== ConnectorHostTool.ProcessStart &&
@@ -139,7 +144,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                 true,
             );
         }
-        return await this.#dispatch(known, check.arguments, observation);
+        return await this.#dispatch(known, check.arguments, observation, signal);
     }
 
     /**
@@ -153,12 +158,13 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
         tool: ConnectorHostTool,
         args: ConnectorHostArguments,
         observation: HostReadObservationStart | undefined,
+        signal: AbortSignal,
     ): Promise<string> {
         const host: HostWorkspace = this.workspace;
         switch (tool) {
             case ConnectorHostTool.NetworkResolve:
                 return this.#serialize({
-                    addresses: await host.resolveNetwork(args.text('hostname'), this.signal),
+                    addresses: await host.resolveNetwork(args.text('hostname'), signal),
                 });
             case ConnectorHostTool.HttpOpen:
                 return this.#serialize(
@@ -172,7 +178,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                             timeoutMs: args.integer('timeoutMs'),
                             idleTimeoutMs: args.integer('idleTimeoutMs'),
                         },
-                        this.signal,
+                        signal,
                     ),
                 );
             case ConnectorHostTool.HttpRead: {
@@ -200,7 +206,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                 return this.#serialize(
                     await host.inspectEnvironment(
                         { programs: args.list('programs'), variables: args.list('variables') },
-                        this.signal,
+                        signal,
                     ),
                 );
             case ConnectorHostTool.DesktopInfo:
@@ -272,7 +278,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                     : '{"sent":true,"replaced":true,"verified":true}';
             }
             case ConnectorHostTool.ComputerInfo:
-                return this.#serialize(await SystemInfo.read(this.signal));
+                return this.#serialize(await SystemInfo.read(signal));
             case ConnectorHostTool.FileRead: {
                 const snapshot: ConnectorHostArguments | null = args.optionalRecord('snapshot');
                 const result: Awaited<ReturnType<HostWorkspace['read']>> = await host.read(
@@ -280,7 +286,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                     args.optionalDecimal('offset', 0n),
                     this.#maximumBytes(args),
                     snapshot === null ? undefined : HostFileSnapshotCodec.decode(snapshot),
-                    this.signal,
+                    signal,
                 );
                 return this.#serialize({
                     ...result,
@@ -293,7 +299,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                     await host.digest(
                         args.text('path'),
                         HostFileSnapshotCodec.decode(args.record('snapshot')),
-                        this.signal,
+                        signal,
                     ),
                 );
             case ConnectorHostTool.FileWrite:
@@ -351,7 +357,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                         args.optionalDecimal('stderrOffset', 0n),
                         this.#maximumBytes(args),
                         args.optionalInteger('waitMs', 0),
-                        this.signal,
+                        signal,
                     ),
                 );
             case ConnectorHostTool.ProcessWrite: {
@@ -374,7 +380,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                         this.#bounds.waitedOutputChunkBytes ?? this.#bounds.defaultChunkBytes,
                     ),
                     waitMs,
-                    this.signal,
+                    signal,
                 );
                 return `{"accepted":true,"output":${this.#snapshot(output)}}`;
             }

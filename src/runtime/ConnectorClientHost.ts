@@ -168,6 +168,7 @@ export class ConnectorClientHost implements AsyncDisposable {
                 const terminalSupported: boolean = await HostTerminal.available(windowsLauncher);
                 host.#workspace = await HostWorkspace.create({
                     directory: grant.profile.directory,
+                    shareMcp: true,
                     authorization: {
                         authorize: (): Promise<void> =>
                             host === null

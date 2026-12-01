@@ -43,6 +43,7 @@ export class HostMcpCommand {
         await using workspace: HostWorkspace = await HostWorkspace.create({
             directory: args[3],
             authorization: new HostMcpGrant(signal),
+            shareMcp: true,
             ...(windowsLauncher === undefined ? {} : { windowsLauncher }),
         });
         process.stderr.write('Full-computer MCP access is active.\n');

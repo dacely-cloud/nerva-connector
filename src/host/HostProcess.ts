@@ -88,25 +88,8 @@ export class HostProcess implements AsyncDisposable {
             }
         }
         let child: ChildProcess;
-        const inherited: NodeJS.ProcessEnv =
-            request.inheritEnvironment === undefined
-                ? process.env
-                : HostProcess.#inheritedEnvironment(
-                      request.inheritEnvironment,
-                      request.environment,
-                  );
-        const environment: NodeJS.ProcessEnv = { ...inherited, ...request.environment };
-        for (const omitted of request.unsetEnvironment ?? []) {
-            if (process.platform === 'win32') {
-                for (const key of Object.keys(environment)) {
-                    if (key.toUpperCase() === omitted.toUpperCase()) {
-                        delete environment[key];
-                    }
-                }
-            } else {
-                delete environment[omitted];
-            }
-        }
+        const [inherited, environment]: readonly [NodeJS.ProcessEnv, NodeJS.ProcessEnv] =
+            HostProcess.environment(request);
         try {
             child = spawn(executable, arguments_, {
                 cwd: directory,
@@ -185,6 +168,32 @@ export class HostProcess implements AsyncDisposable {
                 }
             });
         }
+    }
+
+    /** The exact worker and child environments used by the native launch and MCP connection identity. */
+    public static environment(
+        request: HostProcessRequest,
+    ): readonly [NodeJS.ProcessEnv, NodeJS.ProcessEnv] {
+        const inherited: NodeJS.ProcessEnv =
+            request.inheritEnvironment === undefined
+                ? process.env
+                : HostProcess.#inheritedEnvironment(
+                      request.inheritEnvironment,
+                      request.environment,
+                  );
+        const environment: NodeJS.ProcessEnv = { ...inherited, ...request.environment };
+        for (const omitted of request.unsetEnvironment ?? []) {
+            if (process.platform === 'win32') {
+                for (const key of Object.keys(environment)) {
+                    if (key.toUpperCase() === omitted.toUpperCase()) {
+                        delete environment[key];
+                    }
+                }
+            } else {
+                delete environment[omitted];
+            }
+        }
+        return [inherited, environment];
     }
 
     /** Restrict the worker as well as its child, without applying caller overrides to the POSIX worker. */

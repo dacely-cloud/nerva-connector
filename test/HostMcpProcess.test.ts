@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { expect, it } from 'vitest';
+import { McpStdioLaunch } from 'nerva-connector-protocol/protocol/McpStdioLaunch.js';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
 import {
     HostMcpProtocol,
@@ -382,4 +383,58 @@ it('built CLI session EOF releases a still-running nested MCP child', async (): 
         }
     }
     expect(live).toBe(false);
+});
+
+it('the packaged CLI and signed host worker share one native MCP peer between two task handles', async (): Promise<void> => {
+    await using fixture: HostMcpProcessFixture = await HostMcpProcessFixture.create();
+    const fields = McpStdioLaunch.deviceEnvelope(
+        { command: process.execPath, args: [fixture.server], env: {}, cwd: null },
+        fixture.directory,
+    );
+    const start = async (): Promise<string> => {
+        const state: HostJsonObject = await fixture.call('process_start', {
+            executable: fields.command,
+            arguments: fields.args,
+            environment: fields.env,
+            directory: fields.cwd,
+            timeoutMs: 30000,
+        });
+        if (typeof state['processId'] !== 'string') {
+            throw new Error('Missing MCP task handle');
+        }
+        return state['processId'];
+    };
+    const [a, b]: readonly [string, string] = await Promise.all([start(), start()]);
+    expect(a).not.toBe(b);
+    const exchange = async (
+        processId: string,
+        method: string,
+        offset: string,
+    ): Promise<HostJsonObject> => {
+        await fixture.call('process_write', {
+            processId,
+            data: JSON.stringify({ jsonrpc: '2.0', id: 12, method, params: {} }) + '\n',
+            encoding: 'utf8',
+            end: false,
+        });
+        return childResponse(fixture, processId, offset);
+    };
+    const [left, right] = await Promise.all([
+        exchange(a, 'initialize', '0'),
+        exchange(b, 'initialize', '0'),
+    ]);
+    expect(left['response']).toMatchObject({
+        id: 12,
+        result: { serverInfo: { name: 'nested-fixture' } },
+    });
+    expect(right['response']).toEqual(left['response']);
+    await fixture.call('process_stop', { processId: a });
+    await fixture.call('process_release', { processId: a });
+    if (typeof right['cursor'] !== 'string') {
+        throw new Error('Missing reply cursor');
+    }
+    expect((await exchange(b, 'ping', right['cursor']))['response']).toMatchObject({
+        id: 12,
+        result: { count: 1 },
+    });
 });

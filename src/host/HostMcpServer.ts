@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import type { Readable, Writable } from 'node:stream';
+import { HostWorkspaceLimits } from './HostWorkspaceTypes.js';
 import {
     HostMcpProtocol,
     HostMcpRevision,
@@ -31,11 +32,18 @@ interface HostMcpCatalogResult {
     readonly cacheScope?: 'private';
 }
 
+interface HostMcpActiveCall {
+    readonly stop: AbortController;
+    readonly work: Promise<void>;
+}
+
 /** Bounded stdio MCP transport; stdout contains protocol messages exclusively. */
 export class HostMcpServer {
     static readonly #decoder: TextDecoder = new TextDecoder('utf-8', { fatal: true });
     #state: HostMcpState = HostMcpState.New;
     #running: boolean = false;
+    readonly #active: Map<string | number, HostMcpActiveCall> = new Map();
+    #retained: number = 0;
 
     /** The caller owns authorization, tool resources, and the input/output stream lifecycle. */
     public constructor(
@@ -53,19 +61,22 @@ export class HostMcpServer {
         }
     }
 
-    /** Pull-based framing keeps one bounded request in flight and respects output backpressure. */
+    /** Protocol setup stays ordered while independent tool requests execute and complete by ID. */
     public async run(signal: AbortSignal): Promise<void> {
         if (this.#running) {
             throw new Error('MCP server already started');
         }
         this.#running = true;
         signal.throwIfAborted();
+        const stop: AbortController = new AbortController();
+        const lifetime: AbortSignal = AbortSignal.any([signal, stop.signal]);
         let pending: Buffer = Buffer.alloc(0);
         const abort: () => void = (): void => {
             this.input.destroy();
         };
-        const outputError: () => void = (): void => {
-            this.input.destroy();
+        const outputError: (error: Error) => void = (error: Error): void => {
+            stop.abort(error);
+            this.input.destroy(error);
         };
         this.output.on('error', outputError);
         signal.addEventListener('abort', abort, { once: true });
@@ -90,7 +101,7 @@ export class HostMcpServer {
                     if (newline < 0) {
                         break;
                     }
-                    await this.#line(pending, signal);
+                    await this.#line(pending, lifetime);
                     pending = Buffer.alloc(0);
                     offset = end + 1;
                 }
@@ -98,11 +109,30 @@ export class HostMcpServer {
             if (pending.byteLength !== 0 && !signal.aborted) {
                 await this.#error(null, -32700, 'Incomplete MCP message', signal);
             }
+            if (!lifetime.aborted && this.#active.size !== 0) {
+                const drained: Promise<void> = Promise.all(
+                    [...this.#active.values()].map(
+                        (call: HostMcpActiveCall): Promise<void> => call.work,
+                    ),
+                ).then((): void => undefined);
+                const ended: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
+                const abortDrain = (): void => ended.resolve(undefined);
+                lifetime.addEventListener('abort', abortDrain, { once: true });
+                try {
+                    await Promise.race([drained, ended.promise]);
+                } finally {
+                    lifetime.removeEventListener('abort', abortDrain);
+                }
+            }
+            if (stop.signal.aborted && !signal.aborted) {
+                stop.signal.throwIfAborted();
+            }
         } catch (caught: unknown) {
             if (!signal.aborted) {
                 throw caught;
             }
         } finally {
+            stop.abort();
             signal.removeEventListener('abort', abort);
             this.output.removeListener('error', outputError);
         }
@@ -124,6 +154,12 @@ export class HostMcpServer {
             return;
         }
         if (request.notification) {
+            if (request.method === 'notifications/cancelled') {
+                const id: HostJsonValue | undefined = request.params['requestId'];
+                if (typeof id === 'string' || typeof id === 'number') {
+                    this.#active.get(id)?.stop.abort();
+                }
+            }
             if (
                 request.method === 'notifications/initialized' &&
                 this.#state === HostMcpState.Negotiated
@@ -162,7 +198,7 @@ export class HostMcpServer {
                     signal,
                 );
             }
-            return this.#dispatch(request, true, signal);
+            return this.#dispatch(request, true, signal, bytes.length);
         }
         if (request.method === 'initialize') {
             const info: HostJsonValue | undefined = request.params['clientInfo'];
@@ -195,10 +231,15 @@ export class HostMcpServer {
         ) {
             return this.#error(request.id, -32002, 'MCP initialization required', signal);
         }
-        return this.#dispatch(request, false, signal);
+        return this.#dispatch(request, false, signal, bytes.length);
     }
 
-    async #dispatch(request: HostMcpRequest, modern: boolean, signal: AbortSignal): Promise<void> {
+    async #dispatch(
+        request: HostMcpRequest,
+        modern: boolean,
+        signal: AbortSignal,
+        bytes: number,
+    ): Promise<void> {
         if (request.method === 'ping') {
             return this.#response(request.id, {}, modern, signal);
         }
@@ -225,20 +266,62 @@ export class HostMcpServer {
         ) {
             return this.#invalidParams(request, signal);
         }
+        const id: string | number | null = request.id;
+        if (id === null || this.#active.has(id)) {
+            return this.#error(id, -32600, 'Duplicate or missing MCP request ID', signal);
+        }
+        // Budget in-flight parsed input and per-request state, independently of the number of agents.
+        const retained: number = bytes + 512;
+        if (this.#retained + retained > HostWorkspaceLimits.streamBytes) {
+            return this.#error(id, -32000, 'Pending MCP input exceeds the stream budget', signal);
+        }
+        this.#retained += retained;
+        const stop: AbortController = new AbortController();
+        const work: Promise<void> = this.#call(
+            id,
+            name,
+            args ?? {},
+            modern,
+            signal,
+            AbortSignal.any([signal, stop.signal]),
+        );
+        this.#active.set(id, { stop, work });
+        const done = (): void => {
+            this.#active.delete(id);
+            this.#retained -= retained;
+        };
+        void work.then(done, (error: unknown): void => {
+            done();
+            if (!signal.aborted) {
+                this.input.destroy(error instanceof Error ? error : new Error('MCP output failed'));
+            }
+        });
+    }
+
+    async #call(
+        id: string | number,
+        name: string,
+        args: HostJsonObject,
+        modern: boolean,
+        lifetime: AbortSignal,
+        signal: AbortSignal,
+    ): Promise<void> {
         let text: string;
         let isError: boolean = false;
         try {
-            text = await this.service.call(name, args ?? {});
+            text = await this.service.call(name, args, undefined, signal);
         } catch {
             text = 'Host operation failed. Verify before retrying.';
             isError = true;
         }
-        return this.#response(
-            request.id,
-            { content: [{ type: 'text', text }], isError },
-            modern,
-            signal,
-        );
+        if (!signal.aborted) {
+            await this.#response(
+                id,
+                { content: [{ type: 'text', text }], isError },
+                modern,
+                lifetime,
+            );
+        }
     }
 
     #invalidParams(request: HostMcpRequest, signal: AbortSignal): Promise<void> {
@@ -286,6 +369,9 @@ export class HostMcpServer {
 
     async #write(text: string, signal: AbortSignal): Promise<void> {
         signal.throwIfAborted();
+        if (this.output.writableLength > HostWorkspaceLimits.streamBytes) {
+            throw new Error('MCP output backlog exceeds the stream budget');
+        }
         await new Promise<void>((resolve: () => void, reject: (error: Error) => void): void => {
             const finish: (error?: Error | null) => void = (error?: Error | null): void => {
                 clearTimeout(timer);

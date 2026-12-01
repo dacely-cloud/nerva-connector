@@ -19,6 +19,13 @@ export class HostByteRing {
     #length: number = 0;
     #position: number = 0;
 
+    #capacity: number = HostWorkspaceLimits.streamBytes;
+
+    /** A routed MCP reply arrives atomically. Keep its full frame when it exceeds the ordinary history window. */
+    public constructor(
+        public readonly maximumFrameBytes: number = HostWorkspaceLimits.streamBytes,
+    ) {}
+
     /** Cumulative received bytes remain exact even after older bytes leave the ring. */
     public get endOffset(): bigint {
         return this.#end;
@@ -30,11 +37,10 @@ export class HostByteRing {
         if (bytes.length === 0) {
             return;
         }
+        this.#capacity = Math.max(this.#capacity, Math.min(bytes.length, this.maximumFrameBytes));
         const chunk: Buffer =
-            bytes.length > HostWorkspaceLimits.streamBytes
-                ? bytes.subarray(bytes.length - HostWorkspaceLimits.streamBytes)
-                : bytes;
-        this.#reserve(Math.min(HostWorkspaceLimits.streamBytes, this.#length + chunk.length));
+            bytes.length > this.#capacity ? bytes.subarray(bytes.length - this.#capacity) : bytes;
+        this.#reserve(Math.min(this.#capacity, this.#length + chunk.length));
         const first: number = Math.min(chunk.length, this.#bytes.length - this.#position);
         chunk.copy(this.#bytes, this.#position, 0, first);
         chunk.copy(this.#bytes, 0, first);
@@ -84,10 +90,7 @@ export class HostByteRing {
             return;
         }
         const grown: Buffer = Buffer.alloc(
-            Math.min(
-                HostWorkspaceLimits.streamBytes,
-                Math.max(needed, size * 2, HostByteRing.#INITIAL_BYTES),
-            ),
+            Math.min(this.#capacity, Math.max(needed, size * 2, HostByteRing.#INITIAL_BYTES)),
         );
         if (this.#length > 0) {
             const start: number = (this.#position - this.#length + size) % size;

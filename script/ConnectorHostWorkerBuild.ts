@@ -28,7 +28,7 @@ export class ConnectorHostWorkerBuild {
             licenses.push('/** ' + name + ' license:\n' + license + '\n*/');
         }
         const bundle: RolldownBuild = await rolldown({
-            input: resolve('src/host/HostProcessWorker.ts'),
+            input: resolve('src/host/HostWorkerEntry.ts'),
             platform: 'node',
             plugins: [ConnectorWindowsArtifact.plugin(windows)],
             transform: {

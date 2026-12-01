@@ -3,6 +3,7 @@
 
 import { PassThrough, Writable } from 'node:stream';
 import { expect, it } from 'vitest';
+import { mcpRecord } from '../src/host/HostMcpFrames.js';
 import { HostMcpServer } from '../src/host/HostMcpServer.js';
 import {
     HostMcpProtocol,
@@ -252,4 +253,60 @@ it('bounds a client that stops reading stdout and releases the input session', a
     await expect(running).rejects.toThrow('output deadline');
     expect(output.destroyed).toBe(true);
     expect(input.destroyed).toBe(true);
+});
+
+it('keeps a shared stream responsive while one agent runs a tool and cancels only that request', async (): Promise<void> => {
+    const input: PassThrough = new PassThrough();
+    const output: PassThrough = new PassThrough();
+    const held = Promise.withResolvers<undefined>();
+    const cancelled = Promise.withResolvers<undefined>();
+    const packets: HostJsonObject[] = [];
+    const fast = Promise.withResolvers<undefined>();
+    output.on('data', (bytes: Buffer): void => {
+        const packet: unknown = JSON.parse(bytes.toString());
+        if (!mcpRecord(packet)) {
+            throw new Error('Invalid test response');
+        }
+        packets.push(packet);
+        if (packet['id'] === 'slow') {
+            fast.resolve(undefined);
+        }
+    });
+    const service: HostMcpTools = {
+        tools: new McpToolsFixture().tools,
+        call: async (_name, args, _observation, signal): Promise<string> => {
+            if (args['hold'] === true) {
+                if (signal === undefined) {
+                    throw new Error('Missing call signal');
+                }
+                held.resolve(undefined);
+                await new Promise<void>((resolve): void => {
+                    signal.addEventListener(
+                        'abort',
+                        (): void => {
+                            cancelled.resolve(undefined);
+                            resolve();
+                        },
+                        { once: true },
+                    );
+                });
+            }
+            return 'ok';
+        },
+    };
+    const running: Promise<void> = new HostMcpServer(service, input, output).run(
+        new AbortController().signal,
+    );
+    input.write(initialization + '\n' + initialized + '\n');
+    input.write(
+        '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"probe","arguments":{"hold":true}}}\n',
+    );
+    await held.promise;
+    input.write('{"jsonrpc":"2.0","id":"slow","method":"tools/call","params":{"name":"probe"}}\n');
+    await fast.promise;
+    input.write('{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}\n');
+    await cancelled.promise;
+    input.end('{"jsonrpc":"2.0","id":8,"method":"ping"}\n');
+    await running;
+    expect(packets.map((p: HostJsonObject) => p['id'])).toEqual([1, 'slow', 8]);
 });

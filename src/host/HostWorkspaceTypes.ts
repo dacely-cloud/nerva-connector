@@ -56,6 +56,8 @@ export interface HostWorkspaceAuthorization {
 export interface HostWorkspaceOptions {
     readonly directory: string;
     readonly authorization: HostWorkspaceAuthorization;
+    /** Share MCP streams only inside this paired host grant. Standalone processes retain their own lifetime. */
+    readonly shareMcp?: boolean;
     /** A caller-verified compiled Windows job launcher; required on Windows. */
     readonly windowsLauncher?: string;
     /** Explicit local interactive session override; never supplied by an untrusted tool request. */
