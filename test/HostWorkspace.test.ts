@@ -237,6 +237,51 @@ it('a waited write returns the complete stdout line and validates its cursors be
     expect(response.stdout.nextOffset).toBe(11n);
 });
 
+it('a waited write carrying several JSON-RPC requests returns all of their answer lines together', async (): Promise<void> => {
+    await using fixture: HostWorkspaceFixture = await HostWorkspaceFixture.create();
+    const started: HostProcessSnapshot = await fixture.host.start(
+        command(
+            "require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => { const message = JSON.parse(line); if (message.id === undefined) return; const answer = JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { method: message.method } }) + '\\n'; if (message.method === 'tools/list') { setTimeout(() => process.stdout.write(answer), 60); } else { process.stdout.write(answer); } })",
+        ),
+    );
+    const signal: AbortSignal = AbortSignal.timeout(5000);
+    const request = (id: number, method: string): string =>
+        JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }) + '\n';
+    const both: HostProcessSnapshot = await fixture.host.inputWithOutput(
+        started.processId,
+        Buffer.from(request(1, 'server/discover') + request(2, 'tools/list')),
+        false,
+        0n,
+        0n,
+        65536,
+        2000,
+        signal,
+    );
+    const answers: readonly unknown[] = both.stdout.bytes
+        .toString()
+        .trim()
+        .split('\n')
+        .map((line: string): unknown => JSON.parse(line));
+    expect(answers).toMatchObject([{ id: 1 }, { id: 2 }]);
+    const notified: number = performance.now();
+    const single: HostProcessSnapshot = await fixture.host.inputWithOutput(
+        started.processId,
+        Buffer.from(
+            JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) +
+                '\n' +
+                request(3, 'ping'),
+        ),
+        false,
+        both.stdout.nextOffset,
+        0n,
+        65536,
+        2000,
+        signal,
+    );
+    expect(performance.now() - notified).toBeLessThan(1000);
+    expect(JSON.parse(single.stdout.bytes.toString())).toMatchObject({ id: 3 });
+});
+
 it('waited writes can return a large MCP catalog in one reply while ordinary reads retain their bound', async (): Promise<void> => {
     await using fixture: HostWorkspaceFixture = await HostWorkspaceFixture.create();
     const started: HostProcessSnapshot = await fixture.host.start(

@@ -33,6 +33,7 @@ import type {
 import { HostFileDigest } from './HostFileDigest.js';
 import { HostFilesystem } from './HostFilesystem.js';
 import { HostProcess } from './HostProcess.js';
+import { HostReplyLines } from './HostReplyLines.js';
 import type { HostMcpPool } from './HostMcpPool.js';
 import type { HostMcpChannel } from './HostMcpChannel.js';
 import { HostPtyPool } from './HostPtyPool.js';
@@ -634,13 +635,17 @@ export class HostWorkspace implements AsyncDisposable {
                     stderrOffset,
                     maximum,
                     waitMs,
-                    false,
+                    0,
                     signal,
                 ),
         );
     }
 
-    /** Checks both permissions and cursors before writing, then waits for a stdout line, exit or deadline. */
+    /**
+     * Checks both permissions and cursors before writing, then waits for a stdout line, exit or deadline.
+     * @remarks Input carrying several newline-delimited JSON-RPC requests waits for as many stdout
+     * lines, so their answers return together; see {@link HostReplyLines}.
+     */
     public async inputWithOutput(
         processId: string,
         bytes: Buffer,
@@ -670,7 +675,7 @@ export class HostWorkspace implements AsyncDisposable {
                             stderrOffset,
                             maximum,
                             waitMs,
-                            true,
+                            HostReplyLines.expected(bytes),
                             signal,
                         );
                     },
@@ -678,13 +683,18 @@ export class HostWorkspace implements AsyncDisposable {
         );
     }
 
+    /**
+     * Waits for output past the offsets until enough of it exists, the process ends, a window fills
+     * or the deadline passes.
+     * @param lines - Complete stdout lines to wait for, or 0 to return on any output
+     */
     async #waitForOutput(
         process: HostWorkspaceProcess,
         stdoutOffset: bigint,
         stderrOffset: bigint,
         maximum: number,
         waitMs: number,
-        line: boolean,
+        lines: number,
         signal: AbortSignal,
     ): Promise<HostProcessSnapshot> {
         const deadline: number = performance.now() + waitMs;
@@ -704,8 +714,8 @@ export class HostWorkspace implements AsyncDisposable {
                 snapshot.stderr.truncated ||
                 snapshot.stdout.bytes.length === maximum ||
                 snapshot.stderr.bytes.length === maximum ||
-                (line
-                    ? snapshot.stdout.bytes.includes(10)
+                (lines > 0
+                    ? HostReplyLines.complete(snapshot.stdout.bytes, lines)
                     : snapshot.stdout.bytes.length + snapshot.stderr.bytes.length > 0)
             ) {
                 return snapshot;
