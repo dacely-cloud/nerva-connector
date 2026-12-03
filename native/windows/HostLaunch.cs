@@ -125,7 +125,10 @@ public static partial class NexaConnectorHostProcess
                 StringBuilder command;
                 string batch = verbatim
                     ? null
-                    : NexaConnectorHostBatchCommand.ResolveInterpreterCommand(executable, arguments);
+                    : NexaConnectorHostBatchCommand.ResolveInterpreterCommand(
+                        executable,
+                        arguments
+                    );
                 if (batch != null)
                 {
                     arguments = new string[0];
@@ -147,7 +150,11 @@ public static partial class NexaConnectorHostProcess
                 else
                 {
                     applicationName = Path.Combine(Environment.SystemDirectory, "cmd.exe");
-                    command = NexaConnectorHostBatchCommand.Build(applicationName, batch, arguments);
+                    command = NexaConnectorHostBatchCommand.Build(
+                        applicationName,
+                        batch,
+                        arguments
+                    );
                 }
                 if (command.Length > 32766)
                 {

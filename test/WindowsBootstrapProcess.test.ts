@@ -30,17 +30,13 @@ it.skipIf(process.platform !== 'win32')(
                 realpath(directory),
             ]);
             const payload: string = '{"jsonrpc":"2.0","id":"€","method":"server/discover"}\n';
-            const result: SpawnSyncReturns<string> = spawnSync(
-                executable,
-                [node, cwd],
-                {
-                    input: '{"header":"€"}\n' + payload,
-                    encoding: 'utf8',
-                    timeout: 15000,
-                    maxBuffer: 8192,
-                    windowsHide: true,
-                },
-            );
+            const result: SpawnSyncReturns<string> = spawnSync(executable, [node, cwd], {
+                input: '{"header":"€"}\n' + payload,
+                encoding: 'utf8',
+                timeout: 15000,
+                maxBuffer: 8192,
+                windowsHide: true,
+            });
             expect(result.error).toBeUndefined();
             expect(result.status, result.stderr).toBe(0);
             expect(result.stdout).toBe(payload);

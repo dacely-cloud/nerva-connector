@@ -16,7 +16,19 @@ internal static class NexaConnectorHostBatchCommand
     private const uint FilenameTooLong = 206;
     private const string DefaultExtensions = ".COM;.EXE;.BAT;.CMD";
     private const string Step = "batch-command";
-    private static readonly char[] CmdSeparators = { '&', '|', '<', '>', '(', ')', '^', '=', ',', ';' };
+    private static readonly char[] CmdSeparators =
+    {
+        '&',
+        '|',
+        '<',
+        '>',
+        '(',
+        ')',
+        '^',
+        '=',
+        ',',
+        ';',
+    };
     private static readonly char[] InvalidPathCharacters = Path.GetInvalidPathChars();
     private static readonly char[] PathQualifiers = { '\\', '/', ':' };
 
@@ -31,8 +43,10 @@ internal static class NexaConnectorHostBatchCommand
     internal static string ResolveInterpreterCommand(string executable, string[] arguments)
     {
         if (
-            (!String.Equals(executable, "cmd.exe", StringComparison.OrdinalIgnoreCase)
-                && !String.Equals(executable, "cmd", StringComparison.OrdinalIgnoreCase))
+            (
+                !String.Equals(executable, "cmd.exe", StringComparison.OrdinalIgnoreCase)
+                && !String.Equals(executable, "cmd", StringComparison.OrdinalIgnoreCase)
+            )
             || arguments.Length != 2
             || !String.Equals(arguments[0], "/c", StringComparison.OrdinalIgnoreCase)
         )
@@ -40,7 +54,8 @@ internal static class NexaConnectorHostBatchCommand
             return null;
         }
         string operand = arguments[1].Trim();
-        bool quoted = operand.Length >= 2 && operand[0] == '"' && operand[operand.Length - 1] == '"';
+        bool quoted =
+            operand.Length >= 2 && operand[0] == '"' && operand[operand.Length - 1] == '"';
         string path = quoted ? operand.Substring(1, operand.Length - 2) : operand;
         if (
             path.Length == 0
@@ -95,9 +110,10 @@ internal static class NexaConnectorHostBatchCommand
             : (String.IsNullOrEmpty(pathExt) ? DefaultExtensions : pathExt).Split(
                 ExtensionSeparator
             );
-        string resolved = name.IndexOfAny(PathQualifiers) >= 0
-            ? Find(Path.GetFullPath(name), extensions)
-            : FindOnPath(name, extensions);
+        string resolved =
+            name.IndexOfAny(PathQualifiers) >= 0
+                ? Find(Path.GetFullPath(name), extensions)
+                : FindOnPath(name, extensions);
         if (resolved == null && explicitBatch)
         {
             throw new NexaConnectorHostCreateException(FileNotFound, Step);

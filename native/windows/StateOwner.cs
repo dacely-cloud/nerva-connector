@@ -308,12 +308,35 @@ public static partial class NexaConnectorStateOwner
                 Fields(request, "path");
                 string mcpDirectory = Canonical(Text(request, "path"));
                 const string catalogLeaf = ".nerva-connector";
-                if (!String.Equals(Path.GetFileName(mcpDirectory), catalogLeaf, StringComparison.OrdinalIgnoreCase))
+                if (
+                    !String.Equals(
+                        Path.GetFileName(mcpDirectory),
+                        catalogLeaf,
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                )
                 {
                     throw new Failure("invalid");
                 }
-                using (PinnedPath parent = OpenPath(owner, Path.GetDirectoryName(mcpDirectory), false, false))
-                using (SafeFileHandle catalog = Open(parent.Last, catalogLeaf, ReadDirectory, 3, true, Descriptor(owner.Sid), 3))
+                using (
+                    PinnedPath parent = OpenPath(
+                        owner,
+                        Path.GetDirectoryName(mcpDirectory),
+                        false,
+                        false
+                    )
+                )
+                using (
+                    SafeFileHandle catalog = Open(
+                        parent.Last,
+                        catalogLeaf,
+                        ReadDirectory,
+                        3,
+                        true,
+                        Descriptor(owner.Sid),
+                        3
+                    )
+                )
                 {
                     CheckObject(catalog, true);
                     CheckAcl(catalog, true, owner.Sid);
@@ -455,7 +478,11 @@ public static partial class NexaConnectorStateOwner
         return String.Equals(name, "device-key.json", StringComparison.OrdinalIgnoreCase)
             || String.Equals(name, "device-key.json.partial", StringComparison.OrdinalIgnoreCase)
             || String.Equals(name, "mcp-oauth-credential", StringComparison.OrdinalIgnoreCase)
-            || String.Equals(name, "mcp-oauth-credential.partial", StringComparison.OrdinalIgnoreCase);
+            || String.Equals(
+                name,
+                "mcp-oauth-credential.partial",
+                StringComparison.OrdinalIgnoreCase
+            );
     }
 
     private static Lease GetLease(Owner owner, string token)
