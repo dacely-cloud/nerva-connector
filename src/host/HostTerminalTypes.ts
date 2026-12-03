@@ -48,6 +48,5 @@ export class HostTerminalLimits {
     public static readonly inputMs: number = 10000;
     public static readonly controlMs: number = 10000;
     public static readonly stopMs: number = 30000;
-    public static readonly controls: bigint = 4096n;
     public static readonly pendingControls: number = 16;
 }

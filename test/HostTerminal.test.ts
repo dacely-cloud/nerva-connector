@@ -421,29 +421,78 @@ it('Windows mutual authentication sends no start secret until a valid native hel
     expect(fixture.errors).toHaveLength(0);
 });
 
-it('ordinary resize admission reserves the final bounded native control for cleanup', async (): Promise<void> => {
-    await using fixture: TerminalChannelFixture = new TerminalChannelFixture();
-    fixture.native.on('data', (bytes: Buffer): void => {
-        const raw: unknown = JSON.parse(bytes.toString('utf8'));
-        const value: Readonly<Record<string, unknown>> = Boundary.record(raw, [
-            'token',
-            'operation',
-            'id',
-            'cols',
-            'rows',
-        ]);
-        if (typeof value['id'] !== 'string') {
-            throw new Error('Control ID required');
+/** Collects each complete control line the channel writes, whatever the stream chunking. */
+function controlIds(
+    native: Duplex,
+    acknowledge: boolean,
+    fixture: TerminalChannelFixture,
+): string[] {
+    const ids: string[] = [];
+    let pending: string = '';
+    native.on('data', (bytes: Buffer): void => {
+        pending += bytes.toString('utf8');
+        for (let end: number = pending.indexOf('\n'); end >= 0; end = pending.indexOf('\n')) {
+            const raw: unknown = JSON.parse(pending.slice(0, end));
+            pending = pending.slice(end + 1);
+            const value: Readonly<Record<string, unknown>> = Boundary.record(raw, [
+                'token',
+                'operation',
+                'id',
+                'cols',
+                'rows',
+            ]);
+            if (typeof value['id'] !== 'string') {
+                throw new Error('Control ID required');
+            }
+            ids.push(value['id']);
+            if (acknowledge) {
+                fixture.send({ kind: 'control', id: value['id'], ok: true });
+            }
         }
-        fixture.send({ kind: 'control', id: value['id'], ok: true });
     });
-    for (let index: number = 0; index < 4095; index += 1) {
+    return ids;
+}
+
+it('terminal controls have no lifetime count: thousands of acknowledged resizes still admit a stop', async (): Promise<void> => {
+    await using fixture: TerminalChannelFixture = new TerminalChannelFixture();
+    const ids: string[] = controlIds(fixture.native, true, fixture);
+    for (let index: number = 0; index < 5000; index += 1) {
         await fixture.channel.control(HostTerminalControlKind.Resize, 80, 24);
     }
-    await expect(fixture.channel.control(HostTerminalControlKind.Resize, 81, 24)).rejects.toThrow(
-        'admission',
-    );
     await fixture.channel.control(HostTerminalControlKind.Stop);
+    expect(ids).toHaveLength(5001);
+    expect(ids.at(-1)).toBe('5001');
+    expect(fixture.errors).toHaveLength(0);
+});
+
+it('a resize beyond the native slots waits its turn instead of failing, while a stop takes the reserved slot', async (): Promise<void> => {
+    await using fixture: TerminalChannelFixture = new TerminalChannelFixture();
+    const ids: string[] = controlIds(fixture.native, false, fixture);
+    const resizes: Promise<void>[] = Array.from(
+        { length: 16 },
+        (_: unknown, index: number): Promise<void> =>
+            fixture.channel.control(HostTerminalControlKind.Resize, 80 + index, 24),
+    );
+    await fixture.turn();
+    expect(ids).toHaveLength(15);
+    const stop: Promise<void> = fixture.channel.control(HostTerminalControlKind.Stop);
+    await fixture.turn();
+    expect(ids).toHaveLength(16);
+    expect(ids.at(-1)).toBe('16');
+    fixture.send({ kind: 'control', id: '1', ok: true });
+    await delay(20);
+    expect(ids).toHaveLength(16);
+    fixture.send({ kind: 'control', id: '16', ok: true });
+    await stop;
+    await vi.waitFor((): void => {
+        expect(ids).toHaveLength(17);
+    });
+    for (let id: number = 2; id <= 17; id += 1) {
+        if (id !== 16) {
+            fixture.send({ kind: 'control', id: id.toString(), ok: true });
+        }
+    }
+    await Promise.all(resizes);
     expect(fixture.errors).toHaveLength(0);
 });
 

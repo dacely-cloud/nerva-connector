@@ -179,7 +179,6 @@ impl Runtime {
         let mut pending = Vec::new();
         let mut previous: Option<(Option<RootExit>, bool)> = None;
         let mut attempted_stop = false;
-        let mut controls = 0usize;
         loop {
             let exit = self.session.root_exit()?;
             let done = self.transfer.output_done.load(Ordering::Acquire);
@@ -203,10 +202,6 @@ impl Runtime {
                 }
             };
             if let Some(line) = line {
-                controls += 1;
-                if controls > 4096 {
-                    return Err(invalid());
-                }
                 let control: Control = serde_json::from_slice(&line).map_err(|_| invalid())?;
                 control.validate(&self.launch.token)?;
                 match control {

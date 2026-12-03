@@ -290,17 +290,12 @@ public static class NexaConnectorHostTerminal
                     authenticated = true;
                 }
                 authentication.Set();
-                int count = 0;
                 while (true)
                 {
                     string line = NexaConnectorHostTerminalProtocol.ReadControl(channel);
                     if (line == null)
                     {
                         break;
-                    }
-                    if (++count > 4096)
-                    {
-                        throw new InvalidOperationException();
                     }
                     NexaConnectorHostTerminalProtocol.Control control =
                         NexaConnectorHostTerminalProtocol.ParseControl(line, token);

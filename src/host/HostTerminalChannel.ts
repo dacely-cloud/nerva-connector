@@ -36,6 +36,7 @@ export class HostTerminalChannel implements AsyncDisposable {
     #stream: Duplex | null = null;
     #buffer: Buffer = Buffer.alloc(0);
     #sequence: bigint = 0n;
+    #freed: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
     #lastAck: bigint = 0n;
     #closed: boolean = false;
     #windows: boolean;
@@ -96,7 +97,14 @@ export class HostTerminalChannel implements AsyncDisposable {
         await this.#write(json + '\n');
     }
 
-    /** Pending controls and lifetime control count are independently finite; a stop retains one reserved slot. */
+    /**
+     * Issues one control and waits for its native acknowledgment.
+     *
+     * @remarks
+     * The native helper holds at most {@link HostTerminalLimits.pendingControls} unacknowledged controls, one of them
+     * reserved for a stop. A control that finds its slots in use waits in arrival order for an acknowledgment or
+     * timeout to free one instead of being refused, and no lifetime count of controls exists.
+     */
     public async control(
         operation: HostTerminalControlKind,
         cols: number | null = null,
@@ -106,15 +114,11 @@ export class HostTerminalChannel implements AsyncDisposable {
             operation === HostTerminalControlKind.Stop
                 ? HostTerminalLimits.pendingControls
                 : HostTerminalLimits.pendingControls - 1;
-        const lifetimeMaximum: bigint =
-            HostTerminalLimits.controls - (operation === HostTerminalControlKind.Stop ? 0n : 1n);
-        if (
-            this.#closed ||
-            this.#broken ||
-            this.#pending.size >= maximum ||
-            this.#sequence >= lifetimeMaximum
-        ) {
-            throw new Error('Terminal control admission exceeded its bound');
+        while (!this.#closed && !this.#broken && this.#pending.size >= maximum) {
+            await this.#freed.promise;
+        }
+        if (this.#closed || this.#broken) {
+            throw new Error('Terminal native channel is unavailable');
         }
         const id: bigint = ++this.#sequence;
         const control: HostTerminalControl = { operation, id, cols, rows };
@@ -122,6 +126,7 @@ export class HostTerminalChannel implements AsyncDisposable {
         const timer: NodeJS.Timeout = setTimeout(
             (): void => {
                 this.#pending.delete(id);
+                this.#free();
                 result.reject(new Error('Terminal control outcome was not confirmed'));
             },
             operation === HostTerminalControlKind.Stop
@@ -141,6 +146,7 @@ export class HostTerminalChannel implements AsyncDisposable {
         } catch (error: unknown) {
             clearTimeout(timer);
             this.#pending.delete(id);
+            this.#free();
             throw error;
         }
     }
@@ -157,11 +163,19 @@ export class HostTerminalChannel implements AsyncDisposable {
         }
         this.#pending.clear();
         this.#issued.clear();
+        this.#free();
         if (this.#server?.listening) {
             await new Promise<void>((resolve: () => void): void => {
                 this.#server?.close((): void => resolve());
             });
         }
+    }
+
+    /** Wakes waiting controls in arrival order; each rechecks its slot before issuing. */
+    #free(): void {
+        const freed: PromiseWithResolvers<undefined> = this.#freed;
+        this.#freed = Promise.withResolvers<undefined>();
+        freed.resolve(undefined);
     }
 
     async #write(value: string): Promise<void> {
@@ -226,6 +240,7 @@ export class HostTerminalChannel implements AsyncDisposable {
                     if (pending !== undefined) {
                         clearTimeout(pending.timer);
                         this.#pending.delete(report.id);
+                        this.#free();
                         if (report.ok) {
                             pending.result.resolve(undefined);
                         } else {
@@ -259,6 +274,7 @@ export class HostTerminalChannel implements AsyncDisposable {
             pending.result.reject(error);
         }
         this.#pending.clear();
+        this.#free();
         this.observer.failed(error, closed);
     }
 

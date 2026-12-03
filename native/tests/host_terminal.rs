@@ -630,3 +630,31 @@ os._exit(9)
     terminal.stop();
     assert_eq!(terminal.final_count(), terminal.bytes.len() as u64);
 }
+
+#[test]
+fn controls_have_no_lifetime_count_beyond_thousands_of_acknowledged_resizes() {
+    let mut terminal = Terminal::launch(
+        r#"import os,time,tty
+tty.setraw(0)
+os.write(1,b'READY\n')
+while True: time.sleep(.1)
+"#,
+    );
+    terminal.output_contains(b"READY\n");
+    for batch in 0..50u64 {
+        for index in 0..100u64 {
+            terminal.send(json!({
+                "token": TOKEN,
+                "operation": "resize",
+                "id": (3 + batch * 100 + index).to_string(),
+                "cols": 80 + index % 2,
+                "rows": 24
+            }));
+        }
+        let last = (102 + batch * 100).to_string();
+        terminal.wait(|value| matches!(value, Report::Control { id, ok: true, .. } if *id == last));
+        terminal.reports.clear();
+    }
+    terminal.stop();
+    assert_eq!(terminal.final_count(), terminal.bytes.len() as u64);
+}
