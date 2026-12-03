@@ -3,6 +3,6 @@
 
 /** One finite application bound is shared by the source builder and signed-release installer. */
 export class ConnectorReleaseLimits {
-    /** Finite 952 KiB budget includes the MCP setup wizard, its JSONC and TOML parsers, its check diagnostics and the host-operation diagnostics with connector log retrieval. */
-    public static readonly applicationBytes: number = 952 * 1024;
+    /** Finite 960 KiB budget includes the MCP setup wizard, its JSONC and TOML parsers, its check diagnostics, the host-operation diagnostics with connector log retrieval and the degraded-path latency watch that reconnects at once. */
+    public static readonly applicationBytes: number = 960 * 1024;
 }
