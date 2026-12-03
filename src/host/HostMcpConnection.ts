@@ -36,6 +36,7 @@ export class HostMcpConnection implements HostMcpChannelOwner {
     #queued: boolean = false;
     #bytes: number = 0;
     #queue: HostMcpWrite[] = [];
+    readonly #waiting: HostMcpWrite[] = [];
     #writing: boolean = false;
     #handshake: string | null = null;
     #closing: boolean = false;
@@ -100,21 +101,38 @@ export class HostMcpConnection implements HostMcpChannelOwner {
         }
     }
 
-    /** Serialize only complete writes to the OS pipe. Requests never wait here for another tool to finish. */
+    /**
+     * Serialize only complete writes to the OS pipe. Requests never wait here for another tool to finish.
+     *
+     * @remarks
+     * The pipe backlog of every caller sharing this process holds at most one maximum frame. A write that would
+     * exceed it waits its first-in, first-out turn until earlier writes reach the pipe instead of being refused, and a
+     * write always enters an empty backlog, so no caller is refused because others are writing.
+     */
     #write(bytes: Buffer, end: boolean): Promise<void> {
-        if (this.#bytes + bytes.length > HostMcpFrames.maximumBytes + 1) {
-            return Promise.reject(new Error('MCP write backlog exceeds the stream budget'));
-        }
-        this.#bytes += bytes.length;
         const flushed: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
-        this.#queue.push({ bytes, end, flushed });
+        const write: HostMcpWrite = { bytes, end, flushed };
+        if (this.#waiting.length > 0 || !this.#fits(bytes.length)) {
+            this.#waiting.push(write);
+        } else {
+            this.#admit(write);
+        }
+        return flushed.promise;
+    }
+
+    #fits(length: number): boolean {
+        return this.#bytes === 0 || this.#bytes + length <= HostMcpFrames.maximumBytes + 1;
+    }
+
+    #admit(write: HostMcpWrite): void {
+        this.#bytes += write.bytes.length;
+        this.#queue.push(write);
         if (!this.#writing) {
             this.#writing = true;
             queueMicrotask((): void => {
                 void this.#flush();
             });
         }
-        return flushed.promise;
     }
 
     async #flush(): Promise<void> {
@@ -157,10 +175,18 @@ export class HostMcpConnection implements HostMcpChannelOwner {
                     throw error;
                 } finally {
                     this.#bytes -= data.length;
+                    for (
+                        let next: HostMcpWrite | undefined = this.#waiting[0];
+                        next !== undefined && this.#fits(next.bytes.length);
+                        next = this.#waiting[0]
+                    ) {
+                        this.#waiting.shift();
+                        this.#admit(next);
+                    }
                 }
             }
         } catch (error: unknown) {
-            for (const item of this.#queue) {
+            for (const item of [...this.#queue, ...this.#waiting.splice(0)]) {
                 item.flushed.reject(error);
             }
             this.#queue = [];

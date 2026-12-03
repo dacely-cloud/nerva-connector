@@ -32,7 +32,8 @@ createInterface({input:process.stdin}).on('line', (line) => {
     if (params.name === 'drop') return process.exit(13);
     if (params.name?.startsWith('hold-')) { held.set(id,params.name); return; }
     if (params.name === 'finish') for (const [key,value] of held) { held.delete(key); send({id:key, result:{value}}); }
-    send({id, result:{generation, ready, pid:process.pid, cancelled, name:params.name}});
+    if (params.name === 'stall') { const until = Date.now() + 1500; while (Date.now() < until); }
+    send({id, result:{generation, ready, pid:process.pid, cancelled, name:params.name, size:params.data?.length}});
 });
 `;
 
@@ -69,6 +70,14 @@ class Peer {
 
     public send(frame: HostJsonObject): Promise<void> {
         return this.host.input(this.id, HostMcpFrames.bytes({ jsonrpc: '2.0', ...frame }), false);
+    }
+
+    /** Delivers one frame larger than a single input chunk as consecutive bounded writes. */
+    public async sendChunked(frame: HostJsonObject): Promise<void> {
+        const bytes: Buffer = HostMcpFrames.bytes({ jsonrpc: '2.0', ...frame });
+        for (let offset: number = 0; offset < bytes.length; offset += 1048576) {
+            await this.host.input(this.id, bytes.subarray(offset, offset + 1048576), false);
+        }
     }
 
     public async next(): Promise<HostJsonObject> {
@@ -225,3 +234,29 @@ it('shares each compatible negotiation while keeping a different client handshak
     await c.send({ id: 3, method: 'tools/call', params: { name: 'after-detach' } });
     expect(await c.next()).toMatchObject({ id: 3, result: { name: 'after-detach' } });
 });
+
+it('a frame that would overfill the shared pipe backlog waits for it to drain instead of being refused', async (): Promise<void> => {
+    await using host: HostWorkspace = await workspace();
+    const [a, b]: readonly [Peer, Peer] = await Promise.all([Peer.open(host), Peer.open(host)]);
+    await Promise.all([a.hello(), b.hello()]);
+    await a.call(2, 'stall');
+    const data: string = 'x'.repeat(20 * 1024 * 1024);
+    await Promise.all([
+        a.sendChunked({ id: 3, method: 'tools/call', params: { name: 'large-a', data } }),
+        b.sendChunked({ id: 3, method: 'tools/call', params: { name: 'large-b', data } }),
+    ]);
+    const answers: Map<unknown, HostJsonObject> = new Map();
+    while (answers.size < 2) {
+        const packet: HostJsonObject = await a.next();
+        if (packet['method'] === undefined) {
+            answers.set(packet['id'], packet);
+        }
+    }
+    expect(answers.get(2)).toMatchObject({ result: { name: 'stall' } });
+    expect(answers.get(3)).toMatchObject({ result: { name: 'large-a', size: data.length } });
+    let answer: HostJsonObject = await b.next();
+    while (answer['method'] !== undefined) {
+        answer = await b.next();
+    }
+    expect(answer).toMatchObject({ id: 3, result: { name: 'large-b', size: data.length } });
+}, 30000);
