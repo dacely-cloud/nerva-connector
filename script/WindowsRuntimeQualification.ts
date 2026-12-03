@@ -64,7 +64,7 @@ export class WindowsRuntimeQualification {
             'bounds an unknown-length body and keeps overflow distinct from completed input',
             'rejects implicit authentication, proxy headers and nonliteral addresses before opening a socket',
             'cancels and joins a real connection before headers settle',
-            'expires abandoned transfers after their finite lifetime and returns capacity only after cleanup',
+            'expires abandoned transfers after their finite lifetime and keeps admitting new ones',
         ],
         'WindowsHostMcp.real.test.ts': [
             'actual Windows cmd.exe standard MCP config preserves environment, persistent stdio and verified Job EOF release',
