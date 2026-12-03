@@ -601,7 +601,10 @@ export class ConnectorClientConnection {
                 this.host?.grant.profile.enabled === true
                     ? {
                           ...system,
-                          hostCapabilities: [ConnectorHostCapability.ProcessOutputWait],
+                          hostCapabilities: [
+                              ConnectorHostCapability.ProcessOutputWait,
+                              ConnectorHostCapability.ProcessOutputWide,
+                          ],
                           ...(mcpServers === null ? {} : { mcpServers }),
                       }
                     : system;

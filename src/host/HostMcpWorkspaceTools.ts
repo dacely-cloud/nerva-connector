@@ -80,6 +80,10 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                 (!Number.isSafeInteger(bounds.waitedOutputChunkBytes) ||
                     bounds.waitedOutputChunkBytes < bounds.defaultChunkBytes ||
                     bounds.waitedOutputChunkBytes > HostWorkspaceLimits.chunkBytes)) ||
+            (bounds.maximumOutputBytes !== undefined &&
+                (!Number.isSafeInteger(bounds.maximumOutputBytes) ||
+                    bounds.maximumOutputBytes < bounds.maximumChunkBytes ||
+                    bounds.maximumOutputBytes > HostWorkspaceLimits.chunkBytes)) ||
             !Number.isSafeInteger(bounds.maximumDirectoryEntries) ||
             bounds.maximumDirectoryEntries < 1 ||
             bounds.maximumDirectoryEntries > 1000

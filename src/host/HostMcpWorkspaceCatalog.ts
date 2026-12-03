@@ -174,11 +174,14 @@ export class HostMcpWorkspaceCatalog {
         );
     }
 
-    /** The argument contract bounds of a transport: its chunk size and directory page size. */
+    /** The argument contract bounds of a transport: its chunk size, process output window and directory page size. */
     public static argumentBounds(bounds: HostMcpWorkspaceBounds): ConnectorHostArgumentBounds {
         return {
             chunkBytes: bounds.maximumChunkBytes,
             directoryEntries: bounds.maximumDirectoryEntries,
+            ...(bounds.maximumOutputBytes === undefined
+                ? {}
+                : { outputBytes: bounds.maximumOutputBytes }),
         };
     }
 }

@@ -9,7 +9,10 @@ import { HostWorkspace } from '../src/host/HostWorkspace.js';
 import { HostWorkspaceFixture } from './support/HostWorkspaceFixture.js';
 import { HostByteRing } from '../src/host/HostByteRing.js';
 import { HostMcpWorkspaceTools } from '../src/host/HostMcpWorkspaceTools.js';
-import { ConnectorHostTool } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
+import {
+    ConnectorHostLimits,
+    ConnectorHostTool,
+} from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import {
     HostFileKind,
     HostProcessFailure,
@@ -319,6 +322,59 @@ it('waited writes can return a large MCP catalog in one reply while ordinary rea
         await tools.call(ConnectorHostTool.ProcessRead, { processId: args.processId }),
     );
     expect(read).toMatchObject({ stdout: { nextOffset: '32768', endOffset: '40001' } });
+});
+
+it('a wide output window returns a large reply in one read or waited write, and refuses a wider one', async (): Promise<void> => {
+    await using fixture: HostWorkspaceFixture = await HostWorkspaceFixture.create();
+    const started: HostProcessSnapshot = await fixture.host.start(
+        command("process.stdin.on('data', () => process.stdout.write('i'.repeat(200000) + '\\n'))"),
+    );
+    const tools: HostMcpWorkspaceTools = new HostMcpWorkspaceTools(
+        fixture.host,
+        AbortSignal.timeout(5000),
+        {
+            maximumChunkBytes: ConnectorHostLimits.chunkBytes,
+            defaultChunkBytes: ConnectorHostLimits.chunkBytes,
+            waitedOutputChunkBytes: 2 * ConnectorHostLimits.chunkBytes,
+            maximumOutputBytes: ConnectorHostLimits.outputBytes,
+            maximumDirectoryEntries: 64,
+        },
+    );
+    const written: unknown = JSON.parse(
+        await tools.call(ConnectorHostTool.ProcessWrite, {
+            processId: started.processId,
+            data: 'capture\n',
+            encoding: 'utf8',
+            end: false,
+            awaitOutputMs: 2000,
+            stdoutOffset: '0',
+            stderrOffset: '0',
+            maximumBytes: ConnectorHostLimits.outputBytes,
+        }),
+    );
+    expect(written).toMatchObject({
+        accepted: true,
+        output: { stdout: { nextOffset: '200001', endOffset: '200001' } },
+    });
+    const read: unknown = JSON.parse(
+        await tools.call(ConnectorHostTool.ProcessRead, {
+            processId: started.processId,
+            maximumBytes: ConnectorHostLimits.outputBytes,
+        }),
+    );
+    expect(read).toMatchObject({ stdout: { nextOffset: '200001', endOffset: '200001' } });
+    await expect(
+        tools.call(ConnectorHostTool.ProcessRead, {
+            processId: started.processId,
+            maximumBytes: ConnectorHostLimits.outputBytes + 1,
+        }),
+    ).rejects.toThrow();
+    await expect(
+        tools.call(ConnectorHostTool.FileRead, {
+            path: 'missing.txt',
+            maximumBytes: ConnectorHostLimits.chunkBytes + 1,
+        }),
+    ).rejects.toThrow(/maximumBytes/u);
 });
 
 it.skipIf(process.platform === 'win32')(

@@ -7,6 +7,11 @@ export interface HostMcpWorkspaceBounds {
     readonly defaultChunkBytes: number;
     /** Default reply window for a write that waits for output. Explicit maximumBytes keeps the ordinary bound. */
     readonly waitedOutputChunkBytes?: number;
+    /**
+     * Largest explicit `maximumBytes` of one process read or waited write, as a connector reporting
+     * `process-output-wide` accepts; {@link maximumChunkBytes} when absent.
+     */
+    readonly maximumOutputBytes?: number;
     readonly maximumDirectoryEntries: number;
     /** Paired envelopes may use base64 for text whose JSON escaping is larger than the byte representation. */
     readonly compactEncodedBytes?: boolean;
