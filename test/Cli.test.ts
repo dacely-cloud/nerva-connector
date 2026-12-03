@@ -94,7 +94,7 @@ it.skipIf(process.platform !== 'linux')(
                 throw caught;
             }
             expect(caught.stderr).toContain(
-                'Unpairing is not confirmed. Your pairing is preserved.',
+                'Pairing preserved. Retry nexa connector logout when connected.',
             );
         }
         expect(await ConnectorLogout.resolve(file, new AbortController().signal)).toBe(file);

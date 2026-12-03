@@ -13,7 +13,10 @@ import { ConnectorCloudConfiguration } from '../src/runtime/ConnectorCloudConfig
 import { ConnectorConnectionLog } from '../src/runtime/ConnectorConnectionLog.js';
 import { SystemInfo } from '../src/system/SystemInfo.js';
 import { ConnectorSetupSession } from '../src/cli/ConnectorSetupSession.js';
-import type { ConnectorPermissionQuestions } from '../src/cli/ConnectorPermissionPrompt.js';
+import {
+    ConnectorPermissionPrompt,
+    type ConnectorPermissionQuestions,
+} from '../src/cli/ConnectorPermissionPrompt.js';
 import { WindowsStateError, WindowsStateFailure } from '../src/windows/WindowsStateProtocol.js';
 import {
     GpuInventoryState,
@@ -56,10 +59,17 @@ vi.mock('../src/cli/ConnectorConsole.js', (): ConsoleViewModule => ({
         public draw(): void {
             capture.frames.push(this.model.activity + '\n' + this.model.details.join('\n'));
         }
-        /** Setup screens run in place; the count shows a screen was opened. */
-        public async withPrompt<T>(operation: () => Promise<T>): Promise<T> {
+        /** Setup screens run in place on a borrowed prompt; the count shows a screen was opened. */
+        public async withPrompt<T>(
+            signal: AbortSignal,
+            operation: (questions: ConnectorPermissionPrompt) => Promise<T>,
+        ): Promise<T> {
             capture.prompts++;
-            return await operation();
+            using questions: ConnectorPermissionPrompt = new ConnectorPermissionPrompt(
+                signal,
+                false,
+            );
+            return await operation(questions);
         }
         /** The test terminal owns no OS descriptors or input modes. */
         public [Symbol.dispose](): void {}
