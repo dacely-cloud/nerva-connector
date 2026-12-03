@@ -264,7 +264,7 @@ it('cancels and joins a real connection before headers settle', async (): Promis
     await peerClosed.promise;
 });
 
-it('expires abandoned transfers after their finite lifetime and returns capacity only after cleanup', async (): Promise<void> => {
+it('expires abandoned transfers after their finite lifetime and keeps admitting new ones', async (): Promise<void> => {
     await using fixture: SocketFixture = await SocketFixture.create();
     await using pool: HostHttpPool = new HostHttpPool({
         certificates: [fixture.certificate.toString('utf8')],
@@ -281,4 +281,24 @@ it('expires abandoned transfers after their finite lifetime and returns capacity
     expect((): HostHttpRead => pool.read(head.transferId, 0n, 32768)).toThrow('unavailable');
     const next: HostHttpHead = await pool.open(request(fixture), AbortSignal.timeout(5000));
     await pool.close(next.transferId);
+});
+
+it('retains every concurrently opened transfer with no count refusing the next one', async (): Promise<void> => {
+    await using fixture: SocketFixture = await SocketFixture.create();
+    await using pool: HostHttpPool = new HostHttpPool({
+        certificates: [fixture.certificate.toString('utf8')],
+    });
+    fixture.server.on('request', (_incoming: IncomingMessage, response: ServerResponse): void => {
+        response.writeHead(200);
+        response.flushHeaders();
+    });
+    const heads: readonly HostHttpHead[] = await Promise.all(
+        Array.from({ length: 12 }, (): Promise<HostHttpHead> =>
+            pool.open(request(fixture), AbortSignal.timeout(5000)),
+        ),
+    );
+    expect(new Set(heads.map((head: HostHttpHead): string => head.transferId)).size).toBe(12);
+    await Promise.all(
+        heads.map((head: HostHttpHead): Promise<void> => pool.close(head.transferId)),
+    );
 });

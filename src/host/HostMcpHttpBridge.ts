@@ -14,7 +14,14 @@ interface HostMcpRequest {
     reading: boolean;
 }
 
-/** Runs HTTP from the selected device. One pull grants one bounded response chunk. */
+/**
+ * Runs HTTP from the selected device. One pull grants one bounded response chunk.
+ *
+ * @remarks
+ * Every agent sharing this server's grant multiplexes onto one bridge, so no count of open requests is refused:
+ * each request holds one fetch and at most one pending read, and a request the device cannot open answers its own
+ * `error` frame while the bridge and every other request keep running.
+ */
 export class HostMcpHttpBridge {
     static readonly #chunkLimit: number = 16384;
     readonly #requests: Map<number, HostMcpRequest> = new Map();
@@ -77,8 +84,8 @@ export class HostMcpHttpBridge {
         const request: HostMcpRequest | undefined = this.#requests.get(id);
         switch (message['kind']) {
             case 'open':
-                if (request !== undefined || this.#requests.size >= 32) {
-                    throw new Error('MCP HTTP request limit exceeded');
+                if (request !== undefined) {
+                    throw new Error('MCP HTTP request ID is already open');
                 }
                 this.#start(id, message);
                 return;

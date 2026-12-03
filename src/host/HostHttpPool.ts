@@ -13,7 +13,15 @@ import type {
 import { HostHttpTransfer } from './HostHttpTransfer.js';
 import { HostHttpValidation } from './HostHttpValidation.js';
 
-/** A workspace owns at most eight actual HTTP connections and eight cancelable local DNS resolutions. */
+/**
+ * A workspace owns its actual HTTP connections and cancelable local DNS resolutions.
+ *
+ * @remarks
+ * No count of transfers or resolutions is refused. Each transfer is bounded by its own request timeout and the
+ * native readable buffer's TCP backpressure, and each resolution by its ten-second cancellation, so neither can
+ * outlive its owner. A transfer is retained until its caller closes it, so a count limit here could only refuse or
+ * stall the next request behind transfers the same caller still holds.
+ */
 export class HostHttpPool implements AsyncDisposable {
     readonly #transfers: Map<string, HostHttpTransfer> = new Map();
     readonly #resolvers: Set<Resolver> = new Set();
@@ -32,9 +40,6 @@ export class HostHttpPool implements AsyncDisposable {
             signal.throwIfAborted();
             if (isIP(hostname) !== 0) {
                 return [hostname];
-            }
-            if (this.#resolvers.size >= 8) {
-                throw new Error('Native DNS capacity reached');
             }
             const resolver: Resolver = new Resolver({ timeout: 3000, tries: 2 });
             this.#resolvers.add(resolver);
@@ -81,9 +86,6 @@ export class HostHttpPool implements AsyncDisposable {
     public async open(input: HostHttpRequest, signal: AbortSignal): Promise<HostHttpHead> {
         HostHttpValidation.request(input);
         return await this.#run(async (): Promise<HostHttpHead> => {
-            if (this.#transfers.size >= 8) {
-                throw new Error('Native HTTP capacity reached; close retained transfers');
-            }
             const request: HostHttpRequest = Object.freeze({
                 ...input,
                 headers: Object.freeze({ ...input.headers }),

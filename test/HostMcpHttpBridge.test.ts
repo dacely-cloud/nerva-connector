@@ -161,3 +161,77 @@ it('uses the retained host process for concurrent HTTP, bounds pulls, and cancel
         });
     }
 }, 15000);
+
+it('keeps one bridge serving every agent request beyond thirty-two open streams instead of ending it', async (): Promise<void> => {
+    let open: number = 0;
+    const listener: Server = createServer(
+        (request: IncomingMessage, reply: ServerResponse): void => {
+            if (request.url === '/events') {
+                open += 1;
+                reply.once('close', (): void => {
+                    open -= 1;
+                });
+                reply.writeHead(200, { 'content-type': 'text/event-stream' });
+                reply.write(': open\n\n');
+            } else {
+                reply.end('{}');
+            }
+        },
+    );
+    listener.listen(0, '127.0.0.1');
+    await once(listener, 'listening');
+    try {
+        await using fixture: HostWorkspaceFixture = await HostWorkspaceFixture.create();
+        const origin: string =
+            'http://127.0.0.1:' + (listener.address() as AddressInfo).port.toString();
+        const start: HostProcessSnapshot = await fixture.host.start({
+            executable: 'nerva-connector:mcp-http',
+            arguments: [origin],
+            shell: null,
+            command: null,
+            directory: null,
+            environment: {},
+            timeoutMs: 10000,
+        });
+        const pipe: HostBridgeTestPipe = new HostBridgeTestPipe(fixture, start.processId);
+        const streams: number = 40;
+        for (let id: number = 1; id <= streams; id += 1) {
+            await pipe.send({
+                id,
+                kind: 'open',
+                url: origin + '/events',
+                method: 'GET',
+                headers: [],
+                body: null,
+            });
+        }
+        const heads: Set<unknown> = new Set();
+        for (let index: number = 0; index < streams; index += 1) {
+            const head: Readonly<Record<string, unknown>> = await pipe.receive();
+            expect(head).toMatchObject({ kind: 'head', status: 200, body: true });
+            heads.add(head['id']);
+        }
+        expect(heads.size).toBe(streams);
+        expect(open).toBe(streams);
+        await pipe.send({
+            id: streams + 1,
+            kind: 'open',
+            url: origin + '/call',
+            method: 'POST',
+            headers: [],
+            body: '{}',
+        });
+        expect(await pipe.receive()).toMatchObject({ id: streams + 1, kind: 'head', status: 200 });
+        for (let id: number = 1; id <= streams; id += 1) {
+            await pipe.send({ id, kind: 'cancel' });
+        }
+        await expect.poll((): number => open).toBe(0);
+        await fixture.host.stop(start.processId);
+        await fixture.host.release(start.processId);
+    } finally {
+        listener.closeAllConnections();
+        await new Promise<void>((resolve: () => void): void => {
+            listener.close((): void => resolve());
+        });
+    }
+}, 30000);
