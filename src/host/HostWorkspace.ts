@@ -322,7 +322,7 @@ export class HostWorkspace implements AsyncDisposable {
     }
 
     /** Observe actual interactive desktop availability under current host authority. */
-    public async desktopInfo(): Promise<HostDesktopInfo> {
+    public async desktopInfo(signal?: AbortSignal): Promise<HostDesktopInfo> {
         return await this.#run(
             {
                 operation: HostOperation.DesktopInfo,
@@ -330,7 +330,7 @@ export class HostWorkspace implements AsyncDisposable {
                 destinationPath: null,
                 processId: null,
             },
-            (): Promise<HostDesktopInfo> => this.#desktopOwner().info(),
+            (): Promise<HostDesktopInfo> => this.#desktopOwner().info(signal),
         );
     }
 
@@ -339,6 +339,7 @@ export class HostWorkspace implements AsyncDisposable {
         name: string,
         url?: string,
         workspaceFile?: string,
+        signal?: AbortSignal,
     ): Promise<HostApplicationResult> {
         if (
             typeof name !== 'string' ||
@@ -377,12 +378,13 @@ export class HostWorkspace implements AsyncDisposable {
                     path === null
                         ? undefined
                         : await HostApplication.workspaceDocument(path, this.directory),
+                    signal,
                 ),
         );
     }
 
     /** Capture under fresh native authorization, without using a path or writing a screenshot artifact. */
-    public async desktopSnapshot(): Promise<HostDesktopFrame> {
+    public async desktopSnapshot(signal?: AbortSignal): Promise<HostDesktopFrame> {
         return await this.#run(
             {
                 operation: HostOperation.DesktopSnapshot,
@@ -390,7 +392,7 @@ export class HostWorkspace implements AsyncDisposable {
                 destinationPath: null,
                 processId: null,
             },
-            (): Promise<HostDesktopFrame> => this.#desktopOwner().snapshot(),
+            (): Promise<HostDesktopFrame> => this.#desktopOwner().snapshot(signal),
         );
     }
 
@@ -400,12 +402,19 @@ export class HostWorkspace implements AsyncDisposable {
         mode: ConnectorHostWriteMode,
         maximumWidth: number = 4096,
         maximumHeight: number = 4096,
+        signal?: AbortSignal,
     ): Promise<HostDesktopScreenshot> {
         return await this.#file(
             HostOperation.Screenshot,
             path,
             (absolute: string): Promise<HostDesktopScreenshot> =>
-                this.#desktopOwner().screenshot(absolute, mode, maximumWidth, maximumHeight),
+                this.#desktopOwner().screenshot(
+                    absolute,
+                    mode,
+                    maximumWidth,
+                    maximumHeight,
+                    signal,
+                ),
         );
     }
 
@@ -413,6 +422,7 @@ export class HostWorkspace implements AsyncDisposable {
     public async desktopPointer(
         request: HostDesktopPointerRequest,
         image: HostDesktopViewport | null = null,
+        signal?: AbortSignal,
     ): Promise<void> {
         await this.#run(
             {
@@ -421,15 +431,15 @@ export class HostWorkspace implements AsyncDisposable {
                 destinationPath: null,
                 processId: null,
             },
-            (): Promise<void> => this.#desktopOwner().pointer(request, image),
+            (): Promise<void> => this.#desktopOwner().pointer(request, image, signal),
         );
     }
 
     /** Key effects require an independently checked live full-computer grant. */
-    public async desktopKey(request: HostDesktopKeyRequest): Promise<void> {
+    public async desktopKey(request: HostDesktopKeyRequest, signal?: AbortSignal): Promise<void> {
         await this.#run(
             { operation: HostOperation.Key, path: null, destinationPath: null, processId: null },
-            (): Promise<void> => this.#desktopOwner().key(request),
+            (): Promise<void> => this.#desktopOwner().key(request, signal),
         );
     }
 
@@ -438,10 +448,11 @@ export class HostWorkspace implements AsyncDisposable {
         text: string,
         target?: string,
         field?: HostDesktopTextField,
+        signal?: AbortSignal,
     ): Promise<void> {
         await this.#run(
             { operation: HostOperation.Text, path: null, destinationPath: null, processId: null },
-            (): Promise<void> => this.#desktopOwner().text(text, target, field),
+            (): Promise<void> => this.#desktopOwner().text(text, target, field, signal),
         );
     }
 
@@ -668,7 +679,7 @@ export class HostWorkspace implements AsyncDisposable {
                     async (process: HostWorkspaceProcess): Promise<HostProcessSnapshot> => {
                         signal.throwIfAborted();
                         process.snapshot(stdoutOffset, stderrOffset, 1);
-                        await process.input(bytes, end);
+                        await process.input(bytes, end, signal);
                         return await this.#waitForOutput(
                             process,
                             stdoutOffset,
@@ -724,12 +735,17 @@ export class HostWorkspace implements AsyncDisposable {
         }
     }
 
-    /** Piped binary input supports persistent command and stdio MCP sessions. */
-    public async input(processId: string, bytes: Buffer, end: boolean): Promise<void> {
+    /** Piped binary input supports persistent command and stdio MCP sessions; overlapping writes queue in order. */
+    public async input(
+        processId: string,
+        bytes: Buffer,
+        end: boolean,
+        signal?: AbortSignal,
+    ): Promise<void> {
         await this.#process(
             HostOperation.Input,
             processId,
-            (process: HostWorkspaceProcess): Promise<void> => process.input(bytes, end),
+            (process: HostWorkspaceProcess): Promise<void> => process.input(bytes, end, signal),
         );
     }
 

@@ -26,7 +26,6 @@ export class HostWindowsProcessChannel implements AsyncDisposable {
     #authenticated: boolean = false;
     #launchDecided: boolean = false;
     #failed: boolean = false;
-    #writing: boolean = false;
     #disposal: Promise<void> | null = null;
     readonly #report: (result: HostProcessReport) => void;
     readonly #unavailableNotification: () => void;
@@ -142,28 +141,24 @@ export class HostWindowsProcessChannel implements AsyncDisposable {
         this.#unavailableNotification();
     }
 
+    /** Each control is one whole line; the socket keeps overlapping writes in call order, so none is refused. */
     async #write(operation: HostWindowsControl): Promise<void> {
         const socket: Socket | null = this.#socket;
-        if (socket === null || socket.destroyed || this.#writing) {
-            throw new Error('Windows host process control pipe is closed or busy');
+        if (socket === null || socket.destroyed) {
+            throw new Error('Windows host process control pipe is closed');
         }
-        this.#writing = true;
-        try {
-            await new Promise<void>((resolve: () => void, reject: (error: Error) => void): void => {
-                socket.write(
-                    JSON.stringify({ token: this.#token, operation }) + '\n',
-                    (error: Error | null | undefined): void => {
-                        if (error !== undefined && error !== null) {
-                            reject(error);
-                        } else {
-                            resolve();
-                        }
-                    },
-                );
-            });
-        } finally {
-            this.#writing = false;
-        }
+        await new Promise<void>((resolve: () => void, reject: (error: Error) => void): void => {
+            socket.write(
+                JSON.stringify({ token: this.#token, operation }) + '\n',
+                (error: Error | null | undefined): void => {
+                    if (error !== undefined && error !== null) {
+                        reject(error);
+                    } else {
+                        resolve();
+                    }
+                },
+            );
+        });
     }
 
     async #start(): Promise<void> {

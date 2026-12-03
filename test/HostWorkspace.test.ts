@@ -516,3 +516,31 @@ it('closing while authorization is pending prevents late filesystem effects', as
     expect((await write)[0].status).toBe('rejected');
     await expect(stat(join(fixture.directory, 'late-file.txt'))).rejects.toThrow();
 });
+
+it('overlapping writes to one process queue in call order instead of being refused, and a cancelled waiting write sends nothing', async (): Promise<void> => {
+    await using fixture: HostWorkspaceFixture = await HostWorkspaceFixture.create();
+    const started: HostProcessSnapshot = await fixture.host.start(
+        command("process.stdin.on('data', b => process.stdout.write(b))"),
+    );
+    const parts: readonly string[] = Array.from(
+        { length: 16 },
+        (_: unknown, index: number): string =>
+            '<' + index.toString() + ':' + 'x'.repeat(32768) + '>',
+    );
+    const control: AbortController = new AbortController();
+    const writes: Promise<void>[] = parts.map((part: string): Promise<void> =>
+        fixture.host.input(started.processId, Buffer.from(part), false),
+    );
+    const cancelled: Promise<void> = fixture.host.input(
+        started.processId,
+        Buffer.from('<cancelled>'),
+        false,
+        control.signal,
+    );
+    control.abort(new Error('caller cancelled while waiting'));
+    await Promise.all(writes);
+    await expect(cancelled).rejects.toThrow('caller cancelled while waiting');
+    await fixture.host.input(started.processId, Buffer.alloc(0), true);
+    const result: HostProcessSnapshot = await finished(fixture.host, started.processId);
+    expect(result.stdout.bytes.toString()).toBe(parts.join(''));
+});

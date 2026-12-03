@@ -11,6 +11,7 @@ import { HostWindowsProcessChannel } from './HostWindowsProcessChannel.js';
 import { HostWorkspaceValidation } from './HostWorkspaceValidation.js';
 import { HostProcessStartup } from './HostProcessStartup.js';
 import { HostOperationError } from './HostOperationError.js';
+import { HostTurnQueue } from './HostTurnQueue.js';
 import { ConnectorHostErrorCode } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import type { HostProcessWindowsRejectedFrame } from './HostProcessWindowsProtocol.js';
 import {
@@ -46,7 +47,7 @@ export class HostProcess implements AsyncDisposable {
     #exitCode: number | null = null;
     #signal: string | null = null;
     #failure: HostProcessFailure | null = null;
-    #inputPending: boolean = false;
+    readonly #inputTurns: HostTurnQueue = new HostTurnQueue();
     #stopping: boolean = false;
     #stop: Promise<void> | null = null;
 
@@ -335,8 +336,15 @@ export class HostProcess implements AsyncDisposable {
         };
     }
 
-    /** A bounded write awaits the OS stream callback; overlapping writes cannot accumulate an unbounded queue. */
-    public async input(bytes: Buffer, end: boolean): Promise<void> {
+    /**
+     * A bounded write awaits the OS stream callback.
+     *
+     * @remarks
+     * Overlapping writes wait their first-in, first-out turn instead of being refused, so every caller's bytes reach
+     * stdin whole and in order. The write deadline starts with the turn, a caller whose signal aborts while waiting
+     * writes nothing, and once the process stops or stdin ends every waiting write fails as closed.
+     */
+    public async input(bytes: Buffer, end: boolean, signal?: AbortSignal): Promise<void> {
         if (
             !Buffer.isBuffer(bytes) ||
             bytes.length > HostWorkspaceLimits.chunkBytes ||
@@ -344,16 +352,52 @@ export class HostProcess implements AsyncDisposable {
         ) {
             throw new Error('Invalid host process input');
         }
+        this.#assertInputOpen();
+        await this.#inputTurns.run(async (): Promise<void> => {
+            this.#assertInputOpen();
+            await this.#write(bytes, end);
+        }, signal);
+    }
+
+    /** Cancellation is an observation of a potentially effectful command, never an automatic retry signal. */
+    public async stop(): Promise<void> {
+        this.#failureChanged(
+            this.#failure ??
+                (this.#running || (process.platform === 'win32' && this.#treeRunning !== false)
+                    ? HostProcessFailure.Cancelled
+                    : null),
+        );
+        await this.#terminate();
+    }
+
+    /** Disposal closes its live group owner even when the initial executable already exited. */
+    public async [Symbol.asyncDispose](): Promise<void> {
+        await this.stop();
+        clearTimeout(this.#retentionTimer);
+        this.changes[Symbol.dispose]();
+    }
+
+    /**
+     * The finite lifetime and optional retention deadline begin at native admission.
+     *
+     * @remarks
+     * POSIX admits at construction. Windows admits only after the broker acknowledges creation
+     * inside the owned Job, so broker startup latency cannot cancel or consume the command's
+     * lifetime; admission keeps its own bounded startup deadline. A stop that began before
+     * admission is never followed by a new lifetime timer.
+     */
+    #assertInputOpen(): void {
         if (
             !this.#running ||
             this.#stopping ||
             this.#child.stdin.destroyed ||
-            this.#child.stdin.writableEnded ||
-            this.#inputPending
+            this.#child.stdin.writableEnded
         ) {
-            throw new Error('Host process input is closed or busy');
+            throw new Error('Host process input is closed');
         }
-        this.#inputPending = true;
+    }
+
+    async #write(bytes: Buffer, end: boolean): Promise<void> {
         const written: Promise<void> = new Promise<void>(
             (resolve: () => void, reject: (error: Error) => void): void => {
                 this.#child.stdin.write(bytes, (error: Error | null | undefined): void => {
@@ -389,37 +433,9 @@ export class HostProcess implements AsyncDisposable {
             throw caught;
         } finally {
             clearTimeout(deadline);
-            this.#inputPending = false;
         }
     }
 
-    /** Cancellation is an observation of a potentially effectful command, never an automatic retry signal. */
-    public async stop(): Promise<void> {
-        this.#failureChanged(
-            this.#failure ??
-                (this.#running || (process.platform === 'win32' && this.#treeRunning !== false)
-                    ? HostProcessFailure.Cancelled
-                    : null),
-        );
-        await this.#terminate();
-    }
-
-    /** Disposal closes its live group owner even when the initial executable already exited. */
-    public async [Symbol.asyncDispose](): Promise<void> {
-        await this.stop();
-        clearTimeout(this.#retentionTimer);
-        this.changes[Symbol.dispose]();
-    }
-
-    /**
-     * The finite lifetime and optional retention deadline begin at native admission.
-     *
-     * @remarks
-     * POSIX admits at construction. Windows admits only after the broker acknowledges creation
-     * inside the owned Job, so broker startup latency cannot cancel or consume the command's
-     * lifetime; admission keeps its own bounded startup deadline. A stop that began before
-     * admission is never followed by a new lifetime timer.
-     */
     #admitted(): void {
         if (!this.#stopping) {
             this.#timer = setTimeout((): void => {

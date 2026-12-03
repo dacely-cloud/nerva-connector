@@ -210,17 +210,18 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                     ),
                 );
             case ConnectorHostTool.DesktopInfo:
-                return this.#serialize(await host.desktopInfo());
+                return this.#serialize(await host.desktopInfo(signal));
             case ConnectorHostTool.ApplicationOpen:
                 return this.#serialize(
                     await host.openApplication(
                         args.text('name'),
                         args.optionalText('url', undefined),
                         args.optionalText('workspaceFile', undefined),
+                        signal,
                     ),
                 );
             case ConnectorHostTool.DesktopSnapshot:
-                return this.#serialize(await host.desktopSnapshot());
+                return this.#serialize(await host.desktopSnapshot(signal));
             case ConnectorHostTool.DesktopScreenshot:
                 return this.#serialize(
                     await host.desktopScreenshot(
@@ -231,6 +232,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                         ]),
                         args.optionalInteger('maximumWidth', HostDesktopLimits.dimension),
                         args.optionalInteger('maximumHeight', HostDesktopLimits.dimension),
+                        signal,
                     ),
                 );
             case ConnectorHostTool.DesktopPointer: {
@@ -251,6 +253,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                 await host.desktopPointer(
                     request,
                     image === null ? null : HostDesktopCoordinates.read(image),
+                    signal,
                 );
                 return '{"sent":true}';
             }
@@ -261,7 +264,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                     action: args.choice('action', ConnectorHostKeyAction),
                     ...(target === undefined ? {} : { target }),
                 };
-                await host.desktopKey(request);
+                await host.desktopKey(request, signal);
                 return '{"sent":true}';
             }
             case ConnectorHostTool.DesktopText: {
@@ -272,6 +275,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                     args.text('text'),
                     args.optionalText('target', undefined),
                     field,
+                    signal,
                 );
                 return field === undefined
                     ? '{"sent":true}'
@@ -366,7 +370,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                 const end: boolean = args.boolean('end');
                 const waitMs: number = args.optionalInteger('awaitOutputMs', -1);
                 if (waitMs < 0) {
-                    await host.input(id, bytes, end);
+                    await host.input(id, bytes, end, signal);
                     return '{"accepted":true}';
                 }
                 const output: HostProcessSnapshot = await host.inputWithOutput(
@@ -413,7 +417,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                     ),
                 );
             case ConnectorHostTool.TerminalWrite:
-                await host.terminals.input(args.text('processId'), this.#input(args));
+                await host.terminals.input(args.text('processId'), this.#input(args), signal);
                 return '{"accepted":true}';
             case ConnectorHostTool.TerminalResize:
                 await host.terminals.resize(

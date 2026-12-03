@@ -12,6 +12,7 @@ import {
 import { HostWorkspaceValidation } from './HostWorkspaceValidation.js';
 import { HostTerminalBackend } from './HostTerminalBackend.js';
 import { HostTerminalStopProof } from './HostTerminalStopProof.js';
+import { HostTurnQueue } from './HostTurnQueue.js';
 import {
     HostTerminalReportKind,
     type HostTerminalReport,
@@ -55,7 +56,7 @@ export class HostTerminal implements AsyncDisposable {
     #readySeen: boolean = false;
     #stopping: boolean = false;
     #stoppedProof: boolean = false;
-    #inputPending: boolean = false;
+    readonly #inputTurns: HostTurnQueue = new HostTurnQueue();
     #submitted: bigint = 0n;
     #accepted: bigint = 0n;
     #inputWaiter: HostTerminalInputWaiter | null = null;
@@ -197,44 +198,22 @@ export class HostTerminal implements AsyncDisposable {
         };
     }
 
-    /** Binary chunks are serialized and each waits for the native cumulative delivery acknowledgment. */
-    public async input(bytes: Buffer): Promise<void> {
-        if (
-            !Buffer.isBuffer(bytes) ||
-            bytes.length > HostWorkspaceLimits.chunkBytes ||
-            this.#inputPending ||
-            this.#stopping ||
-            this.#backend.ended
-        ) {
-            throw new Error('Terminal input is closed, busy or exceeds its bound');
+    /**
+     * Binary chunks are serialized and each waits for the native cumulative delivery acknowledgment.
+     *
+     * @remarks
+     * Overlapping writes wait their first-in, first-out turn instead of being refused; a write whose signal aborts
+     * while it waits sends nothing, and once the terminal stops every waiting write fails as closed.
+     */
+    public async input(bytes: Buffer, signal?: AbortSignal): Promise<void> {
+        if (!Buffer.isBuffer(bytes) || bytes.length > HostWorkspaceLimits.chunkBytes) {
+            throw new Error('Terminal input exceeds its bound');
         }
-        this.#inputPending = true;
-        try {
-            for (let offset: number = 0; offset < bytes.length; offset += 32768) {
-                const chunk: Buffer = bytes.subarray(offset, offset + 32768);
-                this.#submitted += BigInt(chunk.length);
-                if (this.#submitted > 9223372036854775807n) {
-                    throw new Error('Terminal input exceeds its exact counter bound');
-                }
-                const result: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
-                this.#inputWaiter = { target: this.#submitted, result };
-                try {
-                    await HostTerminalDeadline.wait(
-                        Promise.all([this.#backend.input(chunk), result.promise]),
-                        HostTerminalLimits.inputMs,
-                        'Terminal input delivery was not confirmed; some bytes may have reached the program',
-                    );
-                } finally {
-                    this.#inputWaiter = null;
-                }
-            }
-        } catch (error: unknown) {
-            this.#backend.stopInput();
-            await this.stop();
-            throw error;
-        } finally {
-            this.#inputPending = false;
-        }
+        this.#assertInputOpen();
+        await this.#inputTurns.run(async (): Promise<void> => {
+            this.#assertInputOpen();
+            await this.#deliver(bytes);
+        }, signal);
     }
 
     /** A resize is effective only after the matching native acknowledgment. */
@@ -331,6 +310,39 @@ export class HostTerminal implements AsyncDisposable {
             this.#retention = setTimeout((): void => {
                 void this.#expire(this.#expired);
             }, this.#timeoutMs + retention);
+        }
+    }
+
+    #assertInputOpen(): void {
+        if (this.#stopping || this.#backend.ended) {
+            throw new Error('Terminal input is closed');
+        }
+    }
+
+    async #deliver(bytes: Buffer): Promise<void> {
+        try {
+            for (let offset: number = 0; offset < bytes.length; offset += 32768) {
+                const chunk: Buffer = bytes.subarray(offset, offset + 32768);
+                this.#submitted += BigInt(chunk.length);
+                if (this.#submitted > 9223372036854775807n) {
+                    throw new Error('Terminal input exceeds its exact counter bound');
+                }
+                const result: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
+                this.#inputWaiter = { target: this.#submitted, result };
+                try {
+                    await HostTerminalDeadline.wait(
+                        Promise.all([this.#backend.input(chunk), result.promise]),
+                        HostTerminalLimits.inputMs,
+                        'Terminal input delivery was not confirmed; some bytes may have reached the program',
+                    );
+                } finally {
+                    this.#inputWaiter = null;
+                }
+            }
+        } catch (error: unknown) {
+            this.#backend.stopInput();
+            await this.stop();
+            throw error;
         }
     }
 

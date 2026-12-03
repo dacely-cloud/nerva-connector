@@ -13,6 +13,7 @@ import type { HostApplicationResult, HostDesktopFrame } from './HostApplication.
 import { HostOperationError } from './HostOperationError.js';
 import { ConnectorHostErrorCode } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import { HostDesktopMac } from './HostDesktopMac.js';
+import { HostTurnQueue } from './HostTurnQueue.js';
 import {
     HostDesktopLimits,
     type HostDesktopInfo,
@@ -31,14 +32,20 @@ import {
     ConnectorHostWriteMode,
 } from 'nerva-connector-protocol/protocol/ConnectorHostArgumentChoices.js';
 
-/** One desktop session owns held inputs and uses the connector user's actual interactive display. */
+/**
+ * One desktop session owns held inputs and uses the connector user's actual interactive display.
+ *
+ * @remarks
+ * Operations on the one display never overlap: each waits its first-in, first-out turn instead of being refused, so
+ * agents sharing a computer queue their desktop calls. A call whose signal aborts before its turn never runs.
+ */
 export class HostDesktop implements AsyncDisposable {
     readonly #driver: HostDesktopDriver;
     readonly #keys: Set<string> = new Set();
     readonly #buttons: Set<ConnectorHostPointerButton> = new Set();
     #closed: boolean = false;
     #disposal: Promise<void> | null = null;
-    #pending: Promise<undefined> | null = null;
+    readonly #turns: HostTurnQueue = new HostTurnQueue();
 
     public constructor(options: HostDesktopOptions) {
         const supplied: Readonly<Record<string, string>> = options.environment ?? {};
@@ -73,10 +80,10 @@ export class HostDesktop implements AsyncDisposable {
     }
 
     /** OS type alone never establishes that an interactive desktop is available. */
-    public async info(): Promise<HostDesktopInfo> {
+    public async info(signal?: AbortSignal): Promise<HostDesktopInfo> {
         return await this.#operate(async (): Promise<HostDesktopInfo> => {
             return await this.#driver.info();
-        });
+        }, signal);
     }
 
     /** Launch exactly one installed Windows application without shell scripts, then capture the screen once. */
@@ -84,6 +91,7 @@ export class HostDesktop implements AsyncDisposable {
         name: string,
         url?: string,
         workspaceFile?: string,
+        signal?: AbortSignal,
     ): Promise<HostApplicationResult> {
         return await this.#operate(async (): Promise<HostApplicationResult> => {
             this.#active();
@@ -95,11 +103,11 @@ export class HostDesktop implements AsyncDisposable {
                 );
             }
             return await this.#driver.openApplication(name, url, workspaceFile);
-        });
+        }, signal);
     }
 
     /** Inline images are observations and retain no temporary files on the customer computer. */
-    public async snapshot(): Promise<HostDesktopFrame> {
+    public async snapshot(signal?: AbortSignal): Promise<HostDesktopFrame> {
         return await this.#operate(async (): Promise<HostDesktopFrame> => {
             this.#active();
             if (this.#driver instanceof HostDesktopWindows) {
@@ -113,7 +121,7 @@ export class HostDesktop implements AsyncDisposable {
                 'Inline desktop capture requires Windows or an X11 desktop',
                 true,
             );
-        });
+        }, signal);
     }
 
     /** Capture retains one intentional PNG artifact for bounded file retrieval. */
@@ -122,6 +130,7 @@ export class HostDesktop implements AsyncDisposable {
         mode: ConnectorHostWriteMode,
         maximumWidth: number,
         maximumHeight: number,
+        signal?: AbortSignal,
     ): Promise<HostDesktopScreenshot> {
         return await this.#operate(async (): Promise<HostDesktopScreenshot> => {
             this.#active();
@@ -143,13 +152,14 @@ export class HostDesktop implements AsyncDisposable {
                 maximumWidth,
                 maximumHeight,
             );
-        });
+        }, signal);
     }
 
     /** Pointer ownership supports drags and cleanup of partially completed button effects. */
     public async pointer(
         input: HostDesktopPointerRequest,
         image: HostDesktopViewport | null = null,
+        signal?: AbortSignal,
     ): Promise<void> {
         return await this.#operate(async (): Promise<void> => {
             this.#active();
@@ -185,11 +195,11 @@ export class HostDesktop implements AsyncDisposable {
             ) {
                 this.#buttons.delete(request.button);
             }
-        });
+        }, signal);
     }
 
     /** Named keys avoid key-expression injection; press and hold effects are owned until release is confirmed. */
-    public async key(request: HostDesktopKeyRequest): Promise<void> {
+    public async key(request: HostDesktopKeyRequest, signal?: AbortSignal): Promise<void> {
         return await this.#operate(async (): Promise<void> => {
             this.#active();
             await this.#available();
@@ -229,11 +239,16 @@ export class HostDesktop implements AsyncDisposable {
             ) {
                 this.#keys.delete(key);
             }
-        });
+        }, signal);
     }
 
     /** Unicode text is data and never interpreted as shell or key syntax. */
-    public async text(text: string, target?: string, field?: HostDesktopTextField): Promise<void> {
+    public async text(
+        text: string,
+        target?: string,
+        field?: HostDesktopTextField,
+        signal?: AbortSignal,
+    ): Promise<void> {
         return await this.#operate(async (): Promise<void> => {
             this.#active();
             await this.#available();
@@ -255,7 +270,7 @@ export class HostDesktop implements AsyncDisposable {
                 throw new Error('Desktop text exceeds limit');
             }
             await this.#driver.text(text, target, field);
-        });
+        }, signal);
     }
 
     /** Held keys/buttons are released on session cleanup even after remote authorization is revoked. */
@@ -273,13 +288,13 @@ export class HostDesktop implements AsyncDisposable {
             try {
                 await persistentClose();
             } finally {
-                await this.#pending;
+                await this.#turns.idle;
                 this.#keys.clear();
                 this.#buttons.clear();
             }
             return;
         }
-        await this.#pending;
+        await this.#turns.idle;
         const effects: Promise<void>[] = [
             ...Array.from(this.#keys, (key: string): Promise<void> =>
                 this.#driver.key({ key, action: ConnectorHostKeyAction.Up }),
@@ -315,19 +330,12 @@ export class HostDesktop implements AsyncDisposable {
         return key;
     }
 
-    async #operate<T>(operation: () => Promise<T>): Promise<T> {
+    async #operate<T>(operation: () => Promise<T>, signal: AbortSignal | undefined): Promise<T> {
         this.#active();
-        if (this.#pending !== null) {
-            throw new Error('Desktop operation already active');
-        }
-        const pending: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
-        this.#pending = pending.promise;
-        try {
+        return await this.#turns.run(async (): Promise<T> => {
+            this.#active();
             return await operation();
-        } finally {
-            pending.resolve(undefined);
-            this.#pending = null;
-        }
+        }, signal);
     }
 
     #active(): void {

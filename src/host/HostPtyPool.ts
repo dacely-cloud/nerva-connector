@@ -212,7 +212,7 @@ export class HostPtyPool implements AsyncDisposable {
     }
 
     /** Terminal input is exact bytes; Ctrl-D remains data and never becomes pipe EOF. */
-    public async input(processId: string, bytes: Buffer): Promise<void> {
+    public async input(processId: string, bytes: Buffer, signal?: AbortSignal): Promise<void> {
         if (bytes.byteLength > HostWorkspaceLimits.chunkBytes) {
             throw new HostOperationError(
                 ConnectorHostErrorCode.InvalidRequest,
@@ -221,7 +221,7 @@ export class HostPtyPool implements AsyncDisposable {
             );
         }
         await this.#run(HostOperation.Input, processId, (terminal: HostTerminal): Promise<void> =>
-            terminal.input(bytes),
+            terminal.input(bytes, signal),
         );
     }
 

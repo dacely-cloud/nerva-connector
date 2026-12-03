@@ -5,6 +5,7 @@ import { HostByteRing } from './HostByteRing.js';
 import { HostMcpFrames } from './HostMcpFrames.js';
 import type { HostJsonObject } from './HostMcpProtocol.js';
 import { HostReadRevision } from './HostReadRevision.js';
+import { HostTurnQueue } from './HostTurnQueue.js';
 import { HostWorkspaceValidation } from './HostWorkspaceValidation.js';
 import {
     HostProcessFailure,
@@ -44,7 +45,7 @@ export class HostMcpChannel implements AsyncDisposable {
         this.#owner = owner;
     }
     #owner: HostMcpChannelOwner | null;
-    #writing: Promise<void> | null = null;
+    readonly #writes: HostTurnQueue = new HostTurnQueue();
     #queuedBytes: number = 0;
 
     /** Move a new caller to a compatible handshake before it has issued a tool request. */
@@ -78,7 +79,8 @@ export class HostMcpChannel implements AsyncDisposable {
     public get ended(): boolean {
         return !this.#running && this.#tree !== true;
     }
-    public async input(bytes: Buffer, end: boolean): Promise<void> {
+    /** This caller's writes keep their order; a write whose signal aborts while it waits is never framed. */
+    public async input(bytes: Buffer, end: boolean, signal?: AbortSignal): Promise<void> {
         if (
             !Buffer.isBuffer(bytes) ||
             bytes.length > HostWorkspaceLimits.chunkBytes ||
@@ -90,16 +92,10 @@ export class HostMcpChannel implements AsyncDisposable {
             throw new Error('MCP caller input exceeds the stream budget');
         }
         this.#queuedBytes += bytes.length;
-        const write = (): Promise<void> => this.#input(bytes, end);
-        const work: Promise<void> = this.#writing === null ? write() : this.#writing.then(write);
-        this.#writing = work;
         try {
-            await work;
+            await this.#writes.run((): Promise<void> => this.#input(bytes, end), signal);
         } finally {
             this.#queuedBytes -= bytes.length;
-            if (this.#writing === work) {
-                this.#writing = null;
-            }
         }
     }
 

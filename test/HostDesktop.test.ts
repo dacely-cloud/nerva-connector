@@ -211,3 +211,31 @@ it.skipIf(process.platform !== 'linux')(
         });
     },
 );
+
+it.skipIf(process.platform !== 'linux')(
+    'overlapping desktop calls on one session wait their turn and a cancelled waiting call never runs',
+    async (): Promise<void> => {
+        await using fixture: HostWorkspaceFixture = await HostWorkspaceFixture.create();
+        await using headless: HostWorkspace = await HostWorkspace.create({
+            directory: fixture.directory,
+            authorization: fixture,
+            desktopEnvironment: { DISPLAY: '', WAYLAND_DISPLAY: '' },
+        });
+        const answers: readonly unknown[] = await Promise.all(
+            Array.from({ length: 8 }, (): Promise<unknown> => headless.desktopInfo()),
+        );
+        expect(answers).toHaveLength(8);
+        for (const answer of answers) {
+            expect(answer).toMatchObject({
+                available: false,
+                reason: HostDesktopUnavailable.NoDisplay,
+            });
+        }
+        const control: AbortController = new AbortController();
+        const first: Promise<unknown> = headless.desktopInfo();
+        const cancelled: Promise<unknown> = headless.desktopInfo(control.signal);
+        control.abort(new Error('caller cancelled while waiting'));
+        await expect(cancelled).rejects.toThrow('caller cancelled while waiting');
+        await expect(first).resolves.toMatchObject({ available: false });
+    },
+);
