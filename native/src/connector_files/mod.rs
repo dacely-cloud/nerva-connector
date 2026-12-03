@@ -94,6 +94,8 @@ pub enum WriteMode {
 pub enum Failure {
     Invalid,
     Denied,
+    /// A looked-up name does not exist beneath the root; every other refusal stays `Denied`.
+    NotFound,
     Unavailable,
     Changed,
     Indeterminate,
@@ -526,5 +528,52 @@ mod tests {
             b"preserved"
         );
         assert!(!directory.path().join("new").exists());
+    }
+
+    #[test]
+    fn lookups_report_a_missing_name_as_not_found_and_keep_every_refusal_denied() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("present"), b"kept").unwrap();
+        std::fs::create_dir(directory.path().join("folder")).unwrap();
+        std::os::unix::fs::symlink("present", directory.path().join("link")).unwrap();
+        std::os::unix::fs::symlink("folder", directory.path().join("linked-folder")).unwrap();
+        std::fs::write(directory.path().join("linked"), b"two names").unwrap();
+        std::fs::hard_link(
+            directory.path().join("linked"),
+            directory.path().join("second-name"),
+        )
+        .unwrap();
+        let root = File::open(directory.path()).unwrap();
+        let lookup = |action: &str, path: &str| -> Result<Output, Failure> {
+            let mut request = serde_json::json!({
+                "action": action,
+                "requestId": "lookup",
+                "path": path
+            });
+            if action == "read" {
+                request["offset"] = serde_json::json!("0");
+                request["limit"] = serde_json::json!(1);
+            } else if action == "list" {
+                request["cursor"] = serde_json::json!("0");
+            }
+            operation(&root, None, serde_json::from_value(request).unwrap())
+        };
+        for path in ["absent", "folder/absent", "absent-folder/name"] {
+            assert!(matches!(lookup("stat", path), Err(Failure::NotFound)));
+        }
+        assert!(matches!(lookup("read", "absent"), Err(Failure::NotFound)));
+        assert!(matches!(lookup("list", "absent"), Err(Failure::NotFound)));
+        assert!(lookup("stat", "present").is_ok());
+        for path in ["link", "linked-folder/name", "present/name", "linked"] {
+            assert!(matches!(lookup("stat", path), Err(Failure::Denied)));
+        }
+        assert_eq!(
+            serde_json::to_string(&Response::Failure {
+                ok: false,
+                error: Failure::NotFound
+            })
+            .unwrap(),
+            r#"{"ok":false,"error":"not-found"}"#
+        );
     }
 }

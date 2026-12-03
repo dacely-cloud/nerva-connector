@@ -85,9 +85,12 @@ mod tests {
         assert!(publish(&root, "source", "existing", WriteMode::Create).is_err());
         assert!(matches!(
             publish(&root, "source", "missing", WriteMode::Replace),
+            Err(Failure::NotFound)
+        ));
+        assert!(matches!(
+            publish(&root, "source", "link", WriteMode::Replace),
             Err(Failure::Denied)
         ));
-        assert!(publish(&root, "source", "link", WriteMode::Replace).is_err());
         assert!(publish(&root, "source", "nested", WriteMode::Replace).is_err());
         assert!(publish(&root, "source", ".", WriteMode::Create).is_err());
         assert!(publish(&root, "source", "source", WriteMode::Replace).is_err());

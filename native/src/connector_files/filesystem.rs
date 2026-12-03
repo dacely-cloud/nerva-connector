@@ -32,7 +32,7 @@ pub(super) fn open_mode(
     optional_mode(directory, path, flags, resolve, mode)?.ok_or(Failure::Denied)
 }
 
-/// Absence is distinguished only for fixed private upload slot names; all other open failures remain denied.
+/// Only `ENOENT` is reported as absence; every other open failure, including a symlink, a mount crossing or a permission refusal, remains denied.
 pub(super) fn optional_mode(
     directory: i32,
     path: &str,
@@ -117,12 +117,14 @@ pub(super) fn target(root: &File, path: &str, directory: bool) -> Result<File, F
     {
         return Err(Failure::Invalid);
     }
-    open(
+    optional_mode(
         root.as_raw_fd(),
         path,
         libc::O_PATH | libc::O_NOFOLLOW | if directory { libc::O_DIRECTORY } else { 0 },
         NO_XDEV | NO_MAGICLINKS | NO_SYMLINKS | BENEATH,
-    )
+        0,
+    )?
+    .ok_or(Failure::NotFound)
 }
 
 /// Mutations retain an existing parent and a single name; neither implicit parent creation nor root replacement is permitted.

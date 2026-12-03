@@ -170,7 +170,7 @@ it.skipIf(helper === undefined)(
                 { destination: 'missing', mode: ConnectorWriteMode.Replace },
                 stagingId,
             ),
-        ).toEqual({ ok: false, error: ConnectorFileFailure.Denied });
+        ).toEqual({ ok: false, error: ConnectorFileFailure.NotFound });
         expect(await readFile(join(fixture.root, 'source'), 'utf8')).toBe('replacement');
         await expect(readFile(join(fixture.root, 'missing'))).rejects.toMatchObject({
             code: 'ENOENT',
@@ -478,6 +478,56 @@ it.skipIf(helper === undefined)(
             await service.dispatch(JSON.stringify({ action: 'write', requestId: 'denied' })),
         ).toEqual({ ok: false, error: ConnectorFileFailure.Invalid });
         expect(await readFile(outside, 'utf8')).toBe('private fixture data');
+    },
+);
+
+it.skipIf(helper === undefined)(
+    'a missing name is not-found while links, special files and non-directories stay denied',
+    async (): Promise<void> => {
+        await using fixture: FilesystemFixture = await FilesystemFixture.create();
+        const outside: string = join(fixture.directory, 'private');
+        await writeFile(outside, 'private fixture data', { mode: 0o600 });
+        await writeFile(join(fixture.root, 'present'), 'kept', { mode: 0o600 });
+        await mkdir(join(fixture.root, 'folder'));
+        await symlink(outside, join(fixture.root, 'symlink'));
+        await symlink(join(fixture.root, 'folder'), join(fixture.root, 'linked-folder'));
+        await link(outside, join(fixture.root, 'hardlink'));
+        await promisify(execFile)('/usr/bin/mkfifo', [join(fixture.root, 'pipe')]);
+        await using service: ConnectorFilesystem = await ConnectorFilesystem.load(
+            fixture.policy,
+            [],
+        );
+        for (const path of ['absent', 'folder/absent', 'absent-folder/name']) {
+            expect(await fixture.call(service, ConnectorFileAction.Stat, path)).toEqual({
+                ok: false,
+                error: ConnectorFileFailure.NotFound,
+            });
+        }
+        expect(
+            await fixture.call(service, ConnectorFileAction.Read, 'absent', {
+                offset: '0',
+                limit: 1,
+            }),
+        ).toEqual({ ok: false, error: ConnectorFileFailure.NotFound });
+        expect(
+            await fixture.call(service, ConnectorFileAction.List, 'absent', { cursor: '0' }),
+        ).toEqual({ ok: false, error: ConnectorFileFailure.NotFound });
+        for (const path of [
+            'symlink',
+            'hardlink',
+            'pipe',
+            'linked-folder/absent',
+            'present/absent',
+        ]) {
+            expect(await fixture.call(service, ConnectorFileAction.Stat, path)).toEqual({
+                ok: false,
+                error: ConnectorFileFailure.Denied,
+            });
+        }
+        expect(await fixture.call(service, ConnectorFileAction.Stat, 'present')).toMatchObject({
+            ok: true,
+            result: { metadata: { kind: ConnectorFileKind.File, sizeBytes: 4n } },
+        });
     },
 );
 
