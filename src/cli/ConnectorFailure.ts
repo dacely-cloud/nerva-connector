@@ -246,6 +246,8 @@ export class ConnectorFailure {
         [ConnectorDisconnect.Execution]:
             'A program run from Nerva could not be accepted on this computer.',
         [ConnectorDisconnect.Inventory]: "This computer's system details could not be read.",
+        [ConnectorDisconnect.Degraded]:
+            'The connection became very slow, so it is being replaced with a new one.',
     };
 
     /** Explains an automatic retry announced by progress events, from the stage that was interrupted. */

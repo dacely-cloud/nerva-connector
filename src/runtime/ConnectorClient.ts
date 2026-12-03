@@ -3,7 +3,8 @@
 
 import { randomInt } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { ConnectorDisconnect } from './ConnectorDisconnect.js';
+import { ConnectorDisconnect } from './ConnectorDisconnect.js';
+import { ConnectorConnectionLatency } from './ConnectorConnectionLatency.js';
 import { ConnectorConnectionLog } from './ConnectorConnectionLog.js';
 import { ConnectorClientState } from './ConnectorClientState.js';
 import { ConnectorRevocation } from './ConnectorRevocation.js';
@@ -31,6 +32,8 @@ import {
 export class ConnectorClient implements AsyncDisposable {
     #connection: ConnectorClientConnection | null = null;
     #running: boolean = false;
+    /** Sign-in round trips across this client's sockets, so a socket on a slow path is replaced. */
+    readonly #latency: ConnectorConnectionLatency = new ConnectorConnectionLatency();
     readonly #stop: AbortController = new AbortController();
     readonly #done: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
     readonly #files: ConnectorClientFiles | null;
@@ -204,6 +207,7 @@ export class ConnectorClient implements AsyncDisposable {
                             await this.#capabilities[Symbol.asyncDispose]();
                         }
                     },
+                    this.#latency,
                 );
                 this.#connection = connection;
                 const disconnect: ConnectorDisconnect = await connection.run(endpoint, stopped);
@@ -220,9 +224,13 @@ export class ConnectorClient implements AsyncDisposable {
                     break;
                 }
                 this.#observe(ConnectorClientState.Disconnected);
-                failures = performance.now() - started > 30000 ? 0 : Math.min(7, failures + 1);
+                const degraded: boolean = disconnect === ConnectorDisconnect.Degraded;
+                failures =
+                    degraded || performance.now() - started > 30000 ? 0 : Math.min(7, failures + 1);
                 attempt = (attempt + 1) % (this.identity.settings.endpoints.length * 1000000);
-                const backoff: number = Math.min(30000, 250 * 2 ** failures) + randomInt(250);
+                const backoff: number = degraded
+                    ? 0
+                    : Math.min(30000, 250 * 2 ** failures) + randomInt(250);
                 this.#log?.record('retry', { reason: disconnect, inMs: backoff, failures });
                 this.progress?.({
                     stage: ConnectorStartupStage.Retry,

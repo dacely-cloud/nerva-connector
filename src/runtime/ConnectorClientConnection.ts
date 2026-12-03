@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import {
+    ConnectorConnectionLatency,
+    type ConnectorConnectionDegradation,
+} from './ConnectorConnectionLatency.js';
 import type { ConnectorClientExecution } from './ConnectorClientExecution.js';
 import type { ConnectorClientHost, ConnectorHostDelivery } from './ConnectorClientHost.js';
 import { ConnectorClientLane, type ConnectorLaneReply } from './ConnectorClientLane.js';
@@ -77,6 +81,8 @@ export class ConnectorClientConnection {
     #leases: number = 0;
     #received: number = 0;
     #lastReceived: ConnectorFrameKind | null = null;
+    /** When the hello now awaiting its challenge was sent. */
+    #helloSentAt: number | null = null;
     readonly #hostLane: ConnectorClientLane = new ConnectorClientLane(
         {
             send: (frame: ConnectorClientFrame, leaseId: string): void =>
@@ -106,6 +112,7 @@ export class ConnectorClientConnection {
         public readonly host: ConnectorClientHost | null = null,
         public readonly log: ConnectorConnectionLog | null = null,
         public readonly revoke: ((receipt: ConnectorUnpair) => Promise<void>) | null = null,
+        public readonly latency: ConnectorConnectionLatency | null = null,
     ) {}
     /** Termination cannot cancel a started read or discard its retained result. */
     public terminate(): void {
@@ -186,6 +193,7 @@ export class ConnectorClientConnection {
                     kind: ConnectorFrameKind.Hello,
                     hello: session.begin(BigInt(Date.now())),
                 });
+                this.#helloSentAt = performance.now();
                 clearTimeout(deadline);
                 deadline = setTimeout(
                     (): void => this.#end(ConnectorDisconnect.HandshakeTimeout),
@@ -215,6 +223,7 @@ export class ConnectorClientConnection {
                 return;
             }
             this.log?.record('opened', { afterMs: Math.round(performance.now() - opened) });
+            this.latency?.reset();
             hello();
         });
         socket.on('message', (data: Buffer, binary: boolean): void => {
@@ -258,6 +267,9 @@ export class ConnectorClientConnection {
                     );
                     this.#end(ConnectorDisconnect.Revoked);
                 } else if (frame.kind === ConnectorFrameKind.Challenge) {
+                    if (this.#slowPath()) {
+                        return;
+                    }
                     if (this.#leaseId === null) {
                         this.progress?.({ stage: ConnectorStartupStage.Proof });
                     }
@@ -492,7 +504,36 @@ export class ConnectorClientConnection {
                 }
             }
         }
-        return this.#disconnect ?? ConnectorDisconnect.Closed;
+        return (
+            this.#disconnect ??
+            (closeReason === ConnectorDisconnect.Degraded
+                ? ConnectorDisconnect.Degraded
+                : ConnectorDisconnect.Closed)
+        );
+    }
+
+    /** Samples the round trip of the hello just answered; true when it ended this socket as slow. */
+    #slowPath(): boolean {
+        const sent: number | null = this.#helloSentAt;
+        this.#helloSentAt = null;
+        if (sent === null || this.latency === null) {
+            return false;
+        }
+        const now: number = performance.now();
+        const degraded: ConnectorConnectionDegradation | null = this.latency.sample(
+            Math.round(now - sent),
+            now,
+        );
+        if (degraded === null) {
+            return false;
+        }
+        this.log?.record('degraded', {
+            samplesMs: degraded.samplesMs.join(','),
+            baselineMs: degraded.baselineMs,
+            thresholdMs: degraded.thresholdMs,
+        });
+        this.#end(ConnectorDisconnect.Degraded);
+        return true;
     }
 
     #stopObservation(): void {

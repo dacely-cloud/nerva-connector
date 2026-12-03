@@ -31,6 +31,11 @@ export const ConnectorDisconnect = {
     Inventory: 'inventory',
     /** The pinned authority permanently retired this exact device identity. */
     Revoked: 'revoked',
+    /**
+     * Round trips to Nerva stayed far above this computer's usual ones, so this side or Nerva ended the socket to
+     * connect again at once on a fresh path.
+     */
+    Degraded: 'degraded',
 } as const;
 
 /** Allowed values derive from the runtime mapping. */
