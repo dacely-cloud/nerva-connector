@@ -7,6 +7,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { ConnectorBuildNotices } from './ConnectorBuildNotices.ts';
 import { ConnectorBuildPaths } from './ConnectorBuildPaths.ts';
+import { ConnectorBundleResolution } from './ConnectorBundleResolution.ts';
 import { ConnectorBuildArtifact } from './ConnectorBuildArtifact.ts';
 import { ConnectorWindowsArtifact } from './ConnectorWindowsArtifact.ts';
 import { ConnectorWindowsBuild } from './ConnectorWindowsBuild.ts';
@@ -114,10 +115,7 @@ await ConnectorHostWorkerBuild.build(
 const bundle: RolldownBuild = await rolldown({
     input: resolve('src/cli/Main.ts'),
     platform: 'node',
-    // Bundle the pinned ESM parser behind visit(), without the UMD loader or the unused formatter and editor.
-    resolve: {
-        alias: { 'jsonc-parser': resolve('node_modules/jsonc-parser/lib/esm/impl/parser.js') },
-    },
+    resolve: { alias: ConnectorBundleResolution.aliases() },
     plugins: [
         ConnectorWindowsArtifact.plugin(windowsArtifact, hostArtifact),
         ConnectorLinuxArtifact.plugin(windows ? null : await HostLinuxBuild.read()),

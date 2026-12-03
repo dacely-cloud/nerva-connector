@@ -21,6 +21,7 @@ import { ConnectorFilesystem } from '../src/runtime/ConnectorFilesystem.js';
 import { ProtectedFiles } from '../src/local/ProtectedFiles.js';
 import { ConnectorCapabilityFixture } from './support/ConnectorCapabilityFixture.js';
 import { ConnectorPermissionTerminal } from './support/ConnectorPermissionTerminal.js';
+import { ConnectorBundleResolution } from '../script/ConnectorBundleResolution.ts';
 
 it
     .skipIf(process.platform !== 'linux')
@@ -133,6 +134,7 @@ it.skipIf(process.platform !== 'linux')(
         const bundle: RolldownBuild = await rolldown({
             input: resolve('test/support/ConnectorPermissionCancellationProbe.ts'),
             platform: 'node',
+            resolve: { alias: ConnectorBundleResolution.aliases() },
             external: (id: string): boolean => isBuiltin(id),
         });
         try {
