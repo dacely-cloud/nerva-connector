@@ -60,8 +60,7 @@ class PreparationCommand {
 
 const helpers: boolean =
     process.platform === 'linux' && process.env['NERVA_CONNECTOR_FILES_HELPER'] !== undefined;
-const notice =
-    'Local preparation does not authorize a policy change; keep the original configuration until server work is acknowledged.\n';
+const notice = 'Keep the original policy until the server acknowledges the change.\n';
 
 it.skipIf(!helpers)(
     'the actual idle CLI reports local-only readiness without changing ciphertext, configuration or key, and contacts no server',
