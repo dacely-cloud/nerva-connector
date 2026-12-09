@@ -9,8 +9,7 @@ import { ConnectorAuthorizationProof } from 'nerva-connector-protocol/protocol/C
 import { JournalEffectFixture } from './support/JournalEffectFixture.js';
 import { SigningKey } from '../src/identity/SigningKey.js';
 import { IdentityLengths } from 'nerva-connector-protocol/identity/IdentityFormat.js';
-import { mkdtemp, readFile, rm, writeFile, copyFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { readFile, rm, writeFile, copyFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { it, expect } from 'vitest';
 import {
@@ -36,13 +35,14 @@ import {
 } from 'nerva-connector-protocol/protocol/ConnectorFiles.js';
 import { ConnectorFileKind } from 'nerva-connector-protocol/protocol/ConnectorFileTypes.js';
 import { ConnectorFileAction } from 'nerva-connector-protocol/protocol/ConnectorFileTypes.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 class JournalFixture implements AsyncDisposable {
     public readonly enrollmentId: string = 'conn_' + 'a'.repeat(64);
     public readonly key: SigningKey = SigningKey.generate();
     private constructor(public readonly directory: string) {}
     public static async create(): Promise<JournalFixture> {
-        return new JournalFixture(await mkdtemp(join(homedir(), '.nerva-journal-test-')));
+        return new JournalFixture(await HomeScratch.create('nerva-journal-test'));
     }
     public permit(sequence: bigint = 1n): ConnectorFilePermit {
         const request: ConnectorFileOperation = {

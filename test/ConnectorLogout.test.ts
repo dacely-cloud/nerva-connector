@@ -3,7 +3,6 @@
 
 import { randomUUID, createHash } from 'node:crypto';
 import { readFile, rm, readdir } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, afterAll, expect, it, vi, type MockInstance } from 'vitest';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
@@ -28,6 +27,7 @@ import {
     ConnectorDirectoryPurpose,
 } from '../src/runtime/ConnectorPrivateDirectory.js';
 import { WindowsStateOwner } from '../src/windows/WindowsStateOwner.js';
+import { HomeScratch } from './support/HomeScratch.js';
 import {
     WindowsStateOperation,
     type WindowsStateResponse,
@@ -50,7 +50,7 @@ class LogoutFixture implements AsyncDisposable {
     ) {}
 
     public static async create(): Promise<LogoutFixture> {
-        let parent: string = homedir();
+        let directory: string;
         if (process.platform === 'win32') {
             const result: WindowsStateResponse = await WindowsStateOwner.request(
                 WindowsStateOperation.Root,
@@ -58,9 +58,10 @@ class LogoutFixture implements AsyncDisposable {
             if (result.path === null) {
                 throw new Error('Native Known Folder required');
             }
-            parent = result.path;
+            directory = join(result.path, '.nerva-logout-' + randomUUID());
+        } else {
+            directory = await HomeScratch.path('nerva-logout');
         }
-        const directory: string = join(parent, '.nerva-logout-' + randomUUID());
         await ProtectedFiles.createDirectory(directory);
         try {
             const file: string = await ConnectorCloudConfiguration.prepare(

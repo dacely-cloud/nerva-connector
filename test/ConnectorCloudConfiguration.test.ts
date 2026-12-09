@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { mkdtemp, readFile, readdir, rm, writeFile, mkdir, lstat } from 'node:fs/promises';
+import { readFile, readdir, rm, writeFile, mkdir, lstat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
 import { expect, it } from 'vitest';
 import { ConnectorCloudConfiguration } from '../src/runtime/ConnectorCloudConfiguration.js';
 import { ConnectorCloudAuthority } from '../src/runtime/ConnectorCloudAuthority.js';
@@ -14,13 +13,14 @@ import {
 import { ConnectorDeviceKey } from '../src/runtime/ConnectorDeviceKey.js';
 import { SigningKey } from '../src/identity/SigningKey.js';
 import { SignatureSuite } from 'nerva-connector-protocol/identity/IdentityFormat.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 /** Every cloud bootstrap test owns one private directory and never connects to a public endpoint. */
 class CloudFixture implements AsyncDisposable {
     private constructor(public readonly directory: string) {}
     /** State is isolated beneath the trusted user home, avoiding world-writable temporary ancestry. */
     public static async create(): Promise<CloudFixture> {
-        return new CloudFixture(await mkdtemp(join(homedir(), '.nerva-cloud-test-')));
+        return new CloudFixture(await HomeScratch.create('nerva-cloud-test'));
     }
     /** Only this test's private files are removed. */
     public async [Symbol.asyncDispose](): Promise<void> {

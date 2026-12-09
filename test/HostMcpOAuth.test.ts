@@ -4,7 +4,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer, type Server } from 'node:https';
 import {
@@ -12,7 +12,6 @@ import {
     type AddressInfo,
     type Server as TcpServer,
 } from 'node:net';
-import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
@@ -41,6 +40,7 @@ import {
 } from '../src/runtime/ConnectorMcpCatalog.js';
 import { ConnectorHostFixture } from './support/ConnectorHostFixture.js';
 import { McpQuestions, submit } from './support/ConnectorMcpQuestions.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 const application: string =
     process.env['NERVA_MCP_OAUTH_TEST_APP'] ?? resolve('build/nerva-connector.mjs');
@@ -284,7 +284,7 @@ it.each(cases)(
     'uses saved settings for $name, token renewal and a protected call',
     async (mode: OAuthCase): Promise<void> => {
         const certificate: string = resolve('test/fixtures/mcp-oauth-loopback-cert.pem');
-        const home: string = await mkdtemp(join(homedir(), '.nerva-mcp-oauth-test-'));
+        const home: string = await HomeScratch.create('nerva-mcp-oauth-test');
         const environment: NodeJS.ProcessEnv = {
             ...process.env,
             HOME: home,

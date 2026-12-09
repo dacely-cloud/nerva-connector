@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { createHash } from 'node:crypto';
-import { chmod, lstat, mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { chmod, lstat, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Script } from 'node:vm';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -28,6 +27,7 @@ import {
     ConnectorHostPointerButton,
     ConnectorHostWriteMode,
 } from 'nerva-connector-protocol/protocol/ConnectorHostArgumentChoices.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 /** One faked desktop program invocation as the backend issued it. */
 interface DesktopCall {
@@ -49,7 +49,7 @@ const home: string | undefined = process.env['HOME'];
 let root: string = '';
 
 beforeEach(async (): Promise<void> => {
-    root = await mkdtemp(join(homedir(), '.nerva-macos-'));
+    root = await HomeScratch.create('nerva-macos');
     process.env['HOME'] = root;
     Object.defineProperty(process, 'platform', { value: 'darwin' });
 });

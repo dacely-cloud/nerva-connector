@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ConnectorLinuxInstaller } from '../../script/ConnectorLinuxInstaller.js';
 import { ConnectorPosixArchitecture } from '../../script/ConnectorPosixPlatform.js';
+import { HomeScratch } from './HomeScratch.js';
 
 /** Small real shell-installation fixtures isolate HOME, shortcuts, programs and saved account data. */
 export class ConnectorLinuxInstallerFixture implements AsyncDisposable {
@@ -15,7 +15,7 @@ export class ConnectorLinuxInstallerFixture implements AsyncDisposable {
     /** Creates only the finite staged product files, using the real Node runtime through a tiny test launcher. */
     public static async create(): Promise<ConnectorLinuxInstallerFixture> {
         const fixture: ConnectorLinuxInstallerFixture = new ConnectorLinuxInstallerFixture(
-            await mkdtemp(join(homedir(), 'nerva-linux-installer-')),
+            await HomeScratch.create('nerva-linux-installer'),
         );
         try {
             await mkdir(fixture.application, { mode: 0o700 });

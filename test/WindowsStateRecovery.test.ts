@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest';
 import { WindowsStateExecutable } from '../src/windows/WindowsStateExecutable.js';
@@ -13,6 +12,7 @@ import {
     WindowsStatePurpose,
     type WindowsStateResponse,
 } from '../src/windows/WindowsStateProtocol.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 /** What one test changed in its process to run a helper as if on Windows. */
 interface FakeWindowsHost {
@@ -95,7 +95,7 @@ beforeEach(async (): Promise<void> => {
     if (platform === undefined) {
         throw new Error('Platform descriptor unavailable');
     }
-    const directory: string = await mkdtemp(join(homedir(), '.nerva-windows-recovery-'));
+    const directory: string = await HomeScratch.create('nerva-windows-recovery');
     await mkdir(join(directory, 'C:\\Windows'));
     host = {
         directory,

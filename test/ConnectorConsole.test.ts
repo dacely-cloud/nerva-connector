@@ -3,9 +3,8 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { readdir, rm } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { expect, it } from 'vitest';
 import { ConnectorConsole } from '../src/cli/ConnectorConsole.js';
 import {
@@ -29,6 +28,7 @@ import {
 } from '../src/cli/ConnectorConsoleModel.js';
 import { ConnectorClientState } from '../src/runtime/ConnectorClientState.js';
 import { ConnectorPairEventKind } from '../src/runtime/ConnectorPairClient.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 it('only authenticated runtime state can show Connected; linking, loss, retries and failures stay distinct', (): void => {
     const model: ConnectorConsoleModel = new ConnectorConsoleModel();
@@ -358,7 +358,7 @@ it('short activity views can scroll to the end of a single long entry', (): void
 it.skipIf(process.platform !== 'linux')(
     'the real terminal accepts spaces and supports slash actions, history and quit without EOF, restoring terminal state',
     async (): Promise<void> => {
-        const directory: string = await mkdtemp(join(homedir(), '.nerva-console-'));
+        const directory: string = await HomeScratch.create('nerva-console');
         try {
             const result: Awaited<ReturnType<typeof execFile.__promisify__>> = await promisify(
                 execFile,

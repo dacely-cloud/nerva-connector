@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
     SignatureSuite,
@@ -24,22 +22,29 @@ import {
 } from '../../src/runtime/ConnectorPairConfiguration.js';
 import type { ConnectorClientIdentity } from '../../src/runtime/ConnectorClientConfiguration.js';
 import { ConnectorSessionFixture } from './ConnectorSessionFixture.js';
+import { HomeScratch } from './HomeScratch.js';
 
 /** Generated composite identities and actual private storage contain no production authority. */
 export class ConnectorRevocationFixture implements AsyncDisposable {
     #receipt: ConnectorUnpair | null = null;
     public readonly session: ConnectorSessionFixture = new ConnectorSessionFixture();
-    public readonly directory: string = join(homedir(), '.nerva-revocation-' + randomUUID());
-    public readonly state: string = join(this.directory, 'state');
-    public readonly pairingFile: string = join(this.directory, 'pairing.json');
+    public readonly state: string;
+    public readonly pairingFile: string;
     public identity: ConnectorClientIdentity = this.session.identity;
+
+    private constructor(public readonly directory: string) {
+        this.state = join(directory, 'state');
+        this.pairingFile = join(directory, 'pairing.json');
+    }
 
     /** A caller may inject its real TLS listener before any connector starts. */
     public static async create(
         endpoint: string,
         certificate: Buffer | null = null,
     ): Promise<ConnectorRevocationFixture> {
-        const fixture: ConnectorRevocationFixture = new ConnectorRevocationFixture();
+        const fixture: ConnectorRevocationFixture = new ConnectorRevocationFixture(
+            await HomeScratch.path('nerva-revocation'),
+        );
         try {
             await ProtectedFiles.createDirectory(fixture.directory);
             await ProtectedFiles.createDirectory(fixture.state);

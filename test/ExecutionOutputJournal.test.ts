@@ -4,8 +4,7 @@
 import { ConnectorAuthorizationKind } from 'nerva-connector-protocol/protocol/ConnectorAuthorization.js';
 import { ConnectorAuthorizationProof } from 'nerva-connector-protocol/protocol/ConnectorAuthorizationProof.js';
 import { ConnectorEffectKind } from '../src/runtime/ConnectorEffectContext.js';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi, type MockInstance } from 'vitest';
 import { SigningKey } from '../src/identity/SigningKey.js';
@@ -26,6 +25,7 @@ import {
     ExecutionFailure,
     type ExecutionResult,
 } from 'nerva-connector-protocol/execution/ExecutionTypes.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 /** Each case owns its encrypted journal and device key, without native execution or test storage fallbacks. */
 class OutputFixture implements AsyncDisposable {
@@ -55,7 +55,7 @@ class OutputFixture implements AsyncDisposable {
     private constructor(public readonly directory: string) {}
     public static async create(): Promise<OutputFixture> {
         const fixture: OutputFixture = new OutputFixture(
-            await mkdtemp(join(homedir(), '.nerva-output-journal-')),
+            await HomeScratch.create('nerva-output-journal'),
         );
         try {
             await ConnectorOperationJournal.initialize(

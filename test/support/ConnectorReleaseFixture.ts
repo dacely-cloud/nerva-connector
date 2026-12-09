@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { mkdtemp, mkdir, writeFile, readFile, rm, copyFile, chmod } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, rm, copyFile, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { SigningKey } from '../../src/identity/SigningKey.js';
 import {
@@ -25,6 +24,7 @@ import { ConnectorReleaseCodec } from '../../src/install/ConnectorReleaseCodec.j
 import { ConnectorInstallerScript } from '../../src/install/ConnectorInstallerScript.js';
 import { ConnectorReleaseAssets } from '../../src/install/ConnectorReleaseAssets.js';
 import { ConnectorWindowsBootstrap } from '../../src/install/ConnectorWindowsBootstrap.js';
+import { HomeScratch } from './HomeScratch.js';
 
 /** Release signing authority stays on the controller; only public signed assets enter the installation. */
 export class ConnectorReleaseFixture implements AsyncDisposable {
@@ -40,7 +40,7 @@ export class ConnectorReleaseFixture implements AsyncDisposable {
         deployment?: ConnectorReleaseDeployment,
         platform: ConnectorReleasePlatform = ConnectorReleasePlatform.Linux,
     ): Promise<ConnectorReleaseFixture> {
-        const directory: string = await mkdtemp(join(homedir(), 'nerva-release-test-'));
+        const directory: string = await HomeScratch.create('nerva-release-test');
         const key: SigningKey = SigningKey.generate();
         try {
             const assets: string = join(directory, 'assets');

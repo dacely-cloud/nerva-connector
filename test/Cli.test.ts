@@ -4,8 +4,7 @@
 import { execFile } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { promisify } from 'node:util';
-import { mkdtemp, rm, readFile, lstat, readdir, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { rm, readFile, lstat, readdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
 import { SigningKey } from '../src/identity/SigningKey.js';
@@ -22,13 +21,14 @@ import {
 import { ConnectorPairState } from '../src/runtime/ConnectorPairState.js';
 import { SignatureSuite } from 'nerva-connector-protocol/identity/IdentityFormat.js';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 /** Runs the actual package executable from an unrelated empty directory, without source or dependencies beside it. */
 class CliFixture implements AsyncDisposable {
     private constructor(public readonly directory: string) {}
     /** Every test owns and removes its working directory after child exit. */
     public static async create(): Promise<CliFixture> {
-        return new CliFixture(await mkdtemp(join(homedir(), '.nerva-cli-test-')));
+        return new CliFixture(await HomeScratch.create('nerva-cli-test'));
     }
     /** Only fixed command arguments enter the executable; no shell evaluates them. */
     public async run(args: readonly string[]): Promise<string> {

@@ -11,7 +11,6 @@ import {
     SignatureSuite,
 } from 'nerva-connector-protocol/identity/IdentityFormat.js';
 import {
-    mkdtemp,
     readFile,
     rm,
     writeFile,
@@ -23,7 +22,6 @@ import {
     mkdir,
 } from 'node:fs/promises';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
 import { expect, it } from 'vitest';
 import {
     ConnectorDeviceKey,
@@ -31,6 +29,7 @@ import {
 } from '../src/runtime/ConnectorDeviceKey.js';
 import { ConnectorEnrollmentCodec } from 'nerva-connector-protocol/protocol/ConnectorEnrollmentCodec.js';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 /** Identity tests own only a new private directory under the existing trusted test root. */
 class IdentityFixture implements AsyncDisposable {
@@ -39,7 +38,7 @@ class IdentityFixture implements AsyncDisposable {
         this.keyFile = join(directory, 'device-key.json');
     }
     public static async create(): Promise<IdentityFixture> {
-        return new IdentityFixture(await mkdtemp(join(homedir(), '.nerva-identity-test-')));
+        return new IdentityFixture(await HomeScratch.create('nerva-identity-test'));
     }
     public async [Symbol.asyncDispose](): Promise<void> {
         await rm(this.directory, { recursive: true, force: true });

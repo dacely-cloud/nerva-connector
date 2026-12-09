@@ -5,8 +5,7 @@ import { ConnectorWindowsSources } from '../script/ConnectorWindowsSources.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, symlink } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { mkdir, readFile, rm, symlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
@@ -17,6 +16,7 @@ import type { WindowsStateArtifact } from '../src/windows/WindowsStateArtifact.j
 import { ConnectorWindowsBuild } from '../script/ConnectorWindowsBuild.ts';
 import { ConnectorWindowsCompiler } from '../script/ConnectorWindowsCompiler.ts';
 import { ConnectorReleaseLimits } from '../src/install/ConnectorReleaseLimits.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 it('state bootstrap uses a compiled helper without runtime compilation or embedded helper source', async (): Promise<void> => {
     const artifact: Buffer = await readFile('build/nerva-connector.mjs');
@@ -39,7 +39,7 @@ it('state bootstrap uses a compiled helper without runtime compilation or embedd
 it.skipIf(process.platform !== 'win32')(
     'qualifies protected storage and legacy identity detection beneath shared Windows folders',
     async (): Promise<void> => {
-        const directory: string = await mkdtemp(join(homedir(), '.nerva-windows-storage-'));
+        const directory: string = await HomeScratch.create('nerva-windows-storage');
         try {
             const executable: string = join(directory, 'storage.exe');
             await ConnectorWindowsCompiler.compile({
@@ -79,7 +79,7 @@ it.skipIf(process.platform !== 'win32')(
 it.skipIf(process.platform !== 'win32')(
     'container read grants survive startup and live leases without exposing private state',
     async (): Promise<void> => {
-        const directory: string = await mkdtemp(join(homedir(), '.nerva-container-test-'));
+        const directory: string = await HomeScratch.create('nerva-container-test');
         try {
             const executable: string = join(directory, 'container.exe');
             await ConnectorWindowsCompiler.compile({
@@ -115,7 +115,7 @@ it
     ] as const)(
     'actual C#5 %s rejects unsafe input without invoking Windows APIs',
     async (entrypoint: string, expected: RegExp): Promise<void> => {
-        const directory: string = await mkdtemp(join(homedir(), '.nerva-windows-policy-'));
+        const directory: string = await HomeScratch.create('nerva-windows-policy');
         try {
             const executable: string = join(directory, 'policy.exe');
             const options: Parameters<typeof execFile.__promisify__>[2] = {
@@ -149,7 +149,7 @@ it
 it.skipIf(process.platform !== 'win32' && !existsSync('/usr/bin/mcs'))(
     'build-time compilation creates a pinned ordinary Windows executable and reuses it without stale output',
     async (): Promise<void> => {
-        const directory: string = await mkdtemp(join(homedir(), '.nerva-windows-build-'));
+        const directory: string = await HomeScratch.create('nerva-windows-build');
         try {
             const artifact: WindowsStateArtifact = await ConnectorWindowsBuild.build(directory);
             const executable: string = join(directory, 'nerva-connector-state.exe');

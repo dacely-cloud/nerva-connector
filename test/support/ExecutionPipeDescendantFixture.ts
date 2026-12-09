@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { ExecutionFixture } from './ExecutionFixture.js';
+import { HomeScratch } from './HomeScratch.js';
 
 /** An actual confined descendant reports EOF through a durable marker, never through fabricated protocol frames. */
 export class ExecutionPipeDescendantFixture implements AsyncDisposable {
@@ -21,7 +21,7 @@ export class ExecutionPipeDescendantFixture implements AsyncDisposable {
     /** One task-owned static probe and the usual native/cgroup fixture are removed together on every exit. */
     public static async create(helper: string): Promise<ExecutionPipeDescendantFixture> {
         await using resources: AsyncDisposableStack = new AsyncDisposableStack();
-        const directory: string = await mkdtemp(join(homedir(), '.nerva-descendant-eof-'));
+        const directory: string = await HomeScratch.create('nerva-descendant-eof');
         resources.defer(async (): Promise<void> => {
             await rm(directory, { recursive: true, force: true });
         });

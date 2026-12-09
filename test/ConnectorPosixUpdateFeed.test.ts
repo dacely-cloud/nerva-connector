@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { ConnectorPosixUpdateBuild } from '../script/ConnectorPosixUpdateBuild.ts';
 import { ConnectorPosixUpdateFeed } from '../script/ConnectorPosixUpdateFeed.ts';
 import { ConnectorUpdateManifest } from '../src/update/ConnectorUpdateManifest.js';
 import type { ConnectorUpdateSettings } from '../src/update/ConnectorUpdateProtocol.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 /** Disposable publisher authority for feed round trips, independent of the actual product release key. */
 interface TestPublisherKey {
@@ -18,7 +18,7 @@ interface TestPublisherKey {
 }
 
 it('publishes authenticated native feeds, prunes obsolete installers, and rejects a mismatched signing key before writing', async (): Promise<void> => {
-    const directory: string = await mkdtemp(join(homedir(), 'nerva-feed-test-'));
+    const directory: string = await HomeScratch.create('nerva-feed-test');
     const key: TestPublisherKey = generateKeyPairSync('rsa', {
         modulusLength: 3072,
         publicKeyEncoding: { type: 'spki', format: 'pem' },

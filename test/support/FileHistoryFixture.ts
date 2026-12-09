@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { createHash } from 'node:crypto';
-import { homedir } from 'node:os';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
@@ -68,7 +67,7 @@ export class FileHistoryFixture implements AsyncDisposable {
         mode: ConnectorFileMode = ConnectorFileMode.ReadWrite,
         initialize: boolean = true,
         helperFile: string | null = null,
-        parent: string = homedir(),
+        parent: string | null = null,
     ): Promise<FileHistoryFixture> {
         const files: FilesystemFixture = await FilesystemFixture.create(mode, parent);
         const key: SigningKey = SigningKey.generate();

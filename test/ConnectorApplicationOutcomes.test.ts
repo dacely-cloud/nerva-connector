@@ -3,8 +3,7 @@
 
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
@@ -17,6 +16,7 @@ import {
 import { ConnectorActivityText } from '../src/cli/ConnectorActivityText.js';
 import type { ConnectorStyledRow } from '../src/cli/ConnectorLogo.js';
 import { ConnectorHostTool } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 it('only an observed application window gets a successful activity checkmark', (): void => {
     for (const [status, windowObserved, expected] of [
@@ -53,7 +53,7 @@ it('only an observed application window gets a successful activity checkmark', (
 it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/mcs'))(
     'the native installed-app matcher tolerates spacing, finds browser names and preserves ambiguity',
     async (): Promise<void> => {
-        const directory: string = await mkdtemp(join(homedir(), 'nerva-app-match-'));
+        const directory: string = await HomeScratch.create('nerva-app-match');
         try {
             const executable: string = join(directory, 'match.exe');
             await ConnectorWindowsCompiler.compile({

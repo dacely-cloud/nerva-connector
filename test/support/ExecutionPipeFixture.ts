@@ -3,8 +3,7 @@
 
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -16,6 +15,7 @@ import type { ExecutionResult } from 'nerva-connector-protocol/execution/Executi
 import type { ExecutionBootstrap } from '../../src/execution/ExecutionBootstrap.js';
 import { ExecutionWorkspaceAccess } from 'nerva-connector-protocol/execution/ExecutionTypes.js';
 import { ExecutionFixture } from './ExecutionFixture.js';
+import { HomeScratch } from './HomeScratch.js';
 
 /** Probe actions are fixed test programs, not a remote program-selection API. */
 export enum ExecutionPipeProbe {
@@ -47,7 +47,7 @@ export class ExecutionPipeFixture implements AsyncDisposable {
 
     public static async create(helper: string): Promise<ExecutionPipeFixture> {
         await using resources: AsyncDisposableStack = new AsyncDisposableStack();
-        const directory: string = await mkdtemp(join(homedir(), '.nerva-pipe-probe-'));
+        const directory: string = await HomeScratch.create('nerva-pipe-probe');
         resources.defer(async (): Promise<void> => {
             await rm(directory, { recursive: true, force: true });
         });

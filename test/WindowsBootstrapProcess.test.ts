@@ -5,11 +5,12 @@ import { ConnectorWindowsSources } from '../script/ConnectorWindowsSources.ts';
 import { execFile, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 import { ConnectorWindowsCompiler } from '../script/ConnectorWindowsCompiler.ts';
+import { HomeScratch } from './support/HomeScratch.js';
 
 it.skipIf(process.platform !== 'win32')(
     'the native bootstrap hands the remaining pipelined MCP bytes and EOF to the launched child',
@@ -51,7 +52,7 @@ it.skipIf(process.platform !== 'win32')(
 it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/mcs'))(
     'the C#5 bootstrap launcher preserves argument quoting and bounds its sanitized child environment without Windows APIs',
     async (): Promise<void> => {
-        const directory: string = await mkdtemp(join(homedir(), '.nerva-bootstrap-process-'));
+        const directory: string = await HomeScratch.create('nerva-bootstrap-process');
         try {
             const executable: string = join(directory, 'process-policy.exe');
             const options: Parameters<typeof execFile.__promisify__>[2] = {

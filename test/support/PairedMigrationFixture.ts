@@ -3,7 +3,6 @@
 
 import { randomUUID } from 'node:crypto';
 import { lstat, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { BigIntStats } from 'node:fs';
 import { SigningKey } from '../../src/identity/SigningKey.js';
@@ -20,6 +19,7 @@ import {
     ConnectorDirectoryPurpose,
 } from '../../src/runtime/ConnectorPrivateDirectory.js';
 import { WindowsStateOwner } from '../../src/windows/WindowsStateOwner.js';
+import { HomeScratch } from './HomeScratch.js';
 import {
     WindowsStateOperation,
     type WindowsStateResponse,
@@ -41,7 +41,7 @@ export class PairedMigrationFixture implements AsyncDisposable {
     /** Separate synthetic device/authority keys cannot exercise real backend fencing or grant access to any customer machine. */
     public static async create(): Promise<PairedMigrationFixture> {
         await using resources: AsyncDisposableStack = new AsyncDisposableStack();
-        let parent: string = homedir();
+        let path: string;
         if (process.platform === 'win32') {
             const root: WindowsStateResponse = await WindowsStateOwner.request(
                 WindowsStateOperation.Root,
@@ -49,9 +49,10 @@ export class PairedMigrationFixture implements AsyncDisposable {
             if (root.path === null) {
                 throw new Error('Native Windows state root required');
             }
-            parent = root.path;
+            path = join(root.path, '.nerva-paired-migration-' + randomUUID());
+        } else {
+            path = await HomeScratch.path('nerva-paired-migration');
         }
-        const path: string = join(parent, '.nerva-paired-migration-' + randomUUID());
         await ProtectedFiles.createDirectory(path);
         const captured: BigIntStats = await lstat(path, { bigint: true });
         resources.defer(async (): Promise<void> => {

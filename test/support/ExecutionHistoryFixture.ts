@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ExecutionIdentity } from './ExecutionIdentity.js';
 import { SignatureSuite } from 'nerva-connector-protocol/identity/IdentityFormat.js';
@@ -30,6 +29,7 @@ import {
     type ExecutionResult,
 } from 'nerva-connector-protocol/execution/ExecutionTypes.js';
 import type { ExecutionPolicyDefinition } from 'nerva-connector-protocol/execution/ExecutionPolicyTypes.js';
+import { HomeScratch } from './HomeScratch.js';
 
 export class ExecutionHistoryFixture implements AsyncDisposable {
     public readonly authority: ExecutionIdentity;
@@ -89,7 +89,7 @@ export class ExecutionHistoryFixture implements AsyncDisposable {
     /** Missing executable/runtime references deliberately prove this role never opens them. */
     public static async create(): Promise<ExecutionHistoryFixture> {
         const fixture: ExecutionHistoryFixture = new ExecutionHistoryFixture(
-            await mkdtemp(join(homedir(), '.nerva-history-preparation-')),
+            await HomeScratch.create('nerva-history-preparation'),
         );
         try {
             const secret: Buffer = fixture.identity.key.encode();

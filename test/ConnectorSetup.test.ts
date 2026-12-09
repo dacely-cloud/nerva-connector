@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { mkdtemp, readFile, writeFile, rm, lstat, readdir, symlink } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { readFile, writeFile, rm, lstat, readdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ConnectorCapabilityFixture } from './support/ConnectorCapabilityFixture.js';
 import {
@@ -42,13 +41,14 @@ import {
     ConnectorPairConfiguration,
     type ConnectorPairIdentity,
 } from '../src/runtime/ConnectorPairConfiguration.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 /** Each setup case owns its protected state and task paths beneath one trusted home fixture. */
 class SetupFixture implements AsyncDisposable {
     private constructor(public readonly directory: string) {}
     /** No dependency or build copies are needed for setup validation. */
     public static async create(): Promise<SetupFixture> {
-        return new SetupFixture(await mkdtemp(join(homedir(), '.nerva-setup-')));
+        return new SetupFixture(await HomeScratch.create('nerva-setup'));
     }
     /** Fixture cleanup preserves every path outside this task-owned root. */
     public async [Symbol.asyncDispose](): Promise<void> {

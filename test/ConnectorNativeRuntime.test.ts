@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { expect, it } from 'vitest';
-import { mkdtemp, mkdir, writeFile, readFile, rm, chmod, link, lstat } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { mkdir, writeFile, readFile, rm, chmod, link, lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { ConnectorNativePlans } from '../src/native/ConnectorNativePlan.js';
@@ -13,6 +12,7 @@ import {
     type ConnectorNativeLayout,
     type ConnectorRuntimeFile,
 } from '../src/native/ConnectorNativeTypes.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 /** One small public-byte tree exercises bounded copy/recovery without a service, package manager or kernel policy mutation. */
 class NativeRuntimeFixture implements AsyncDisposable {
@@ -23,7 +23,7 @@ class NativeRuntimeFixture implements AsyncDisposable {
     ) {}
     /** No installed dependency/cache tree is copied; the deliberately tiny executable/data bytes are independent source assets. */
     public static async create(): Promise<NativeRuntimeFixture> {
-        const directory: string = await mkdtemp(join(homedir(), 'nerva-native-runtime-test-'));
+        const directory: string = await HomeScratch.create('nerva-native-runtime-test');
         const layout: ConnectorNativeLayout = ConnectorNativePlans.layout(
             join(directory, 'installed'),
         );

@@ -3,8 +3,7 @@
 
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
@@ -12,13 +11,14 @@ import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
 import { ConnectorWindowsCompiler } from '../script/ConnectorWindowsCompiler.ts';
 import { ConnectorWindowsSources } from '../script/ConnectorWindowsSources.ts';
 import { HostApplication, type HostDesktopFrame } from '../src/host/HostApplication.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 it.skipIf(
     process.platform !== 'win32' && !(process.platform === 'linux' && existsSync('/usr/bin/mcs')),
 )(
     'keeps 4K desktop text at native resolution, bounds dense images and matches the Win32 INPUT ABI, including the foreground grant input',
     async (): Promise<void> => {
-        const directory: string = await mkdtemp(join(homedir(), 'nerva-frame-test-'));
+        const directory: string = await HomeScratch.create('nerva-frame-test');
         try {
             const executable: string = join(directory, 'frame.exe');
             await ConnectorWindowsCompiler.compile({

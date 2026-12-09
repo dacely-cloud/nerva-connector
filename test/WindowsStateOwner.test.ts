@@ -3,9 +3,8 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readFile, writeFile, rm, link, symlink, mkdtemp } from 'node:fs/promises';
+import { readFile, writeFile, rm, link, symlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { homedir } from 'node:os';
 import { join, win32 } from 'node:path';
 import { expect, it } from 'vitest';
 import { ProtectedFiles } from '../src/local/ProtectedFiles.js';
@@ -35,6 +34,7 @@ import {
     WindowsStateFailure,
     type WindowsStateResponse,
 } from '../src/windows/WindowsStateProtocol.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 /** Only the nonce-marked qualification child is removed after all native handles are closed. */
 async function removeOwnedFixture(directory: string, nonce: string): Promise<void> {
@@ -48,7 +48,7 @@ async function removeOwnedFixture(directory: string, nonce: string): Promise<voi
 it.skipIf(process.platform !== 'win32')(
     'creates and reopens a private MCP catalog in an existing Windows workspace outside connector state',
     async (): Promise<void> => {
-        const workspace: string = await mkdtemp(join(homedir(), 'nerva-mcp-qualification-'));
+        const workspace: string = await HomeScratch.create('nerva-mcp-qualification');
         const catalog: string = join(workspace, '.nerva-connector');
         const file: string = 'mcp.json';
         try {

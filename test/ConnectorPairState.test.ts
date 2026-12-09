@@ -3,8 +3,7 @@
 
 import { createHash } from 'node:crypto';
 import { SigningKey } from '../src/identity/SigningKey.js';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi, type MockInstance } from 'vitest';
 import {
@@ -28,6 +27,7 @@ import {
     ConnectorStartupStage,
     type ConnectorStartupProgress,
 } from '../src/runtime/ConnectorStartup.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 /** Every key and state file belongs to a new private fixture directory and is removed on every test exit. */
 class PairStateFixture implements AsyncDisposable {
@@ -37,7 +37,7 @@ class PairStateFixture implements AsyncDisposable {
         public readonly identity: ConnectorDeviceIdentity,
     ) {}
     public static async create(): Promise<PairStateFixture> {
-        const directory: string = await mkdtemp(join(homedir(), '.nerva-pair-state-'));
+        const directory: string = await HomeScratch.create('nerva-pair-state');
         try {
             const path: string = join(directory, 'device-key.json');
             await ConnectorDeviceKey.initialize(path);

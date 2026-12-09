@@ -2,19 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { ConnectorWindowsSources } from '../script/ConnectorWindowsSources.ts';
-import {
-    mkdtemp,
-    writeFile,
-    readFile,
-    readdir,
-    rm,
-    symlink,
-    unlink,
-    lstat,
-    chmod,
-} from 'node:fs/promises';
+import { writeFile, readFile, readdir, rm, symlink, unlink, lstat, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { expect, it, vi, type MockInstance } from 'vitest';
 import { ConnectorReleasePublisher } from '../script/ConnectorReleasePublisher.js';
@@ -41,6 +30,7 @@ import { ConnectorNpmPackage } from '../script/ConnectorNpmPackage.js';
 import { ConnectorNpmPackageDirectory } from '../script/ConnectorNpmPackageDirectory.js';
 import { ConnectorReleaseFixture } from './support/ConnectorReleaseFixture.js';
 import { ConnectorReleasePlatform } from '../src/install/ConnectorRelease.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 /** This non-runnable PE-shaped fixture binds current reviewed C# source without compiling a native executable. */
 async function bootstrapCache(directory: string): Promise<WindowsStateArtifact> {
@@ -90,7 +80,7 @@ function reply(values: Partial<WindowsStateResponse> = {}): WindowsStateResponse
 it.skipIf(process.platform !== 'linux')(
     'publisher repeats preserve executable modes and refuse invalid current leaves or unsafe partials without repair',
     async (): Promise<void> => {
-        const directory: string = await mkdtemp(join(homedir(), 'nerva-publisher-write-'));
+        const directory: string = await HomeScratch.create('nerva-publisher-write');
         try {
             await using owner: ConnectorPrivateDirectory = await ConnectorPrivateDirectory.open(
                 directory,
@@ -210,7 +200,7 @@ it('Windows publisher uses existing native write leases, rejects private validat
 });
 
 it('cached-only native publisher verification detects missing, stale and changed bytes without compiler fallback or output repair', async (): Promise<void> => {
-    const directory: string = await mkdtemp(join(homedir(), 'nerva-publisher-cache-'));
+    const directory: string = await HomeScratch.create('nerva-publisher-cache');
     const compile: MockInstance<typeof ConnectorWindowsCompiler.compile> = vi
         .spyOn(ConnectorWindowsCompiler, 'compile')
         .mockRejectedValue(new Error('Compilation is forbidden in this fixture'));

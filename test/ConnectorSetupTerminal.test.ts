@@ -3,10 +3,10 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { rm } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { expect, it } from 'vitest';
+import { HomeScratch } from './support/HomeScratch.js';
 
 /** A terminal probe prints only its fixed success marker; all reviewed state stays inside its owned home. */
 interface SetupTerminalOutput {
@@ -17,7 +17,7 @@ interface SetupTerminalOutput {
 it.skipIf(process.platform !== 'linux')(
     'the built setup TUI renders colors, edits and goes back, validates, selects with arrows, resizes and restores terminal state without granting or writing on cancellation',
     async (): Promise<void> => {
-        const directory: string = await mkdtemp(join(homedir(), '.nerva-setup-terminal-'));
+        const directory: string = await HomeScratch.create('nerva-setup-terminal');
         try {
             const result: SetupTerminalOutput = await promisify(execFile)(
                 '/usr/bin/python3',

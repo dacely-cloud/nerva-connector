@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { mkdtemp, writeFile, rm, chmod } from 'node:fs/promises';
+import { writeFile, rm, chmod } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -9,6 +9,7 @@ import {
     JointWorkspaceConfiguration,
     type JointWorkspaceLocalConfiguration,
 } from '../src/workspace/JointWorkspaceConfiguration.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 it('derives only the fixed protected sibling mapping, setup intent and journal directory without changing device configuration', (): void => {
     const key: string = join(homedir(), 'connector-private', 'device-key.json');
@@ -56,7 +57,7 @@ it('allows only explicit closed nonempty unique root pairs and detaches their im
 });
 
 it('treats only a missing fixed optional file as uninstalled; malformed or unprotected existing files fail closed', async (): Promise<void> => {
-    const directory: string = await mkdtemp(join(homedir(), '.nerva-workspace-config-'));
+    const directory: string = await HomeScratch.create('nerva-workspace-config');
     try {
         const key: string = join(directory, 'device-key.json');
         const path: string = JointWorkspaceConfiguration.paths(key).configurationFile;

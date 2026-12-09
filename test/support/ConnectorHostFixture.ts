@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import {
     IdentityLengths,
@@ -37,6 +36,7 @@ import {
     WindowsStateOperation,
     type WindowsStateResponse,
 } from '../../src/windows/WindowsStateProtocol.js';
+import { HomeScratch } from './HomeScratch.js';
 
 /** Local host tests use isolated protected storage and generated keys, never a real account or device. */
 export class ConnectorHostFixture implements AsyncDisposable {
@@ -62,7 +62,7 @@ export class ConnectorHostFixture implements AsyncDisposable {
             },
         };
     }
-    /** Windows uses native private ACLs below its verified Known Folder; POSIX uses trusted home ancestry. */
+    /** Windows uses native private ACLs below its verified Known Folder; POSIX uses a private home scratch folder. */
     public static async create(): Promise<ConnectorHostFixture> {
         let directory: string;
         let qualification: string | null = null;
@@ -77,7 +77,7 @@ export class ConnectorHostFixture implements AsyncDisposable {
             directory = join(root.path, 'qualification-host-' + qualification);
             await ProtectedFiles.createDirectory(directory);
         } else {
-            directory = await mkdtemp(join(homedir(), '.nerva-host-relay-'));
+            directory = await HomeScratch.create('nerva-host-relay');
         }
         const fixture: ConnectorHostFixture = new ConnectorHostFixture(directory, qualification);
         try {

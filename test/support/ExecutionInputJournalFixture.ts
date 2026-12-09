@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ConnectorSessionFixture } from './ConnectorSessionFixture.js';
 import { ExecutionMachineFixture } from './ExecutionMachineFixture.js';
@@ -54,6 +53,7 @@ import type {
     ExecutionInputJournalState,
 } from '../../src/execution/ExecutionInputJournalTypes.js';
 import type { ExecutionInputJournalOwner } from '../../src/execution/ExecutionInputJournalOwner.js';
+import { HomeScratch } from './HomeScratch.js';
 
 /** Fixture signatures validate storage authority, not an actual execution, native write or real account admission. */
 export class ExecutionInputJournalFixture implements AsyncDisposable {
@@ -101,7 +101,7 @@ export class ExecutionInputJournalFixture implements AsyncDisposable {
     }
 
     public static async create(): Promise<ExecutionInputJournalFixture> {
-        const root: string = await mkdtemp(join(homedir(), '.nerva-input-journal-'));
+        const root: string = await HomeScratch.create('nerva-input-journal');
         try {
             const fixture: ExecutionInputJournalFixture = new ExecutionInputJournalFixture(root);
             await mkdir(fixture.directory, { mode: 0o700 });

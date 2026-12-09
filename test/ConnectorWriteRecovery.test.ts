@@ -4,9 +4,8 @@
 import { ConnectorAuthorizationKind } from 'nerva-connector-protocol/protocol/ConnectorAuthorization.js';
 import { ConnectorAuthorizationProof } from 'nerva-connector-protocol/protocol/ConnectorAuthorizationProof.js';
 import { createHash } from 'node:crypto';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, chmod, stat } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, readdir, rm, chmod, stat } from 'node:fs/promises';
 import { expect, it, vi, type MockInstance } from 'vitest';
 import { SigningKey } from '../src/identity/SigningKey.js';
 import {
@@ -40,6 +39,7 @@ import {
     ConnectorFileAction,
     ConnectorWriteMode,
 } from 'nerva-connector-protocol/protocol/ConnectorFileTypes.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 const helper: string | undefined = process.env['NERVA_CONNECTOR_FILES_HELPER'];
 
@@ -77,7 +77,7 @@ it.skipIf(helper === undefined).each(cases)(
         if (helper === undefined) {
             throw new Error('Explicit native helper required');
         }
-        const directory: string = await mkdtemp(join(homedir(), '.nerva-write-recovery-'));
+        const directory: string = await HomeScratch.create('nerva-write-recovery');
         using device: SigningKey = SigningKey.generate();
         using authority: SigningKey = SigningKey.generate();
         using loaded: DisposableStack = new DisposableStack();

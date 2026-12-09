@@ -3,12 +3,12 @@
 
 import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ConnectorFileMode } from 'nerva-connector-protocol/protocol/ConnectorFiles.js';
 import { ExecutionWorkspaceAccess } from 'nerva-connector-protocol/execution/ExecutionTypes.js';
 import type { ExecutionPolicyDefinition } from 'nerva-connector-protocol/execution/ExecutionPolicyTypes.js';
+import { HomeScratch } from './HomeScratch.js';
 
 /** Explicit files policy grants one folder without configuring any remote account or journal. */
 interface InspectionFilePolicy {
@@ -53,7 +53,7 @@ export class InspectionFixture implements AsyncDisposable {
         if (files === undefined || execution === undefined) {
             throw new Error('Explicit source-built file and execution helpers required');
         }
-        const directory: string = await mkdtemp(join(homedir(), '.nerva-inspection-test-'));
+        const directory: string = await HomeScratch.create('nerva-inspection-test');
         try {
             const root: string = join(directory, 'project');
             const differentRoot: string = join(directory, 'different-project');

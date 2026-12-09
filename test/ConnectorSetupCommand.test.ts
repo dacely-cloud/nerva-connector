@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import {
@@ -19,13 +18,14 @@ import {
 } from '../src/runtime/ConnectorPairConfiguration.js';
 import { ConnectorSetupStore } from '../src/runtime/ConnectorSetupStore.js';
 import { ConnectorSetupAccess } from '../src/runtime/ConnectorSetupProfile.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 /** Each unattended setup owns one private cloud directory beneath the trusted home and never connects. */
 class SetupFixture implements AsyncDisposable {
     private constructor(public readonly root: string) {}
     /** A home-relative parent avoids world-writable temporary ancestry. */
     public static async create(): Promise<SetupFixture> {
-        return new SetupFixture(await mkdtemp(join(homedir(), '.nerva-setup-test-')));
+        return new SetupFixture(await HomeScratch.create('nerva-setup-test'));
     }
     /** The cloud state directory the command prepares. */
     public get directory(): string {

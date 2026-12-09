@@ -5,8 +5,7 @@ import { execFile, fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { isBuiltin } from 'node:module';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { rolldown, type RolldownBuild } from 'rolldown';
@@ -24,6 +23,7 @@ import {
 } from '../src/update/ConnectorUpdateMessage.js';
 import { ConnectorWindowsCompiler } from '../script/ConnectorWindowsCompiler.ts';
 import { ConnectorWindowsSources } from '../script/ConnectorWindowsSources.ts';
+import { HomeScratch } from './support/HomeScratch.js';
 
 const event: string = 'Local\\NervaConnector.Update.' + 'a'.repeat(32);
 const supervisor: string = 'C:\\Users\\fixture\\Programs\\Nerva Connector\\Nerva Connector.exe';
@@ -117,7 +117,7 @@ it('Windows requests only its SHA-pinned helper and reserved event, never an exe
 });
 
 it('the actual private Node IPC channel forwards /update and accepts only fixed status messages', async (): Promise<void> => {
-    const directory: string = await mkdtemp(join(homedir(), 'nerva-update-command-'));
+    const directory: string = await HomeScratch.create('nerva-update-command');
     let child: ChildProcess | null = null;
     try {
         const executable: string = join(directory, 'channel.mjs');
@@ -186,7 +186,7 @@ it.skipIf(
 )(
     'the compiled native update action rejects arbitrary names and signals only an owned random Windows event',
     async (): Promise<void> => {
-        const directory: string = await mkdtemp(join(homedir(), 'nerva-update-native-'));
+        const directory: string = await HomeScratch.create('nerva-update-native');
         try {
             const executable: string = join(directory, 'update.exe');
             await ConnectorWindowsCompiler.compile({

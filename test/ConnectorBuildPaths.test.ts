@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { posix, win32, join } from 'node:path';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { readdir, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { ConnectorBuildPaths } from '../script/ConnectorBuildPaths.js';
@@ -13,6 +12,7 @@ import {
     ConnectorReleaseFile,
     type ConnectorReleaseArtifact,
 } from '../src/install/ConnectorRelease.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 it('custom Windows and POSIX build layouts select the mandatory adjacent release notices without an application-name alias', (): void => {
     expect(ConnectorBuildPaths.notices('C:\\ProtectedPublisher\\connector.mjs', win32)).toBe(
@@ -29,7 +29,7 @@ it('custom Windows and POSIX build layouts select the mandatory adjacent release
 it.skipIf(process.platform !== 'linux')(
     'custom-output notices published by the real artifact writer are consumed and verified by the release reader',
     async (): Promise<void> => {
-        const directory: string = await mkdtemp(join(homedir(), 'nerva-notices-layout-'));
+        const directory: string = await HomeScratch.create('nerva-notices-layout');
         try {
             const notices: Buffer = Buffer.from('Isolated release-notices fixture.\n');
             await ConnectorBuildArtifact.publish(

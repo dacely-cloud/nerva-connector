@@ -19,7 +19,6 @@ import {
     type FileHandle,
 } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { ExecutionSandbox } from '../../src/execution/ExecutionSandbox.js';
 import {
@@ -44,9 +43,11 @@ import {
     type ExecutionResourceLimits,
 } from 'nerva-connector-protocol/execution/ExecutionTypes.js';
 import { type ExecutionBootstrap } from '../../src/execution/ExecutionBootstrap.js';
+import { HomeScratch } from './HomeScratch.js';
 
 /** Only local test setup selects these existing parents and the finite prepared probe executable. */
 export interface ExecutionFixtureOptions {
+    /** An explicit existing parent, such as a qualification run's private directory; without one the workspace lives in a private home scratch folder. */
     readonly workspaceParent?: string;
     /** A unique private child of this exec-capable parent keeps runtime code separate from workspace mount flags. */
     readonly runtimeParent?: string;
@@ -118,9 +119,10 @@ export class ExecutionFixture implements AsyncDisposable {
         helper: string,
         options: ExecutionFixtureOptions = {},
     ): Promise<ExecutionFixture> {
-        const directory: string = await mkdtemp(
-            join(options.workspaceParent ?? homedir(), '.nerva-exec-qualification-'),
-        );
+        const directory: string =
+            options.workspaceParent === undefined
+                ? await HomeScratch.create('nerva-exec-qualification')
+                : await mkdtemp(join(options.workspaceParent, '.nerva-exec-qualification-'));
         const delegation: string = join(
             options.delegationParent ?? '/sys/fs/cgroup',
             'nerva-connector-qualification-' + crypto.randomUUID(),

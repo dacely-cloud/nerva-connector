@@ -4,8 +4,7 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { getEventListeners } from 'node:events';
-import { mkdtemp, writeFile, open, readFile, rm, type FileHandle } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { writeFile, open, readFile, rm, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -17,6 +16,7 @@ import {
     type WorkspaceIdentityResult,
 } from '../src/workspace/WorkspaceIdentity.js';
 import type { WorkspaceInspection } from '../src/workspace/WorkspaceInspection.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 /** This native test program exercises pipe/lifecycle boundaries only, never filesystem confinement. */
 const source: string = String.raw`
@@ -58,7 +58,7 @@ class ProcessFixture implements AsyncDisposable {
 
     /** Compile once per lifecycle cohort using the existing system compiler. */
     public static async create(): Promise<ProcessFixture> {
-        const directory: string = await mkdtemp(join(homedir(), '.nerva-inspector-process-'));
+        const directory: string = await HomeScratch.create('nerva-inspector-process');
         try {
             const path: string = join(directory, 'helper');
             const code: string = join(directory, 'helper.c');

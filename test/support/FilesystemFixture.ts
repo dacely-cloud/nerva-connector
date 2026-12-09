@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
+import { HomeScratch } from './HomeScratch.js';
 import { ConnectorFilesystem } from '../../src/runtime/ConnectorFilesystem.js';
 import {
     ConnectorFileMode,
@@ -21,15 +21,21 @@ export class FilesystemFixture implements AsyncDisposable {
         public readonly root: string,
         public readonly policy: string,
     ) {}
-    /** The actual explicit release ELF and its digest are used, never a shell-script stand-in. */
+    /**
+     * The actual explicit release ELF and its digest are used, never a shell-script stand-in.
+     * Without an explicit parent the fixture lives in a private home scratch folder.
+     */
     public static async create(
         mode: ConnectorFileMode = ConnectorFileMode.ReadOnly,
-        parent: string = homedir(),
+        parent: string | null = null,
     ): Promise<FilesystemFixture> {
         if (helper === undefined) {
             throw new Error('Explicit native connector helper required');
         }
-        const directory: string = await mkdtemp(join(parent, '.nerva-file-test-'));
+        const directory: string =
+            parent === null
+                ? await HomeScratch.create('nerva-file-test')
+                : await mkdtemp(join(parent, '.nerva-file-test-'));
         try {
             const root: string = join(directory, 'project');
             await mkdir(root, { mode: 0o700 });

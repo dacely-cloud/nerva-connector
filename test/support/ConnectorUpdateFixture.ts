@@ -3,8 +3,7 @@
 
 import { execFile } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { vi } from 'vitest';
@@ -19,6 +18,7 @@ import {
     type ConnectorUpdateSettings,
 } from '../../src/update/ConnectorUpdateProtocol.js';
 import { ConnectorUpdatePackage } from '../../src/update/ConnectorUpdatePackage.js';
+import { HomeScratch } from './HomeScratch.js';
 
 /** Ephemeral signing material is scoped to one isolated update fixture and never uses the product release key. */
 interface ConnectorFixtureUpdateKey {
@@ -39,7 +39,7 @@ export class ConnectorUpdateFixture implements AsyncDisposable {
 
     /** Builds two real supervisor versions and one native installer using the platform's already built helper. */
     public static async create(supervised: boolean = false): Promise<ConnectorUpdateFixture> {
-        const directory: string = await mkdtemp(join(homedir(), 'nerva-update-test-'));
+        const directory: string = await HomeScratch.create('nerva-update-test');
         const platform: ConnectorUpdatePlatform =
             process.platform === 'darwin'
                 ? ConnectorUpdatePlatform.Mac

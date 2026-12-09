@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { mkdtemp, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { rm } from 'node:fs/promises';
 import type { JointWorkspaceDescriptor } from 'nerva-connector-protocol/workspace/JointWorkspaceBinding.js';
 import {
     JointWorkspaceAssembly,
@@ -22,6 +20,7 @@ import type {
 } from 'nerva-connector-protocol/execution/ExecutionJobs.js';
 import { JointWorkspaceReceiptFixture } from './JointWorkspaceReceiptFixture.js';
 import { SigningKey } from '../../src/identity/SigningKey.js';
+import { HomeScratch } from './HomeScratch.js';
 
 /** Private real filesystem journals use synthetic protocol captures, never a claim of actual workspace admission. */
 export class JointWorkspaceJournalFixture
@@ -35,7 +34,7 @@ export class JointWorkspaceJournalFixture
 
     public static async create(): Promise<JointWorkspaceJournalFixture> {
         return new JointWorkspaceJournalFixture(
-            await mkdtemp(join(homedir(), '.nerva-workspace-journal-')),
+            await HomeScratch.create('nerva-workspace-journal'),
         );
     }
 

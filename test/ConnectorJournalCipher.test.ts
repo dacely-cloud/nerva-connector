@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi, type MockInstance, type MockResult } from 'vitest';
 import { SigningKey } from '../src/identity/SigningKey.js';
@@ -19,6 +18,7 @@ import {
     ConnectorOperationPurpose,
     type ConnectorStorageCodec,
 } from '../src/runtime/ConnectorOperationCodec.js';
+import { HomeScratch } from './support/HomeScratch.js';
 
 /** Exact counter and retained data represent a small concrete authenticated storage contract. */
 interface FixtureState {
@@ -52,7 +52,7 @@ class CipherFixture implements AsyncDisposable {
     public readonly codec: FixtureCodec = new FixtureCodec();
     private constructor(public readonly directory: string) {}
     public static async create(): Promise<CipherFixture> {
-        return new CipherFixture(await mkdtemp(join(homedir(), '.nerva-cipher-')));
+        return new CipherFixture(await HomeScratch.create('nerva-cipher'));
     }
     public cipher(
         purpose: ConnectorOperationPurpose = ConnectorOperationPurpose.Files,

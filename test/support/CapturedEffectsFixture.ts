@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { randomBytes } from 'node:crypto';
-import { homedir } from 'node:os';
 import { basename } from 'node:path';
 import { ConnectorFilesystem } from '../../src/runtime/ConnectorFilesystem.js';
 import type { ConnectorCapturedFileEffect } from '../../src/runtime/ConnectorEffectContext.js';
@@ -42,7 +41,7 @@ export class CapturedEffectsFixture implements AsyncDisposable {
     /** The selected helper must be the freshly built capture-capable ELF supplied by the qualification command. */
     public static async create(
         initialize: boolean = true,
-        parent: string = homedir(),
+        parent: string | null = null,
     ): Promise<CapturedEffectsFixture> {
         return new CapturedEffectsFixture(
             await FileHistoryFixture.create(ConnectorFileMode.ReadWrite, initialize, null, parent),

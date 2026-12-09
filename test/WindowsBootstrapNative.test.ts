@@ -5,17 +5,15 @@ import { ConnectorWindowsSources } from '../script/ConnectorWindowsSources.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
+import { HomeScratch } from './support/HomeScratch.js';
 
 it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/mcs'))(
     'the actual C#5 native bootstrap validates fixed pins, bounds, full streams and cancellation without invoking Windows APIs',
     async (): Promise<void> => {
-        const directory: string = await mkdtemp(
-            join(homedir(), '.nerva-windows-bootstrap-native-'),
-        );
+        const directory: string = await HomeScratch.create('nerva-windows-bootstrap-native');
         try {
             const executable: string = join(directory, 'bootstrap-fixture.exe');
             const options: Parameters<typeof execFile.__promisify__>[2] = {
