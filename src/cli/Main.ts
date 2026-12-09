@@ -97,6 +97,7 @@ import {
     WorkspaceCompatibility,
     type WorkspaceDiagnosticReport,
 } from '../workspace/WorkspaceDiagnostic.js';
+import { ConnectorCommandName } from '../install/ConnectorCommandName.js';
 
 /** Named local entry points separate confined grants from explicitly authorized host-user MCP access. */
 enum ConnectorLocalCommand {
@@ -188,7 +189,7 @@ try {
                 args[2] !== undefined)
         )) {
             throw new Error(
-                'Usage: nexa connector logout [--config <pairingFile> | --installation <directory>]',
+                `Usage: ${ConnectorCommandName.value} logout [--config <pairingFile> | --installation <directory>]`,
             );
         }
         const selected: string | undefined = args[2];
@@ -202,9 +203,7 @@ try {
                   ? (await ConnectorInstallation.read(selected, stop.signal)).pairingFile
                   : selected;
         await ConnectorLogout.run(pairingFile, stop.signal);
-        process.stdout.write(
-            'Machine removed from your account. Run nexa connector to get a new pairing code.\n',
-        );
+        process.stdout.write(ConnectorCommandName.run('to get a new pairing code.') + '\n');
     } else if (
         args.length === 0 ||
         (args.length === 1 && args[0] === ConnectorLocalCommand.Help.valueOf())
@@ -233,7 +232,7 @@ try {
                     ].map(([name, flags]): string => `${name} --config <runtimeFile>${flags}`),
                     'system-info',
                     '--help',
-                ].map((usage: string): string => '  nexa connector ' + usage),
+                ].map((usage: string): string => `  ${ConnectorCommandName.value} ${usage}`),
                 '',
                 'Your pairing code appears automatically when this machine is not linked.',
                 'Type / inside the app for commands. Ctrl+C closes it.',
@@ -395,7 +394,9 @@ try {
             stop.signal,
         );
         process.stdout.write(JSON.stringify(identity) + '\n');
-        process.stderr.write('Setup saved. Run nexa connector to link this computer.\n');
+        process.stderr.write(
+            'Setup saved. ' + ConnectorCommandName.run('to link this computer.') + '\n',
+        );
     } else if (args[0] === ConnectorLocalCommand.Service.valueOf()) {
         process.stdout.write(
             JSON.stringify(
@@ -504,7 +505,9 @@ try {
             process.stdout.write(
                 installation.enrolled
                     ? 'Machine linked. Enrollment is saved; connectivity is confirmed when the connector runs.\n'
-                    : 'Machine is installed but not linked. Run nexa connector to pair it.\n',
+                    : 'Machine is installed but not linked. ' +
+                          ConnectorCommandName.run('to pair it.') +
+                          '\n',
             );
         }
     } else if (
@@ -586,7 +589,7 @@ try {
                 caught instanceof Error
               ? caught.message
               : args[0] === ConnectorLocalCommand.Logout.valueOf()
-                ? 'Pairing preserved. Retry nexa connector logout when connected.'
+                ? `Pairing preserved. Retry ${ConnectorCommandName.value} logout when connected.`
                 : 'Connector configuration or runtime failed';
     if (consoleSource !== null && !stop.signal.aborted) {
         const log: ConnectorConnectionLog = new ConnectorConnectionLog(
@@ -663,7 +666,7 @@ function printPair(event: ConnectorPairEvent): void {
                 : event.state === ConnectorPairEventKind.Paired
                   ? 'Machine linked.\n'
                   : event.state === ConnectorPairEventKind.Expired
-                    ? 'Pairing code expired. Run nexa connector renew-pairing.\n'
+                    ? 'Pairing code expired. ' + ConnectorCommandName.run('renew-pairing.') + '\n'
                     : 'Pairing: ' + event.state + '\n',
         );
         return;

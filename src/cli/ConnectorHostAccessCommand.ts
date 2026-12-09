@@ -8,6 +8,7 @@ import {
 import { ConnectorHostGrant } from '../runtime/ConnectorHostGrant.js';
 import { type ConnectorHostLocalGrant } from '../runtime/ConnectorHostGrantTypes.js';
 import { ConnectorHostCodec } from 'nerva-connector-protocol/protocol/ConnectorHostCodec.js';
+import { ConnectorCommandName } from '../install/ConnectorCommandName.js';
 
 /** Explicit operator entrypoint enables or disables paired full-computer consent without resetting journal history. */
 export class ConnectorHostAccessCommand {
@@ -26,7 +27,7 @@ export class ConnectorHostAccessCommand {
             (!enable && !disable)
         ) {
             throw new Error(
-                'Use nexa connector host-access --config <runtimeFile> --directory <existing tasks> --full-computer-access, or --config <runtimeFile> --disable',
+                `Use ${ConnectorCommandName.value} host-access --config <runtimeFile> --directory <existing tasks> --full-computer-access, or --config <runtimeFile> --disable`,
             );
         }
         const identity: ConnectorClientIdentity = await ConnectorClientConfiguration.load(args[2]);

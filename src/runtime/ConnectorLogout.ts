@@ -23,6 +23,7 @@ import {
     ConnectorPrivateDirectory,
     ConnectorDirectoryPurpose,
 } from './ConnectorPrivateDirectory.js';
+import { ConnectorCommandName } from '../install/ConnectorCommandName.js';
 
 enum ConnectorLogoutVersion {
     Current = 1,
@@ -41,7 +42,9 @@ interface ConnectorLogoutRecord {
 /** Normal startup must never reuse a deliberately logged-out identity, including through an old explicit runtime path. */
 export class ConnectorLoggedOut extends Error {
     public constructor() {
-        super('This connector identity is logged out. Run nexa connector to pair again.');
+        super(
+            'This connector identity is logged out. ' + ConnectorCommandName.run('to pair again.'),
+        );
     }
 }
 

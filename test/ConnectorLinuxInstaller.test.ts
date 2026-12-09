@@ -3,7 +3,7 @@
 
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
@@ -75,6 +75,56 @@ describe.skipIf(process.platform !== 'linux')('standalone Linux installer', (): 
         expect(desktop).toContain('Terminal=true');
         expect(desktop).toContain('Nerva\'s 50%% \\\\$Desktop/nerva-connector"');
         expect(await readdir(join(fixture.directory, '.local/share'))).toEqual(['applications']);
+    });
+
+    it('adds a connector command that forwards arguments, updates its own command and refuses a foreign one', async (): Promise<void> => {
+        await using fixture: ConnectorLinuxInstallerFixture =
+            await ConnectorLinuxInstallerFixture.create();
+        const destination: string = join(fixture.directory, 'Programs/Nerva\'s $HOME "app"');
+        const command: string = join(fixture.directory, '.local/bin/connector');
+        const environment: NodeJS.ProcessEnv = {
+            ...process.env,
+            HOME: fixture.directory,
+            PATH: '/usr/bin:/bin',
+        };
+        const first: Awaited<ReturnType<typeof execFile.__promisify__>> = await promisify(execFile)(
+            '/bin/sh',
+            [fixture.installer, '--destination', destination],
+            { env: environment },
+        );
+        expect(first.stdout).toContain('type connector in a terminal');
+        expect(first.stdout).toContain('export PATH="$HOME/.local/bin:$PATH"');
+        expect((await stat(command)).mode & 0o777).toBe(0o700);
+        const run: Awaited<ReturnType<typeof execFile.__promisify__>> = await promisify(execFile)(
+            command,
+            ['status', "it's $HOME"],
+        );
+        expect(run.stdout).toBe('["connector","status","it\'s $HOME"]');
+        const again: Awaited<ReturnType<typeof execFile.__promisify__>> = await promisify(execFile)(
+            '/bin/sh',
+            [fixture.installer, '--destination', destination],
+            {
+                env: {
+                    ...environment,
+                    PATH: join(fixture.directory, '.local/bin') + ':/usr/bin:/bin',
+                },
+            },
+        );
+        expect(again.stdout).not.toContain('export PATH');
+        expect(await readdir(join(fixture.directory, '.local/bin'))).toEqual(['connector']);
+        await writeFile(command, '#!/bin/sh\necho another program\n');
+        await expect(
+            promisify(execFile)('/bin/sh', [fixture.installer, '--destination', destination], {
+                env: environment,
+            }),
+        ).rejects.toThrow('Another program already uses ~/.local/bin/connector');
+        expect(await readFile(command, 'utf8')).toBe('#!/bin/sh\necho another program\n');
+        await promisify(execFile)(
+            '/bin/sh',
+            [fixture.installer, '--destination', destination, '--no-shortcuts'],
+            { env: environment },
+        );
+        expect(await readFile(command, 'utf8')).toBe('#!/bin/sh\necho another program\n');
     });
 
     it('replaces only program files during updates and retains the account identity, permissions and history', async (): Promise<void> => {

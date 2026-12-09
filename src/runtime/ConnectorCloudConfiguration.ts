@@ -30,6 +30,7 @@ import {
     ConnectorDirectoryPurpose,
     ConnectorPrivateDirectory,
 } from './ConnectorPrivateDirectory.js';
+import { ConnectorCommandName } from '../install/ConnectorCommandName.js';
 
 /** Source and standalone app startup install public cloud settings without borrowing any controller credential. */
 export class ConnectorCloudConfiguration {
@@ -141,7 +142,7 @@ export class ConnectorCloudConfiguration {
             await ProtectedFiles.directory(directory);
         } catch (caught: unknown) {
             if (caught instanceof Error && 'code' in caught && caught.code === 'ENOENT') {
-                return 'Not set up. Run nexa connector to link this machine.\n';
+                return 'Not set up. ' + ConnectorCommandName.run('to link this machine.') + '\n';
             }
             throw caught;
         }
@@ -150,12 +151,12 @@ export class ConnectorCloudConfiguration {
                 .enrolled;
             return enrolled
                 ? this.#linked()
-                : 'Machine is not linked. Run nexa connector to pair it.\n';
+                : 'Machine is not linked. ' + ConnectorCommandName.run('to pair it.') + '\n';
         }
         const pairing: ConnectorPairIdentity = await this.#read(directory, signal);
         const runtimeFile: string = join(pairing.settings.stateDirectory, 'device.json');
         if (!(await this.#exists(runtimeFile))) {
-            return 'Machine is not linked. Run nexa connector to pair it.\n';
+            return 'Machine is not linked. ' + ConnectorCommandName.run('to pair it.') + '\n';
         }
         const runtime: ConnectorClientIdentity =
             await ConnectorClientConfiguration.load(runtimeFile);

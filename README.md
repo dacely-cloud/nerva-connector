@@ -69,9 +69,13 @@ sh ./Nerva-Connector-Setup-0.1.2-x64.run
 ```
 
 It installs for your account without administrator rights, Node, npm or a compiler. Open **Nerva Connector** from
-the applications menu, or run `~/.local/lib/nerva-connector/nerva-connector`. A desktop terminal emulator is needed
-for the menu shortcut. To choose another program location, add `--destination "/absolute/path/Nerva Connector"`.
-Use `--no-shortcuts` on a machine without a desktop. Close the connector before manually running another installer.
+the applications menu, or type `connector` in a terminal: the installer adds that command to `~/.local/bin`. If your
+terminal does not find it, `~/.local/bin` is not on your `PATH` yet; most desktops add it when you next log in, or
+add `export PATH="$HOME/.local/bin:$PATH"` to `~/.profile`. A desktop terminal emulator is needed for the menu
+shortcut. To choose another program location, add `--destination "/absolute/path/Nerva Connector"`. Use
+`--no-shortcuts` to skip the menu shortcut and the `connector` command, for example on a machine without a desktop;
+then run `~/.local/lib/nerva-connector/nerva-connector` instead. Close the connector before manually running
+another installer. Installed before version 0.1.47? Run the current installer once to add the `connector` command.
 
 ## First start
 
@@ -97,13 +101,14 @@ is next to the clock; on macOS and Linux, while the window is open.
 For an unattended install, answer the setup questions with options instead:
 
 ```sh
-nerva-connector setup --name "Build VM" --folder /srv/tasks --access pairing-only
+connector setup --name "Build VM" --folder /srv/tasks --access pairing-only
 ```
 
 Every option is optional and keeps the saved or default answer (`--access` is `pairing-only` or `full-computer`). The
 command saves the choices, prepares the link configuration and creates this computer's device key, then prints only
 its public key as JSON. It does not link the computer, connect to the network or turn on full computer access:
-run `nerva-connector` to link it, and approve full computer access separately once it is linked. Running it again
+run `connector` to link it, and approve full computer access separately once it is linked. On Linux without the
+`connector` command, and on macOS, use the installed `nerva-connector` launcher in its place. Running it again
 with the same answers changes nothing and prints the same key.
 
 ## Everyday use
@@ -113,7 +118,20 @@ Open the connector:
 - **Windows:** click the Nerva icon next to the clock (it may be under the **^** arrow), or Start menu →
   **Nerva Connector**.
 - **macOS:** Applications → **Nerva Connector**.
-- **Linux:** open **Nerva Connector** from the applications menu, or run its installed `nerva-connector` launcher.
+- **Linux:** open **Nerva Connector** from the applications menu, or type `connector` in a terminal.
+
+On Linux, `connector` also runs one-off commands without opening the console:
+
+| Command                       | What it does                                                    |
+| ----------------------------- | --------------------------------------------------------------- |
+| `connector`                   | Open the connector                                              |
+| `connector status`            | Show whether this computer is linked and connected              |
+| `connector setup --name NAME` | Save setup answers (`--folder`, `--access`) without the console |
+| `connector permissions`       | Approve local file access                                       |
+| `connector system-info`       | Show this computer's processor, memory and graphics             |
+| `connector logout`            | Unlink this computer from your account                          |
+| `connector --version`         | Show the installed version                                      |
+| `connector --help`            | List every command                                              |
 
 On Windows, Nerva Connector opens its own classic console window. Minimize it to keep the connection running
 in the background. Click the Nerva icon next to the clock to reopen it. Right-click the icon to check for
@@ -233,11 +251,11 @@ Add this stdio entry to the MCP client on the computer you want to control. Set 
 
 For an npm installation, use the installed connector's `nexa` launcher from that package. For the desktop installer, use the following command and arguments:
 
-| Platform | `command`                                                                  | `args`                                                                                                                                          |
-| -------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| Linux    | `~/.local/lib/nerva-connector/nerva-connector`                             | `host-mcp --full-computer-access --directory /absolute/work/folder`                                                                             |
-| macOS    | `/Applications/Nerva Connector.app/Contents/Resources/app/nerva-connector` | `host-mcp --full-computer-access --directory /absolute/work/folder`                                                                             |
-| Windows  | `node.exe` in the Nerva Connector installation folder                      | Absolute path to the adjacent `nerva-connector.mjs`, then `host-mcp --full-computer-access --directory` and the absolute Windows working folder |
+| Platform | `command`                                                                    | `args`                                                                                                                                          |
+| -------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux    | `~/.local/bin/connector` (or `~/.local/lib/nerva-connector/nerva-connector`) | `host-mcp --full-computer-access --directory /absolute/work/folder`                                                                             |
+| macOS    | `/Applications/Nerva Connector.app/Contents/Resources/app/nerva-connector`   | `host-mcp --full-computer-access --directory /absolute/work/folder`                                                                             |
+| Windows  | `node.exe` in the Nerva Connector installation folder                        | Absolute path to the adjacent `nerva-connector.mjs`, then `host-mcp --full-computer-access --directory` and the absolute Windows working folder |
 
 Expand `~` and environment variables to absolute paths in JSON. Enter each argument as its own array item, including paths containing spaces. Start the MCP client and use its tool list to confirm the connection. The connector serves tools over MCP `2026-07-28` and supports the earlier `initialize` handshake for existing clients.
 
@@ -264,8 +282,8 @@ To remove the computer from your account as well, open the connector and type `/
 - **Windows:** Settings → Apps → Installed apps → **Nerva Connector** → Uninstall. The link and settings stay in
   `%LOCALAPPDATA%\Nerva\Connector`; delete that folder to remove them.
 - **macOS:** delete **Nerva Connector.app**.
-- **Linux:** delete the installed program folder (`~/.local/lib/nerva-connector` by default) and
-  `~/.local/share/applications/nerva-connector.desktop`.
+- **Linux:** delete the installed program folder (`~/.local/lib/nerva-connector` by default),
+  `~/.local/share/applications/nerva-connector.desktop` and the `~/.local/bin/connector` command.
 
 On macOS and Linux, the account link and settings stay in `~/.local/share/nerva-connector`.
 

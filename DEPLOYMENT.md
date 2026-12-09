@@ -79,8 +79,10 @@ on native runners. Only the finished installer and checksum are uploaded, with s
 artifacts from a successful run to publish them through your HTTPS distribution service.
 
 Linux installs offline for the current user in `~/.local/lib/nerva-connector`, or the `--destination` folder, and
-creates an applications-menu shortcut. No desktop shortcut is created with `--no-shortcuts`. It rejects symlink
-ancestry, unsafe writable ancestors and existing unrelated files. Updates replace only recognized program files;
+creates an applications-menu shortcut and a `connector` command in `~/.local/bin` that runs the installed launcher
+with its arguments. Neither is created with `--no-shortcuts`, which automatic updates use, so an update keeps the
+existing shortcut and command. It rejects symlink ancestry, unsafe writable ancestors and existing unrelated files,
+including a `~/.local/bin/connector` that another program installed. Updates replace only recognized program files;
 device state stays separately in `~/.local/share/nerva-connector`. Stop the connector before manually running
 another installer.
 

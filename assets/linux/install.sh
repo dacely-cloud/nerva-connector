@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 umask 077
+caller_path=${PATH:-}
 PATH=/usr/bin:/bin; export PATH
 fail() { echo "Nerva Connector: $*" >&2; exit 1; }
 destination=
@@ -9,7 +10,7 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --destination) [ "$#" -ge 2 ] || fail 'Use --destination PATH'; destination=$2; shift 2 ;;
         --no-shortcuts) shortcuts=0; shift ;;
-        --help) echo 'Usage: sh Nerva-Connector-Setup.run [--destination /absolute/path] [--no-shortcuts]'; exit 0 ;;
+        --help) echo 'Usage: sh Nerva-Connector-Setup.run [--destination /absolute/path] [--no-shortcuts]'; echo 'Adds the applications-menu entry and the connector command in ~/.local/bin unless --no-shortcuts is given.'; exit 0 ;;
         *) fail 'Use --destination PATH, --no-shortcuts or --help' ;;
     esac
 done
@@ -21,6 +22,16 @@ case "$destination" in *\\*) fail 'Choose a folder without backslash characters;
 @NERVA_PATH_CHECKS@
 ancestry "$destination"
 parent=$(dirname -- "$destination")
+commands="$HOME/.local/bin"
+command="$commands/connector"
+command_check() {
+    ancestry "$commands"
+    [ ! -L "$command" ] || fail 'A symlink already uses ~/.local/bin/connector; remove it or install with --no-shortcuts'
+    if [ -e "$command" ]; then
+        [ -f "$command" ] && grep -qx '# X-Nerva-Connector=true' "$command" || fail 'Another program already uses ~/.local/bin/connector; remove it or install with --no-shortcuts'
+    fi
+}
+[ "$shortcuts" -eq 0 ] || command_check
 mkdir -p -- "$parent"
 ancestry "$parent"
 lock="$destination.install-lock"
@@ -28,6 +39,7 @@ mkdir -- "$lock" || fail 'Another installation is in progress; close it before r
 work=
 previous=0
 desktop_partial=
+command_partial=
 cleanup() {
     status=$?
     trap - EXIT INT TERM
@@ -35,6 +47,7 @@ cleanup() {
         mv -- "$work/previous" "$destination" || status=1
     fi
     [ -z "$desktop_partial" ] || rm -f -- "$desktop_partial"
+    [ -z "$command_partial" ] || rm -f -- "$command_partial"
     [ -z "$work" ] || rm -rf -- "$work"
     rmdir -- "$lock" || status=1
     exit "$status"
@@ -88,9 +101,36 @@ writeFileSync(output, '[Desktop Entry]\nType=Application\nName=Nerva Connector\n
 NERVA_DESKTOP
     mv -- "$desktop_partial" "$desktop"
     desktop_partial=
+    mkdir -p -- "$commands"
+    command_check
+    command_partial=$(mktemp "$commands/.connector.XXXXXXXXXX")
+    NODE_OPTIONS= NODE_PATH= NODE_EXTRA_CA_CERTS= NODE_TLS_REJECT_UNAUTHORIZED=1 "$destination/node" --input-type=module - "$destination" "$command_partial" <<'NERVA_COMMAND'
+import {writeFileSync} from 'node:fs';
+const [directory, output] = process.argv.slice(2);
+const quoted = "'" + (directory + '/nerva-connector').replaceAll("'", "'\\''") + "'";
+writeFileSync(output, '#!/bin/sh\n# X-Nerva-Connector=true\nexec /bin/sh ' + quoted + ' "$@"\n');
+NERVA_COMMAND
+    chmod 700 -- "$command_partial"
+    command_check
+    mv -- "$command_partial" "$command"
+    command_partial=
 fi
 echo "Installed Nerva Connector in $destination"
-echo 'Open Nerva Connector from your applications menu, or run:'
-printf '  "%s/nerva-connector"\n' "$destination"
+if [ "$shortcuts" -eq 1 ]; then
+    echo 'Open Nerva Connector from your applications menu, or type connector in a terminal.'
+    echo 'connector --help lists its commands, such as connector status and connector setup.'
+    case ":$caller_path:" in
+        *":$commands:"*|*":$commands/:"*) ;;
+        *)
+            echo 'This terminal does not have ~/.local/bin on its PATH yet. Most desktops add it when you next log in.'
+            echo 'To use connector right away, run:'
+            echo '  export PATH="$HOME/.local/bin:$PATH"'
+            echo 'To keep it, add that line to ~/.profile or your shell startup file.'
+            ;;
+    esac
+else
+    echo 'Run it with:'
+    printf '  "%s/nerva-connector"\n' "$destination"
+fi
 echo 'Your account link, permissions and history stay in ~/.local/share/nerva-connector.'
 exit 0

@@ -9,6 +9,7 @@ import type {
     HostWorkspaceAuthorization,
     HostWorkspaceAccess,
 } from '../host/HostWorkspaceTypes.js';
+import { ConnectorCommandName } from '../install/ConnectorCommandName.js';
 
 /** Explicit launch grants host-user access only to this stdio session and its owned processes. */
 class HostMcpGrant implements HostWorkspaceAuthorization {
@@ -36,7 +37,7 @@ export class HostMcpCommand {
             args[2] !== '--directory' ||
             args[3] === undefined
         ) {
-            throw new Error('Use nexa connector ' + HostMcpCommand.usage);
+            throw new Error(`Use ${ConnectorCommandName.value} ${HostMcpCommand.usage}`);
         }
         const windowsLauncher: string | undefined =
             process.platform === 'win32' ? await HostWindowsBuild.verifiedExecutable() : undefined;

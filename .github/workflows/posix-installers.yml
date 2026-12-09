@@ -73,6 +73,18 @@ jobs:
                   "$destination/nerva-connector" --help
                   "$destination/node" -e 'if(process.arch!=="${{ matrix.architecture }}")process.exit(1)'
                   NERVA_MCP_TEST_APP="$destination/nerva-connector.mjs" NERVA_MCP_OAUTH_TEST_APP="$destination/nerva-connector.mjs" NERVA_HOST_MCP_TEST_LAUNCHER="$destination/nerva-connector" npx vitest run test/HostMcpCli.test.ts test/HostMcpOAuth.test.ts test/HostMcpWebSocket.test.ts test/ConnectorMcpManager.test.ts --maxWorkers=1
+            - name: Install the real Linux package with its connector command
+              if: matrix.platform == 'linux'
+              shell: bash
+              run: |
+                  home=$(mktemp -d "$HOME/nerva-command-smoke.XXXXXXXXXX")
+                  trap 'rm -rf -- "$home"' EXIT
+                  chmod 700 "$home"
+                  HOME="$home" sh build/Nerva-Connector-Setup-*-${{ matrix.architecture }}.run
+                  help=$(HOME="$home" "$home/.local/bin/connector" --help)
+                  printf '%s\n' "$help"
+                  printf '%s\n' "$help" | grep -q '^  connector status'
+                  HOME="$home" "$home/.local/bin/connector" --version
             - name: Mount and launch the real macOS package
               if: matrix.platform == 'macos'
               shell: bash
