@@ -365,12 +365,12 @@ export class HostDesktop implements AsyncDisposable {
 
     async #dispose(): Promise<void> {
         this.#closed = true;
-        const persistentClose: (() => Promise<void>) | undefined = this.#driver[
-            Symbol.asyncDispose
-        ]?.bind(this.#driver);
-        if (persistentClose !== undefined) {
+        const close: (() => Promise<void>) | undefined = this.#driver[Symbol.asyncDispose]?.bind(
+            this.#driver,
+        );
+        if (this.#driver.closeReleasesInput) {
             try {
-                await persistentClose();
+                await close?.();
             } finally {
                 await this.#turns.idle;
                 this.#keys.clear();
@@ -378,6 +378,15 @@ export class HostDesktop implements AsyncDisposable {
             }
             return;
         }
+        try {
+            await this.#release();
+        } finally {
+            await close?.();
+        }
+    }
+
+    /** Waits for admitted operations, then releases every key and button the session still holds. */
+    async #release(): Promise<void> {
         await this.#turns.idle;
         const effects: Promise<void>[] = [
             ...Array.from(this.#keys, (key: string): Promise<void> =>

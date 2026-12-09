@@ -7,7 +7,7 @@ import {
     type HostApplicationResult,
     type HostDesktopFrame,
 } from './HostApplication.js';
-import { HostDesktopCommand } from './HostDesktopCommand.js';
+import { HostDesktopWindowsChannel } from './HostDesktopWindowsChannel.js';
 import { HostDesktopError } from './HostDesktopError.js';
 import { ConnectorHostKeyChord } from 'nerva-connector-protocol/protocol/ConnectorHostKeyChord.js';
 import { HostDesktopWindowTarget } from './HostDesktopWindowTarget.js';
@@ -33,13 +33,34 @@ import {
     type ConnectorHostPointerButton,
 } from 'nerva-connector-protocol/protocol/ConnectorHostArgumentChoices.js';
 
-/** A caller-verified compiled Win32 helper performs bounded desktop operations in the current interactive session. */
-export class HostDesktopWindows implements HostDesktopDriver {
+/**
+ * A caller-verified compiled Win32 helper performs bounded desktop operations in the current interactive session.
+ *
+ * @remarks
+ * One long-lived helper answers every operation of the session over {@link HostDesktopWindowsChannel}; it starts on
+ * first use and stops when idle or when the session closes.
+ */
+export class HostDesktopWindows implements HostDesktopDriver, AsyncDisposable {
+    /** Held keys and buttons stay down until the session sends their release through the helper. */
+    public readonly closeReleasesInput: boolean = false;
     readonly #keys: Map<string, string> = new Map();
+    readonly #channel: HostDesktopWindowsChannel | null;
+
+    /**
+     * Prepares the driver; the helper starts with the first desktop operation.
+     *
+     * @param executable - The verified host helper, or undefined when this build has none
+     * @param environment - The desktop session environment the helper runs with
+     */
     public constructor(
         public readonly executable: string | undefined,
         public readonly environment: NodeJS.ProcessEnv,
-    ) {}
+    ) {
+        this.#channel =
+            executable === undefined
+                ? null
+                : new HostDesktopWindowsChannel(executable, ['--desktop'], environment);
+    }
 
     /** Native observation rejects service/locked/unavailable desktops instead of inventing GUI availability. */
     public async info(): Promise<HostDesktopInfo> {
@@ -58,7 +79,7 @@ export class HostDesktopWindows implements HostDesktopDriver {
             };
         }
         const raw: unknown = JSON.parse(
-            (await this.#run({ operation: 'info' }, 4096)).toString('utf8'),
+            (await this.#read({ operation: 'info' }, 4096)).toString('utf8'),
         );
         const value: Readonly<Record<string, unknown>> = Boundary.record(raw, [
             'available',
@@ -97,7 +118,7 @@ export class HostDesktopWindows implements HostDesktopDriver {
 
     /** PNG output is decoded from the verified native helper without using temporary files. */
     public async capture(maximumWidth: number, maximumHeight: number): Promise<Buffer> {
-        return await this.#run(
+        return await this.#read(
             { operation: 'screenshot', maximumWidth, maximumHeight },
             HostDesktopLimits.imageBytes,
         );
@@ -106,7 +127,7 @@ export class HostDesktopWindows implements HostDesktopDriver {
     /** Taskbar-style application windows, front to back, each with its verified `win32:v1` identity. */
     public async windows(): Promise<readonly HostDesktopWindowEntry[]> {
         const raw: unknown = JSON.parse(
-            (await this.#run({ operation: 'windows' }, HostDesktopLimits.resultBytes)).toString(
+            (await this.#read({ operation: 'windows' }, HostDesktopLimits.resultBytes)).toString(
                 'utf8',
             ),
         );
@@ -129,7 +150,7 @@ export class HostDesktopWindows implements HostDesktopDriver {
         maximumWidth: number,
         maximumHeight: number,
     ): Promise<Buffer> {
-        return await this.#run(
+        return await this.#read(
             {
                 operation: 'window-screenshot',
                 target: window.target,
@@ -148,7 +169,7 @@ export class HostDesktopWindows implements HostDesktopDriver {
     ): Promise<HostDesktopFrame> {
         const raw: unknown = JSON.parse(
             (
-                await this.#run(
+                await this.#read(
                     {
                         operation: 'window-snapshot',
                         target: window.target,
@@ -191,7 +212,7 @@ export class HostDesktopWindows implements HostDesktopDriver {
         }
         const raw: unknown = JSON.parse(
             (
-                await this.#run(
+                await this.#effect(
                     {
                         operation: 'application-open',
                         name,
@@ -208,7 +229,7 @@ export class HostDesktopWindows implements HostDesktopDriver {
     /** Read a desktop image directly, without creating an artifact or selecting a workspace. */
     public async snapshot(): Promise<HostDesktopFrame> {
         const raw: unknown = JSON.parse(
-            (await this.#run({ operation: 'snapshot' }, HostDesktopLimits.resultBytes)).toString(
+            (await this.#read({ operation: 'snapshot' }, HostDesktopLimits.resultBytes)).toString(
                 'utf8',
             ),
         );
@@ -217,12 +238,12 @@ export class HostDesktopWindows implements HostDesktopDriver {
 
     /** Win32 input uses explicit physical coordinates and named button actions. */
     public async pointer(request: HostDesktopPointerRequest): Promise<void> {
-        await this.#run({ operation: 'pointer', ...request }, 4096);
+        await this.#effect({ operation: 'pointer', ...request }, 4096);
     }
 
     /** Cleanup releases owned buttons without changing pointer position. */
     public async releaseButton(button: ConnectorHostPointerButton): Promise<void> {
-        await this.#run({ operation: 'button-up', button }, 4096);
+        await this.#effect({ operation: 'button-up', button }, 4096);
     }
 
     /** Named keys are translated to native virtual keys by the fixed helper. */
@@ -236,7 +257,7 @@ export class HostDesktopWindows implements HostDesktopDriver {
             if (owned === undefined) {
                 throw new HostDesktopError('key', 'keyboard-owned-input-changed', 0);
             }
-            await this.#run({ operation: 'key-release', key }, 4096);
+            await this.#effect({ operation: 'key-release', key }, 4096);
             this.#keys.delete(key);
             return;
         }
@@ -257,7 +278,10 @@ export class HostDesktopWindows implements HostDesktopDriver {
             this.#keys.set(key, target);
         }
         try {
-            await this.#run({ operation: 'key', key, action: request.action, target, held }, 4096);
+            await this.#effect(
+                { operation: 'key', key, action: request.action, target, held },
+                4096,
+            );
         } catch (error: unknown) {
             if (
                 request.action === ConnectorHostKeyAction.Down &&
@@ -290,7 +314,7 @@ export class HostDesktopWindows implements HostDesktopDriver {
         if (field === undefined && this.#keys.size > 0) {
             throw new HostDesktopError('text', 'keyboard-key-active', 0);
         }
-        await this.#run(
+        await this.#effect(
             { operation: 'text', text, target, ...(field ?? {}) },
             4096,
             field === undefined
@@ -310,24 +334,43 @@ export class HostDesktopWindows implements HostDesktopDriver {
         }
     }
 
-    async #run(
+    /** Stops the helper once the session has released its held input; later operations are refused. */
+    public async [Symbol.asyncDispose](): Promise<void> {
+        await this.#channel?.[Symbol.asyncDispose]();
+    }
+
+    /** An observation without input effect; a helper that stopped before answering it is asked once more. */
+    async #read(
+        request: Readonly<Record<string, string | number | boolean | null>>,
+        maximum: number,
+    ): Promise<Buffer> {
+        return await this.#send(request, maximum, HostDesktopLimits.timeoutMs, true);
+    }
+
+    /** An operation that may change the desktop; it is never sent twice. */
+    async #effect(
         request: Readonly<Record<string, string | number | boolean | null>>,
         maximum: number,
         timeoutMs: number = HostDesktopLimits.timeoutMs,
     ): Promise<Buffer> {
-        if (this.executable === undefined) {
+        return await this.#send(request, maximum, timeoutMs, false);
+    }
+
+    async #send(
+        request: Readonly<Record<string, string | number | boolean | null>>,
+        maximum: number,
+        timeoutMs: number,
+        read: boolean,
+    ): Promise<Buffer> {
+        if (this.#channel === null) {
             throw new Error('Verified Windows desktop helper unavailable');
         }
-        return await HostDesktopCommand.run(
-            this.executable,
-            ['--desktop'],
-            this.environment,
+        return await this.#channel.request({
+            json: JSON.stringify(request),
             maximum,
-            JSON.stringify(request),
-            ...(timeoutMs === HostDesktopLimits.timeoutMs
-                ? []
-                : [{ signal: new AbortController().signal, timeoutMs }]),
-        );
+            timeoutMs,
+            read,
+        });
     }
 
     #coordinate(value: unknown): number {

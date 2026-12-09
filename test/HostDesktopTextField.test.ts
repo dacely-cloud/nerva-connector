@@ -3,7 +3,7 @@
 
 import { expect, it, vi, type MockInstance } from 'vitest';
 import { HostDesktopWindows } from '../src/host/HostDesktopWindows.js';
-import { HostDesktopCommand } from '../src/host/HostDesktopCommand.js';
+import { HostDesktopWindowsChannel } from '../src/host/HostDesktopWindowsChannel.js';
 import { HostDesktopTextFieldOptions } from '../src/host/HostDesktopTextFieldOptions.js';
 import { HostDesktopError } from '../src/host/HostDesktopError.js';
 import { ConnectorHostFailure } from '../src/runtime/ConnectorHostFailure.js';
@@ -33,8 +33,8 @@ it('field replacement requires the explicit closed contract instead of falling b
 });
 
 it('the app-scoped path pipes only text/target/exactfield/replace and is independent of owned foreground modifiers', async (): Promise<void> => {
-    const run: MockInstance<typeof HostDesktopCommand.run> = vi
-        .spyOn(HostDesktopCommand, 'run')
+    const run: MockInstance<HostDesktopWindowsChannel['request']> = vi
+        .spyOn(HostDesktopWindowsChannel.prototype, 'request')
         .mockResolvedValue(Buffer.from('{"ok":true}'));
     try {
         const driver: HostDesktopWindows = new HostDesktopWindows('verified.exe', {});
@@ -43,20 +43,21 @@ it('the app-scoped path pipes only text/target/exactfield/replace and is indepen
         await driver.text('private replacement', other, { field: 'exact-name', replace: true });
         expect(run).toHaveBeenCalledTimes(2);
         expect(run.mock.calls[1]).toEqual([
-            'verified.exe',
-            ['--desktop'],
-            {},
-            4096,
-            JSON.stringify({
-                operation: 'text',
-                text: 'private replacement',
-                target: other,
-                field: 'exact-name',
-                replace: true,
-            }),
+            {
+                json: JSON.stringify({
+                    operation: 'text',
+                    text: 'private replacement',
+                    target: other,
+                    field: 'exact-name',
+                    replace: true,
+                }),
+                maximum: 4096,
+                timeoutMs: 10000,
+                read: false,
+            },
         ]);
         await driver.key({ key: 'Control', action: ConnectorHostKeyAction.Up });
-        expect(run.mock.calls[2]?.[4]).toBe(
+        expect(run.mock.calls[2]?.[0].json).toBe(
             JSON.stringify({ operation: 'key-release', key: 'Control' }),
         );
     } finally {
@@ -66,27 +67,26 @@ it('the app-scoped path pipes only text/target/exactfield/replace and is indepen
 
 it('unsupported field replacement never retries as global typing or issues any focus/key helper', async (): Promise<void> => {
     const failure: HostDesktopError = new HostDesktopError('text', 'keyboard-field-unsupported', 0);
-    const run: MockInstance<typeof HostDesktopCommand.run> = vi
-        .spyOn(HostDesktopCommand, 'run')
+    const run: MockInstance<HostDesktopWindowsChannel['request']> = vi
+        .spyOn(HostDesktopWindowsChannel.prototype, 'request')
         .mockRejectedValue(failure);
     try {
         const driver: HostDesktopWindows = new HostDesktopWindows('verified.exe', {});
         await expect(
             driver.text('private replacement', target, { field: 'exact-id', replace: true }),
         ).rejects.toBe(failure);
-        expect(run).toHaveBeenCalledExactlyOnceWith(
-            'verified.exe',
-            ['--desktop'],
-            {},
-            4096,
-            JSON.stringify({
+        expect(run).toHaveBeenCalledExactlyOnceWith({
+            json: JSON.stringify({
                 operation: 'text',
                 text: 'private replacement',
                 target,
                 field: 'exact-id',
                 replace: true,
             }),
-        );
+            maximum: 4096,
+            timeoutMs: 10000,
+            read: false,
+        });
     } finally {
         run.mockRestore();
     }

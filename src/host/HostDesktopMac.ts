@@ -148,6 +148,8 @@ export class HostDesktopMac implements HostDesktopDriver {
     };
     /** `kCGEventMouseMoved`. */
     static readonly #moved: number = 5;
+    /** Held keys and buttons stay down until the session releases them. */
+    public readonly closeReleasesInput: boolean = false;
     readonly #held: Set<ConnectorHostPointerButton> = new Set();
     readonly #modifiers: Set<string> = new Set();
     #prompted: boolean = false;

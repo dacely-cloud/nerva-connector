@@ -10,7 +10,7 @@ import {
     type HostApplicationResult,
 } from '../src/host/HostApplication.js';
 import { HostDesktopWindows } from '../src/host/HostDesktopWindows.js';
-import { HostDesktopCommand } from '../src/host/HostDesktopCommand.js';
+import { HostDesktopWindowsChannel } from '../src/host/HostDesktopWindowsChannel.js';
 import { HostWorkspaceFixture } from './support/HostWorkspaceFixture.js';
 
 it('admits regular workspace HTML and rejects symlinks to documents outside the workspace', async (): Promise<void> => {
@@ -133,19 +133,18 @@ it('returns an accepted launch with unavailable screen evidence without invoking
         windowObserved: false,
         screenshot: null,
     };
-    const run: MockInstance<typeof HostDesktopCommand.run> = vi
-        .spyOn(HostDesktopCommand, 'run')
+    const run: MockInstance<HostDesktopWindowsChannel['request']> = vi
+        .spyOn(HostDesktopWindowsChannel.prototype, 'request')
         .mockResolvedValue(Buffer.from(JSON.stringify(result)));
     try {
         const driver: HostDesktopWindows = new HostDesktopWindows('verified-helper.exe', {});
         expect(await driver.openApplication('Calculator')).toEqual(result);
-        expect(run).toHaveBeenCalledExactlyOnceWith(
-            'verified-helper.exe',
-            ['--desktop'],
-            {},
-            1048576,
-            JSON.stringify({ operation: 'application-open', name: 'Calculator' }),
-        );
+        expect(run).toHaveBeenCalledExactlyOnceWith({
+            json: JSON.stringify({ operation: 'application-open', name: 'Calculator' }),
+            maximum: 1048576,
+            timeoutMs: 10000,
+            read: false,
+        });
     } finally {
         run.mockRestore();
     }
@@ -194,8 +193,8 @@ it('passes only a canonical HTTP address as a single native browser argument', a
         screenshot: null,
         windowTarget: 'win32:v1:0000000000123456:00000022:01dc000000000000:00000033',
     };
-    const run: MockInstance<typeof HostDesktopCommand.run> = vi
-        .spyOn(HostDesktopCommand, 'run')
+    const run: MockInstance<HostDesktopWindowsChannel['request']> = vi
+        .spyOn(HostDesktopWindowsChannel.prototype, 'request')
         .mockResolvedValue(Buffer.from(JSON.stringify(result)));
     try {
         const driver: HostDesktopWindows = new HostDesktopWindows('verified-helper.exe', {});
@@ -212,17 +211,16 @@ it('passes only a canonical HTTP address as a single native browser argument', a
         }
         expect(run).not.toHaveBeenCalled();
         expect(await driver.openApplication('Chrome', 'HTTPS://Example.COM')).toEqual(result);
-        expect(run).toHaveBeenCalledExactlyOnceWith(
-            'verified-helper.exe',
-            ['--desktop'],
-            {},
-            1048576,
-            JSON.stringify({
+        expect(run).toHaveBeenCalledExactlyOnceWith({
+            json: JSON.stringify({
                 operation: 'application-open',
                 name: 'Chrome',
                 url: 'https://example.com/',
             }),
-        );
+            maximum: 1048576,
+            timeoutMs: 10000,
+            read: false,
+        });
     } finally {
         run.mockRestore();
     }

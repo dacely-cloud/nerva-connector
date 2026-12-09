@@ -31,6 +31,8 @@ import {
 
 /** Installed X11 utilities provide ordinary desktop interaction without accessing another display session. */
 export class HostDesktopX11 implements HostDesktopDriver {
+    /** Held keys and buttons stay down until the session releases them. */
+    public readonly closeReleasesInput: boolean = false;
     public constructor(public readonly environment: NodeJS.ProcessEnv) {}
 
     /** Probe the actual X11 connection and fixed installed dependencies; Wayland alone is explicit unsupported state. */

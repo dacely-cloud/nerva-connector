@@ -72,8 +72,8 @@ internal static class NexaConnectorHostDesktopWindowList
         }
     }
 
-    /// <summary>One window as a PNG on standard output, scaled to fit the requested bounds.</summary>
-    internal static void Screenshot(
+    /// <summary>One window as a PNG, scaled to fit the requested bounds.</summary>
+    internal static byte[] Screenshot(
         string token,
         Rectangle source,
         int maximumWidth,
@@ -81,7 +81,7 @@ internal static class NexaConnectorHostDesktopWindowList
     )
     {
         using (Bitmap image = Capture(token, source))
-            NexaConnectorHostDesktop.WritePng(image, maximumWidth, maximumHeight);
+            return NexaConnectorHostDesktop.Png(image, maximumWidth, maximumHeight);
     }
 
     /// <summary>

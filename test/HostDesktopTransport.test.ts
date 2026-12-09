@@ -11,6 +11,7 @@ import { expect, it, vi, type MockInstance } from 'vitest';
 import { ConnectorHostWindowsBuild } from '../script/ConnectorHostWindowsBuild.js';
 import { ConnectorWindowsCompiler } from '../script/ConnectorWindowsCompiler.js';
 import { HostDesktopCommand } from '../src/host/HostDesktopCommand.js';
+import { HostDesktopWindowsChannel } from '../src/host/HostDesktopWindowsChannel.js';
 import { HostDesktopLimits } from '../src/host/HostDesktopTypes.js';
 import { HostDesktopWindows } from '../src/host/HostDesktopWindows.js';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
@@ -59,32 +60,35 @@ it('desktop subprocesses receive a bounded delayed-read payload through stdin wi
 });
 
 it('the Windows driver puts only its fixed mode in argv and sends request JSON as pipe data', async (): Promise<void> => {
-    const run: MockInstance<typeof HostDesktopCommand.run> = vi
-        .spyOn(HostDesktopCommand, 'run')
+    const request: MockInstance<HostDesktopWindowsChannel['request']> = vi
+        .spyOn(HostDesktopWindowsChannel.prototype, 'request')
         .mockResolvedValue(Buffer.from('{"ok":true}'));
     try {
         const text: string = 'private desktop input Ω';
         const target: string = 'win32:v1:00000000000000ff:0000002a:01dc000000000001:00000037';
         const driver: HostDesktopWindows = new HostDesktopWindows('verified-helper.exe', {});
         await driver.text(text, target);
-        expect(run).toHaveBeenCalledWith(
-            'verified-helper.exe',
-            ['--desktop'],
-            {},
-            4096,
-            JSON.stringify({ operation: 'text', text, target }),
-            expect.objectContaining({ timeoutMs: 10000 + text.length * 40 }),
-        );
+        expect(request).toHaveBeenCalledExactlyOnceWith({
+            json: JSON.stringify({ operation: 'text', text, target }),
+            maximum: 4096,
+            timeoutMs: 10000 + text.length * 40,
+            read: false,
+        });
+        expect(request.mock.contexts[0]).toMatchObject({
+            program: 'verified-helper.exe',
+            arguments_: ['--desktop'],
+            environment: {},
+        });
         expect(HostDesktopLimits.textTimeoutMs('x'.repeat(16384))).toBe(665360);
     } finally {
-        run.mockRestore();
+        request.mockRestore();
     }
 });
 
 it.skipIf(
     process.platform !== 'linux' || !existsSync('/usr/bin/mcs') || !existsSync('/usr/bin/mono'),
 )(
-    'the actual native decoder reads escaped text from stdin and the current host helper remains source-pinned',
+    'the actual native request loop decodes escaped text from framed pipe data and the current host helper remains source-pinned',
     async (): Promise<void> => {
         const directory: string = await mkdtemp(join(tmpdir(), 'nerva-desktop-pipe-'));
         try {
@@ -98,13 +102,17 @@ it.skipIf(
                 destination: executable,
             });
             const text: string = '\u0001'.repeat(16384);
-            const output: Buffer = await HostDesktopCommand.run(
+            await using channel: HostDesktopWindowsChannel = new HostDesktopWindowsChannel(
                 '/usr/bin/mono',
                 [executable, '--desktop'],
                 process.env,
-                4096,
-                JSON.stringify({ operation: 'text', text }),
             );
+            const output: Buffer = await channel.request({
+                json: JSON.stringify({ operation: 'text', text }),
+                maximum: 4096,
+                timeoutMs: HostDesktopLimits.timeoutMs,
+                read: false,
+            });
             const raw: unknown = JSON.parse(output.toString('utf8'));
             const value: Readonly<Record<string, unknown>> = Boundary.record(raw, [
                 'arguments',
@@ -117,14 +125,13 @@ it.skipIf(
             expect(value['textUtf8Bytes']).toBe(16384);
             expect(value['textSha256']).toBe(createHash('sha256').update(text).digest('hex'));
             await expect(
-                HostDesktopCommand.run(
-                    '/usr/bin/mono',
-                    [executable, '--desktop'],
-                    process.env,
-                    4096,
-                    '{broken',
-                ),
-            ).rejects.toThrow();
+                channel.request({
+                    json: '{broken',
+                    maximum: 4096,
+                    timeoutMs: HostDesktopLimits.timeoutMs,
+                    read: false,
+                }),
+            ).rejects.toMatchObject({ operation: 'unknown', reason: 'operation-failed' });
             const artifact: WindowsStateArtifact = await ConnectorHostWindowsBuild.build(directory);
             const helper: string = join(directory, 'nerva-connector-host.exe');
             await WindowsStateArtifactFile.verify(helper, artifact);

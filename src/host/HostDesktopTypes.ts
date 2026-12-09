@@ -242,6 +242,14 @@ export interface HostDesktopDriver {
     key(request: HostDesktopKeyRequest): Promise<void>;
     /** Apply bounded text as foreground data or one explicitly selected field replacement. */
     text(text: string, target?: string, field?: HostDesktopTextField): Promise<void>;
-    /** Persistent backends close their portal/session and join pending consent or capture before returning. */
+    /**
+     * Whether closing the backend itself releases every key and button the session holds.
+     *
+     * @remarks
+     * A portal session releases its own input when it closes, so the session closes it first. Otherwise the session
+     * sends each release before it closes the backend.
+     */
+    readonly closeReleasesInput: boolean;
+    /** Persistent backends stop their helper or close their portal/session and join pending work before returning. */
     [Symbol.asyncDispose]?(): Promise<void>;
 }

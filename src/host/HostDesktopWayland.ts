@@ -25,6 +25,8 @@ import type { ConnectorHostPointerButton } from 'nerva-connector-protocol/protoc
 
 /** Wayland uses one user-approved portal session for one monitor, never XWayland or privileged input injection. */
 export class HostDesktopWayland implements HostDesktopDriver, AsyncDisposable {
+    /** Closing the portal session releases the input it holds. */
+    public readonly closeReleasesInput: boolean = true;
     #channel: HostDesktopWaylandChannel | null = null;
     #closed: boolean = false;
     #creation: Promise<HostDesktopWaylandChannel> | null = null;

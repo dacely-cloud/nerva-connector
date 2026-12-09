@@ -5,7 +5,6 @@ import { execFile, type ExecException } from 'node:child_process';
 import { access, constants } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { HostDesktopLimits } from './HostDesktopTypes.js';
-import { HostDesktopError } from './HostDesktopError.js';
 
 /** Lifetime limits for a fixed helper whose operation may outlast a desktop action. */
 export interface HostDesktopCommandLifetime {
@@ -69,18 +68,14 @@ export class HostDesktopCommand {
                         maxBuffer: maximum,
                         windowsHide: true,
                     },
-                    (error: ExecException | null, stdout: Buffer, stderr: Buffer): void => {
+                    (error: ExecException | null, stdout: Buffer): void => {
                         if (inputFailure !== null) {
                             reject(inputFailure);
                         } else if (error !== null) {
-                            const failure: Error =
+                            reject(
                                 error instanceof Error
                                     ? error
-                                    : new Error('Desktop command execution failed');
-                            reject(
-                                arguments_.includes('--desktop')
-                                    ? HostDesktopError.read(stderr, error.killed === true)
-                                    : failure,
+                                    : new Error('Desktop command execution failed'),
                             );
                         } else if (!inputFinished) {
                             reject(new Error('Desktop input pipe closed before completion'));

@@ -245,6 +245,10 @@ export class HostDesktopError extends Error {
                 return 'The matching window is minimized, so it cannot be captured. Ask the user to restore it, or capture the whole desktop.';
             case 'timeout':
                 return 'The desktop operation timed out; it may have had a partial effect.';
+            case 'helper-exited':
+                return 'The Windows desktop helper stopped before it replied; the operation may have had a partial effect. The next desktop operation starts a fresh helper.';
+            case 'helper-reply-invalid':
+                return 'The Windows desktop helper sent an invalid reply; the operation may have had a partial effect. The next desktop operation starts a fresh helper.';
             case 'application-launch-rejected':
                 return 'Windows rejected the installed application launch.';
             case 'application-name':

@@ -3,7 +3,7 @@
 
 import { expect, it, vi, type MockInstance } from 'vitest';
 import { HostDesktopWindows } from '../src/host/HostDesktopWindows.js';
-import { HostDesktopCommand } from '../src/host/HostDesktopCommand.js';
+import { HostDesktopWindowsChannel } from '../src/host/HostDesktopWindowsChannel.js';
 import { HostDesktopError } from '../src/host/HostDesktopError.js';
 import { HostDesktopWindowTarget } from '../src/host/HostDesktopWindowTarget.js';
 import { ConnectorHostKeyChord } from 'nerva-connector-protocol/protocol/ConnectorHostKeyChord.js';
@@ -18,8 +18,8 @@ import { ConnectorHostKeyAction } from 'nerva-connector-protocol/protocol/Connec
 const target: string = 'win32:v1:00000000000000ff:0000002a:01dc000000000001:00000037';
 
 it('rejects missing or malformed Windows targets and invalid chords before spawning any desktop helper', async (): Promise<void> => {
-    const run: MockInstance<typeof HostDesktopCommand.run> = vi
-        .spyOn(HostDesktopCommand, 'run')
+    const run: MockInstance<HostDesktopWindowsChannel['request']> = vi
+        .spyOn(HostDesktopWindowsChannel.prototype, 'request')
         .mockResolvedValue(Buffer.from('{"ok":true}'));
     try {
         const driver: HostDesktopWindows = new HostDesktopWindows('verified.exe', {});
@@ -61,25 +61,24 @@ it('rejects missing or malformed Windows targets and invalid chords before spawn
 });
 
 it('one guarded compound press is piped as data and never replayed or split into modifier helper processes', async (): Promise<void> => {
-    const run: MockInstance<typeof HostDesktopCommand.run> = vi
-        .spyOn(HostDesktopCommand, 'run')
+    const run: MockInstance<HostDesktopWindowsChannel['request']> = vi
+        .spyOn(HostDesktopWindowsChannel.prototype, 'request')
         .mockResolvedValue(Buffer.from('{"ok":true}'));
     try {
         const driver: HostDesktopWindows = new HostDesktopWindows('verified.exe', {});
         await driver.key({ key: 'Control+l', action: ConnectorHostKeyAction.Press, target });
-        expect(run).toHaveBeenCalledExactlyOnceWith(
-            'verified.exe',
-            ['--desktop'],
-            {},
-            4096,
-            JSON.stringify({
+        expect(run).toHaveBeenCalledExactlyOnceWith({
+            json: JSON.stringify({
                 operation: 'key',
                 key: 'Control+l',
                 action: 'press',
                 target,
                 held: '',
             }),
-        );
+            maximum: 4096,
+            timeoutMs: 10000,
+            read: false,
+        });
         run.mockRejectedValueOnce(new HostDesktopError('key', 'keyboard-input-partial', 5));
         await expect(
             driver.key({ key: 'Control+l', action: ConnectorHostKeyAction.Press, target }),
@@ -91,14 +90,14 @@ it('one guarded compound press is piped as data and never replayed or split into
 });
 
 it('held keys borrow only this owner and target, and cleanup emits only the previously owned key-up', async (): Promise<void> => {
-    const run: MockInstance<typeof HostDesktopCommand.run> = vi
-        .spyOn(HostDesktopCommand, 'run')
+    const run: MockInstance<HostDesktopWindowsChannel['request']> = vi
+        .spyOn(HostDesktopWindowsChannel.prototype, 'request')
         .mockResolvedValue(Buffer.from('{"ok":true}'));
     try {
         const driver: HostDesktopWindows = new HostDesktopWindows('verified.exe', {});
         await driver.key({ key: 'Control', action: ConnectorHostKeyAction.Down, target });
         await driver.key({ key: 'Control+l', action: ConnectorHostKeyAction.Press, target });
-        expect(run.mock.calls[1]?.[4]).toBe(
+        expect(run.mock.calls[1]?.[0].json).toBe(
             JSON.stringify({
                 operation: 'key',
                 key: 'Control+l',
@@ -118,7 +117,7 @@ it('held keys borrow only this owner and target, and cleanup emits only the prev
             }),
         ).rejects.toMatchObject({ reason: 'keyboard-owned-input-changed' });
         await driver.key({ key: 'Control', action: ConnectorHostKeyAction.Up });
-        expect(run.mock.calls[2]?.[4]).toBe(
+        expect(run.mock.calls[2]?.[0].json).toBe(
             JSON.stringify({ operation: 'key-release', key: 'Control' }),
         );
         await expect(
@@ -131,8 +130,8 @@ it('held keys borrow only this owner and target, and cleanup emits only the prev
 });
 
 it('definitive down rejection owns no release, while uncertain down retains its safe key-up cleanup', async (): Promise<void> => {
-    const run: MockInstance<typeof HostDesktopCommand.run> = vi
-        .spyOn(HostDesktopCommand, 'run')
+    const run: MockInstance<HostDesktopWindowsChannel['request']> = vi
+        .spyOn(HostDesktopWindowsChannel.prototype, 'request')
         .mockResolvedValue(Buffer.from('{"ok":true}'));
     try {
         const driver: HostDesktopWindows = new HostDesktopWindows('verified.exe', {});
@@ -149,7 +148,7 @@ it('definitive down rejection owns no release, while uncertain down retains its 
             driver.key({ key: 'Shift', action: ConnectorHostKeyAction.Down, target }),
         ).rejects.toThrow();
         await driver.key({ key: 'Shift', action: ConnectorHostKeyAction.Up });
-        expect(run.mock.calls[2]?.[4]).toBe(
+        expect(run.mock.calls[2]?.[0].json).toBe(
             JSON.stringify({ operation: 'key-release', key: 'Shift' }),
         );
     } finally {
