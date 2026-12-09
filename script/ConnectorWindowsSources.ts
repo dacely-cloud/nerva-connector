@@ -91,6 +91,7 @@ export class ConnectorWindowsSources {
         'Setup.cs',
         'SetupChoices.cs',
         'SetupLayout.cs',
+        'SetupPrograms.cs',
         'SetupDirectory.cs',
         'SupervisorLog.cs',
         'SetupForm.cs',

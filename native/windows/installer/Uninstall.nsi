@@ -55,7 +55,7 @@ Function un.StopConnector
     Pop $1
     ${If} $0 == 0
         ${If} $1 == 2
-            Return
+            Goto programs
         ${EndIf}
         Goto failed
     ${EndIf}
@@ -64,13 +64,88 @@ Function un.StopConnector
     ${OrIf} $1 == 128
         System::Call 'kernel32::ReleaseMutex(p r0)'
         System::Call 'kernel32::CloseHandle(p r0)'
-        Return
+        Goto programs
     ${EndIf}
     System::Call 'kernel32::CloseHandle(p r0)'
+    Goto failed
+programs:
+    Call un.AwaitPrograms
+    Pop $0
+    ${If} $0 == 1
+        Return
+    ${EndIf}
 failed:
     MessageBox MB_OK|MB_ICONSTOP "Nerva Connector is still running. Quit it from the notification area and try again." /SD IDOK
     SetErrorLevel 1
     Abort
+FunctionEnd
+
+; The supervisor's mutex is released as its thread ends, before its process has exited, and the connector and helpers
+; it started can outlive it briefly. Their program files stay in use until they exit, so before any file is deleted
+; this waits up to 30 seconds for every process whose program file lies in $INSTDIR, other than this one, to exit.
+; Pushes 1 when none is left running and 0 when one still runs or the processes cannot be listed.
+Function un.AwaitPrograms
+    System::Call 'kernel32::GetLongPathNameW(w "$INSTDIR", w .r9, i ${NSIS_MAX_STRLEN}) i.r1'
+    ${If} $1 == 0
+    ${OrIf} $1 >= ${NSIS_MAX_STRLEN}
+        StrCpy $9 $INSTDIR
+    ${EndIf}
+    StrCpy $9 "$9\"
+    StrLen $8 $9
+    System::Call 'kernel32::GetCurrentProcessId() i.r7'
+    System::Call 'kernel32::GetTickCount() i.r6'
+    System::Alloc 262144
+    Pop $5
+    StrCpy $0 0
+scan:
+    System::Call 'kernel32::K32EnumProcesses(p r5, i 262144, *i 0 r4) i.r1'
+    ${If} $1 == 0
+    ${OrIf} $4 >= 262144
+        Goto finished
+    ${EndIf}
+    StrCpy $R9 0
+    StrCpy $3 0
+    ${DoWhile} $3 < $4
+        IntPtrOp $2 $5 + $3
+        System::Call '*$2(i .r2)'
+        IntOp $3 $3 + 4
+        ${If} $2 == 0
+        ${OrIf} $2 == $7
+            ${Continue}
+        ${EndIf}
+        System::Call 'kernel32::OpenProcess(i 0x101000, i 0, i r2) p.r2'
+        ${If} $2 == 0
+            ${Continue}
+        ${EndIf}
+        System::Call 'kernel32::QueryFullProcessImageNameW(p r2, i 0, w .R1, *i ${NSIS_MAX_STRLEN} R2) i.r1'
+        StrCpy $R1 $R1 $8
+        ${If} $1 != 0
+        ${AndIf} $R1 == $9
+            System::Call 'kernel32::WaitForSingleObject(p r2, i 0) i.r1'
+            ${If} $1 != 0
+                System::Call 'kernel32::GetTickCount() i.r1'
+                IntOp $1 $1 - $6
+                IntOp $1 30000 - $1
+                ${If} $1 < 0
+                    StrCpy $1 0
+                ${EndIf}
+                System::Call 'kernel32::WaitForSingleObject(p r2, i r1) i.r1'
+                ${If} $1 != 0
+                    System::Call 'kernel32::CloseHandle(p r2)'
+                    Goto finished
+                ${EndIf}
+                StrCpy $R9 1
+            ${EndIf}
+        ${EndIf}
+        System::Call 'kernel32::CloseHandle(p r2)'
+    ${Loop}
+    ${If} $R9 == 1
+        Goto scan
+    ${EndIf}
+    StrCpy $0 1
+finished:
+    System::Free $5
+    Push $0
 FunctionEnd
 
 Section "Uninstall"

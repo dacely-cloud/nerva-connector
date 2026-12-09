@@ -129,7 +129,8 @@ internal static class NexaConnectorSetupLayout
     }
 
     /// <summary>
-    /// Asks a running Nerva Connector to quit and waits up to 30 seconds for it to stop.
+    /// Asks a running Nerva Connector to quit and waits up to 30 seconds for it to stop, then up to 30 seconds more
+    /// for every program started from the installation folder to exit.
     /// </summary>
     /// <returns>Whether nothing from the installation is running any more.</returns>
     internal static bool Stop()
@@ -139,7 +140,7 @@ internal static class NexaConnectorSetupLayout
             if (Acquire(running, 0))
             {
                 running.ReleaseMutex();
-                return true;
+                return NexaConnectorSetupPrograms.AwaitExit(Folder, 30000);
             }
             using (
                 EventWaitHandle quit = new EventWaitHandle(
@@ -154,7 +155,7 @@ internal static class NexaConnectorSetupLayout
             if (Acquire(running, 30000))
             {
                 running.ReleaseMutex();
-                return true;
+                return NexaConnectorSetupPrograms.AwaitExit(Folder, 30000);
             }
             return false;
         }
