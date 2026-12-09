@@ -30,6 +30,55 @@ export class HostDesktopMacScript {
         '}',
     ].join('\n');
 
+    /**
+     * On-screen application windows front to back, from `CGWindowListCopyWindowInfo`, and the frontmost process.
+     *
+     * @remarks
+     * Option 17 is `kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements`. Only layer-0 windows that
+     * draw something are application windows; the menu bar, Dock and status items use higher layers. Bounds are
+     * global points, the coordinate space of the main display's bounds. Window titles need Screen Recording.
+     */
+    public static readonly windows: string = [
+        "ObjC.import('CoreGraphics');",
+        "ObjC.import('AppKit');",
+        'function run() {',
+        '    var list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))) || [];',
+        '    var front = $.NSWorkspace.sharedWorkspace.frontmostApplication;',
+        '    var frontPid = front.isNil() ? 0 : Number(front.processIdentifier);',
+        '    var windows = [];',
+        '    for (var index = 0; index < list.length && windows.length < 64; index += 1) {',
+        '        var item = list[index];',
+        '        var bounds = item.kCGWindowBounds;',
+        '        if (item.kCGWindowLayer !== 0 || item.kCGWindowAlpha === 0 || !bounds || !item.kCGWindowOwnerName) {',
+        '            continue;',
+        '        }',
+        '        var pid = Number(item.kCGWindowOwnerPID);',
+        '        var running = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);',
+        '        var aliases = [];',
+        '        if (!running.isNil()) {',
+        '            if (!running.executableURL.isNil()) {',
+        '                aliases.push(String(running.executableURL.lastPathComponent.js));',
+        '            }',
+        '            if (!running.bundleIdentifier.isNil()) {',
+        '                aliases.push(String(running.bundleIdentifier.js));',
+        '            }',
+        '        }',
+        '        windows.push({',
+        '            id: Number(item.kCGWindowNumber),',
+        '            pid: pid,',
+        '            application: String(item.kCGWindowOwnerName),',
+        "            title: String(item.kCGWindowName || ''),",
+        '            aliases: aliases,',
+        '            x: Math.round(bounds.X),',
+        '            y: Math.round(bounds.Y),',
+        '            width: Math.round(bounds.Width),',
+        '            height: Math.round(bounds.Height),',
+        '        });',
+        '    }',
+        '    return JSON.stringify({ front: frontPid, windows: windows });',
+        '}',
+    ].join('\n');
+
     /** Mouse events at `x y`, or at the current pointer for `here here`, as pairs of event type and button. */
     public static readonly pointer: string = [
         "ObjC.import('CoreGraphics');",

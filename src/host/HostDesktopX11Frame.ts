@@ -4,7 +4,28 @@
 import { HostApplication, type HostDesktopFrame } from './HostApplication.js';
 import { HostDesktopCommand } from './HostDesktopCommand.js';
 import { HostDesktopError } from './HostDesktopError.js';
-import { HostDesktopLimits, type HostDesktopInfo } from './HostDesktopTypes.js';
+import { HostDesktopLimits } from './HostDesktopTypes.js';
+
+/** What one X11 frame shows: the root window or part of one client window, and its physical rectangle. */
+export interface HostDesktopX11Source {
+    /** `root`, or a client window id in hexadecimal such as `0x2400004`. */
+    readonly window: string;
+    /** Physical desktop rectangle the image shows. */
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+    /** Offset of that rectangle inside the window, when it shows only part of the window. */
+    readonly crop: HostDesktopX11Crop | null;
+}
+
+/** The part of a captured window an image keeps, relative to the window's top-left corner. */
+export interface HostDesktopX11Crop {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+}
 
 /**
  * One X11 screen image sized to travel inline in a signed host result.
@@ -21,9 +42,9 @@ export class HostDesktopX11Frame {
         0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf,
     ]);
 
-    /** Capture the whole reported desktop as a bounded JPEG and its source geometry. */
+    /** Capture the whole desktop or one window as a bounded JPEG and its source geometry. */
     public static async capture(
-        desktop: HostDesktopInfo,
+        desktop: HostDesktopX11Source,
         environment: NodeJS.ProcessEnv,
     ): Promise<HostDesktopFrame> {
         if (
@@ -44,6 +65,7 @@ export class HostDesktopX11Frame {
             let encodedBytes: number = 0;
             for (const quality of this.#qualities) {
                 const bytes: Buffer = await this.#encode(
+                    desktop,
                     width === desktop.width && height === desktop.height
                         ? null
                         : `${width.toString()}x${height.toString()}!`,
@@ -114,7 +136,19 @@ export class HostDesktopX11Frame {
         return null;
     }
 
+    /** ImageMagick options that keep only the cropped part of a captured window. */
+    public static crop(crop: HostDesktopX11Crop | null): readonly string[] {
+        return crop === null
+            ? []
+            : [
+                  '-crop',
+                  `${crop.width.toString()}x${crop.height.toString()}+${crop.left.toString()}+${crop.top.toString()}`,
+                  '+repage',
+              ];
+    }
+
     static async #encode(
+        source: HostDesktopX11Source,
         resize: string | null,
         quality: number,
         environment: NodeJS.ProcessEnv,
@@ -132,7 +166,8 @@ export class HostDesktopX11Frame {
                 'disk',
                 '0',
                 '-window',
-                'root',
+                source.window,
+                ...this.crop(source.crop),
                 ...(resize === null ? [] : ['-resize', resize]),
                 '-strip',
                 '-quality',

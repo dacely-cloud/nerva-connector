@@ -3,7 +3,12 @@
 
 import { HostDesktopCommand } from './HostDesktopCommand.js';
 import type { HostDesktopFrame } from './HostApplication.js';
-import { HostDesktopX11Frame } from './HostDesktopX11Frame.js';
+import {
+    HostDesktopX11Frame,
+    type HostDesktopX11Crop,
+    type HostDesktopX11Source,
+} from './HostDesktopX11Frame.js';
+import { HostDesktopX11Windows } from './HostDesktopX11Windows.js';
 import { HostWorkspaceValidation } from './HostWorkspaceValidation.js';
 import {
     HostDesktopBackend,
@@ -14,6 +19,9 @@ import {
     type HostDesktopInfo,
     type HostDesktopPointerRequest,
     type HostDesktopKeyRequest,
+    type HostDesktopRectangle,
+    type HostDesktopWindow,
+    type HostDesktopWindowEntry,
 } from './HostDesktopTypes.js';
 import {
     ConnectorHostKeyAction,
@@ -76,11 +84,54 @@ export class HostDesktopX11 implements HostDesktopDriver {
 
     /** One inline JPEG of the whole desktop, encoded the same way as the Windows helper's snapshot. */
     public async snapshot(desktop: HostDesktopInfo): Promise<HostDesktopFrame> {
-        return await HostDesktopX11Frame.capture(desktop, this.environment);
+        return await HostDesktopX11Frame.capture(
+            {
+                window: 'root',
+                x: desktop.x,
+                y: desktop.y,
+                width: desktop.width,
+                height: desktop.height,
+                crop: null,
+            },
+            this.environment,
+        );
+    }
+
+    /** One inline JPEG of a listed client window; its source rectangle is the window's part of the desktop. */
+    public async snapshotWindow(
+        window: HostDesktopWindow,
+        source: HostDesktopRectangle,
+    ): Promise<HostDesktopFrame> {
+        return await HostDesktopX11Frame.capture(this.#source(window, source), this.environment);
+    }
+
+    /** Application windows from the window manager's client list, front to back. */
+    public async windows(): Promise<readonly HostDesktopWindowEntry[]> {
+        return await new HostDesktopX11Windows(this.environment).list();
+    }
+
+    /** One listed client window as bounded PNG bytes. */
+    public async captureWindow(
+        window: HostDesktopWindow,
+        source: HostDesktopRectangle,
+        maximumWidth: number,
+        maximumHeight: number,
+    ): Promise<Buffer> {
+        const capture: HostDesktopX11Source = this.#source(window, source);
+        return await this.#import(capture.window, capture.crop, maximumWidth, maximumHeight);
     }
 
     /** Disable ImageMagick disk/map caches; PNG bytes remain bounded in the caller's pipe. */
     public async capture(maximumWidth: number, maximumHeight: number): Promise<Buffer> {
+        return await this.#import('root', null, maximumWidth, maximumHeight);
+    }
+
+    async #import(
+        window: string,
+        crop: HostDesktopX11Crop | null,
+        maximumWidth: number,
+        maximumHeight: number,
+    ): Promise<Buffer> {
         return await HostDesktopCommand.run(
             'import',
             [
@@ -94,7 +145,8 @@ export class HostDesktopX11 implements HostDesktopDriver {
                 'disk',
                 '0',
                 '-window',
-                'root',
+                window,
+                ...HostDesktopX11Frame.crop(crop),
                 '-resize',
                 maximumWidth.toString() + 'x' + maximumHeight.toString() + '>',
                 'png:-',
@@ -173,6 +225,27 @@ export class HostDesktopX11 implements HostDesktopDriver {
             4096,
             text,
         );
+    }
+
+    /** The window id and the crop that keeps only its part inside the desktop. */
+    #source(window: HostDesktopWindow, source: HostDesktopRectangle): HostDesktopX11Source {
+        const whole: boolean =
+            source.x === window.x &&
+            source.y === window.y &&
+            source.width === window.width &&
+            source.height === window.height;
+        return {
+            window: '0x' + HostDesktopX11Windows.id(window.target).toString(16),
+            ...source,
+            crop: whole
+                ? null
+                : {
+                      left: source.x - window.x,
+                      top: source.y - window.y,
+                      width: source.width,
+                      height: source.height,
+                  },
+        };
     }
 
     #button(button: ConnectorHostPointerButton | null): string {

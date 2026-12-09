@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { ConnectorHostErrorCode } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import { HostDesktopCommand } from './HostDesktopCommand.js';
+import { HostOperationError } from './HostOperationError.js';
 import { HostDesktopWaylandChannel } from './HostDesktopWaylandChannel.js';
 import {
     HostDesktopBackend,
@@ -11,6 +13,7 @@ import {
     type HostDesktopDriver,
     type HostDesktopPointerRequest,
     type HostDesktopKeyRequest,
+    type HostDesktopWindowEntry,
 } from './HostDesktopTypes.js';
 import {
     HostDesktopWaylandOperation,
@@ -68,6 +71,24 @@ export class HostDesktopWayland implements HostDesktopDriver, AsyncDisposable {
             info.prerequisites,
             info.width,
             info.height,
+        );
+    }
+
+    /** Wayland gives no program a list of other applications' windows. */
+    public windows(): Promise<readonly HostDesktopWindowEntry[]> {
+        return Promise.reject(HostDesktopWayland.#windowsUnsupported());
+    }
+
+    /** Wayland shares one approved monitor, never one window chosen by the connector. */
+    public captureWindow(): Promise<Buffer> {
+        return Promise.reject(HostDesktopWayland.#windowsUnsupported());
+    }
+
+    static #windowsUnsupported(): HostOperationError {
+        return new HostOperationError(
+            ConnectorHostErrorCode.Unsupported,
+            'Wayland does not let the connector list or capture single application windows; capture the shared monitor instead',
+            true,
         );
     }
 

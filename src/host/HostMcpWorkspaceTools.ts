@@ -25,6 +25,7 @@ import { HostFileSnapshotCodec } from './HostFileSnapshotCodec.js';
 import { HostWorkspace } from './HostWorkspace.js';
 import { HostMcpWorkspaceCatalog } from './HostMcpWorkspaceCatalog.js';
 import { HostDesktopCoordinates } from './HostDesktopCoordinates.js';
+import { HostDesktopWindowSelection } from './HostDesktopWindowSelection.js';
 import type { HostHttpRead } from './HostHttpTypes.js';
 import type { HostTerminalRequest, HostTerminalSnapshot } from './HostTerminalTypes.js';
 import { HostOperationError } from './HostOperationError.js';
@@ -214,7 +215,11 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                     ),
                 );
             case ConnectorHostTool.DesktopInfo:
-                return this.#serialize(await host.desktopInfo(signal));
+                return this.#serialize(
+                    args.has('windows')
+                        ? await host.desktopWindows(signal)
+                        : await host.desktopInfo(signal),
+                );
             case ConnectorHostTool.ApplicationOpen:
                 return this.#serialize(
                     await host.openApplication(
@@ -225,7 +230,9 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                     ),
                 );
             case ConnectorHostTool.DesktopSnapshot:
-                return this.#serialize(await host.desktopSnapshot(signal));
+                return this.#serialize(
+                    await host.desktopSnapshot(signal, HostDesktopWindowSelection.read(args)),
+                );
             case ConnectorHostTool.DesktopScreenshot:
                 return this.#serialize(
                     await host.desktopScreenshot(
@@ -237,6 +244,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                         args.optionalInteger('maximumWidth', HostDesktopLimits.dimension),
                         args.optionalInteger('maximumHeight', HostDesktopLimits.dimension),
                         signal,
+                        HostDesktopWindowSelection.read(args),
                     ),
                 );
             case ConnectorHostTool.DesktopPointer: {

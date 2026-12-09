@@ -13,6 +13,7 @@ import { ConnectorHostKeyChord } from 'nerva-connector-protocol/protocol/Connect
 import { HostDesktopWindowTarget } from './HostDesktopWindowTarget.js';
 import { HostDesktopTextFieldOptions } from './HostDesktopTextFieldOptions.js';
 import { HostWorkspaceValidation } from './HostWorkspaceValidation.js';
+import { HostDesktopWindowSelection } from './HostDesktopWindowSelection.js';
 import {
     HostDesktopBackend,
     HostDesktopScope,
@@ -23,6 +24,9 @@ import {
     type HostDesktopPointerRequest,
     type HostDesktopKeyRequest,
     type HostDesktopTextField,
+    type HostDesktopRectangle,
+    type HostDesktopWindow,
+    type HostDesktopWindowEntry,
 } from './HostDesktopTypes.js';
 import {
     ConnectorHostKeyAction,
@@ -97,6 +101,78 @@ export class HostDesktopWindows implements HostDesktopDriver {
             { operation: 'screenshot', maximumWidth, maximumHeight },
             HostDesktopLimits.imageBytes,
         );
+    }
+
+    /** Taskbar-style application windows, front to back, each with its verified `win32:v1` identity. */
+    public async windows(): Promise<readonly HostDesktopWindowEntry[]> {
+        const raw: unknown = JSON.parse(
+            (await this.#run({ operation: 'windows' }, HostDesktopLimits.resultBytes)).toString(
+                'utf8',
+            ),
+        );
+        const listed: unknown = Boundary.record(raw, ['windows'])['windows'];
+        if (!Array.isArray(listed) || listed.length > HostDesktopLimits.windows) {
+            throw new Error('Invalid desktop window listing');
+        }
+        return listed.map((entry: unknown): HostDesktopWindowEntry => ({
+            window: HostDesktopWindowSelection.window(entry, (target: unknown): string =>
+                HostDesktopWindowTarget.read(target),
+            ),
+            aliases: [],
+        }));
+    }
+
+    /** The window renders itself, so windows covering it never appear in its PNG. */
+    public async captureWindow(
+        window: HostDesktopWindow,
+        source: HostDesktopRectangle,
+        maximumWidth: number,
+        maximumHeight: number,
+    ): Promise<Buffer> {
+        return await this.#run(
+            {
+                operation: 'window-screenshot',
+                target: window.target,
+                ...HostDesktopWindows.#source(source),
+                maximumWidth,
+                maximumHeight,
+            },
+            HostDesktopLimits.imageBytes,
+        );
+    }
+
+    /** One window as an inline JPEG; its source is the window's part of the desktop and its target the window. */
+    public async snapshotWindow(
+        window: HostDesktopWindow,
+        source: HostDesktopRectangle,
+    ): Promise<HostDesktopFrame> {
+        const raw: unknown = JSON.parse(
+            (
+                await this.#run(
+                    {
+                        operation: 'window-snapshot',
+                        target: window.target,
+                        ...HostDesktopWindows.#source(source),
+                    },
+                    HostDesktopLimits.resultBytes,
+                )
+            ).toString('utf8'),
+        );
+        const frame: HostDesktopFrame = HostApplication.frame(raw);
+        if (
+            frame.sourceX !== source.x ||
+            frame.sourceY !== source.y ||
+            frame.sourceWidth !== source.width ||
+            frame.sourceHeight !== source.height
+        ) {
+            throw new HostDesktopError('window-snapshot', 'source-geometry', null);
+        }
+        return frame;
+    }
+
+    /** Exactly the four rectangle fields the helper accepts. */
+    static #source(source: HostDesktopRectangle): HostDesktopRectangle {
+        return { x: source.x, y: source.y, width: source.width, height: source.height };
     }
 
     /** Native Start menu resolution and one screen capture share the same bounded callback. */

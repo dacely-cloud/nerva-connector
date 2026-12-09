@@ -58,6 +58,7 @@ export class ConnectorWindowsSources {
         'HostDesktop.cs',
         'HostDesktopNative.cs',
         'HostDesktopWindow.cs',
+        'HostDesktopWindowList.cs',
         'HostDesktopKeyboard.cs',
         'HostDesktopTextField.cs',
         'HostDesktopTextFieldAutomation.cs',

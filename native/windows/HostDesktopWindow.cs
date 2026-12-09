@@ -52,6 +52,17 @@ internal sealed class NexaConnectorHostDesktopWindow : INexaConnectorHostKeyboar
     /// <summary>The signed caller result carries this selector; it is not an independent authorization capability.</summary>
     internal static string Observe(IntPtr window)
     {
+        return Token(window, true);
+    }
+
+    /// <summary>A listed window's identity, also for a window that is minimized or disabled by a modal dialog.</summary>
+    internal static string Identify(IntPtr window)
+    {
+        return Token(window, false);
+    }
+
+    private static string Token(IntPtr window, bool available)
+    {
         IntPtr process = IntPtr.Zero;
         try
         {
@@ -75,8 +86,7 @@ internal sealed class NexaConnectorHostDesktopWindow : INexaConnectorHostKeyboar
                     Thread = thread,
                 }
             );
-            using (NexaConnectorHostDesktopWindow verified = Acquire(token))
-                verified.Verify();
+            using (Open(token, available)) { }
             return token;
         }
         catch (Win32Exception)
@@ -165,6 +175,17 @@ internal sealed class NexaConnectorHostDesktopWindow : INexaConnectorHostKeyboar
     /// <summary>A process handle pins the generation while stale/dead HWNDs fail before foreground activation.</summary>
     internal static NexaConnectorHostDesktopWindow Acquire(string token)
     {
+        return Open(token, true);
+    }
+
+    /// <summary>The same identity checks for a window that is only observed, so it need not accept input.</summary>
+    internal static NexaConnectorHostDesktopWindow Observed(string token)
+    {
+        return Open(token, false);
+    }
+
+    private static NexaConnectorHostDesktopWindow Open(string token, bool available)
+    {
         NexaConnectorHostWindowIdentity value = Parse(token);
         IntPtr process = OpenProcess(0x00101000, false, value.Process);
         if (process == IntPtr.Zero)
@@ -177,8 +198,19 @@ internal sealed class NexaConnectorHostDesktopWindow : INexaConnectorHostKeyboar
                 value,
                 process
             );
-            target.Verify();
             process = IntPtr.Zero;
+            try
+            {
+                if (available)
+                    target.Verify();
+                else
+                    target.VerifyIdentity();
+            }
+            catch
+            {
+                target.Dispose();
+                throw;
+            }
             return target;
         }
         finally
@@ -218,6 +250,14 @@ internal sealed class NexaConnectorHostDesktopWindow : INexaConnectorHostKeyboar
 
     private void Verify()
     {
+        VerifyIdentity();
+        if (!IsWindowVisible(window) || !IsWindowEnabled(window))
+            throw new InvalidOperationException("keyboard-target-unavailable");
+    }
+
+    /// <summary>The same live process generation, UI thread and top-level window, whatever its input state.</summary>
+    private void VerifyIdentity()
+    {
         uint pid;
         uint thread = GetWindowThreadProcessId(window, out pid);
         if (
@@ -229,8 +269,6 @@ internal sealed class NexaConnectorHostDesktopWindow : INexaConnectorHostKeyboar
             || GetAncestor(window, 2) != window
         )
             throw new InvalidOperationException("keyboard-target-stale");
-        if (!IsWindowVisible(window) || !IsWindowEnabled(window))
-            throw new InvalidOperationException("keyboard-target-unavailable");
     }
 
     /// <summary>Accessibility providers bind the same process/window identity without a foreground requirement.</summary>
@@ -246,6 +284,12 @@ internal sealed class NexaConnectorHostDesktopWindow : INexaConnectorHostKeyboar
     internal void CheckIdentity()
     {
         Verify();
+    }
+
+    /// <summary>Confirms after a capture that the observed window is still the same one.</summary>
+    internal void CheckObserved()
+    {
+        VerifyIdentity();
     }
 
     public void Dispose()

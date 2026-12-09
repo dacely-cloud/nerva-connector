@@ -14,6 +14,7 @@ import { HostOperationError } from './HostOperationError.js';
 import { ConnectorHostErrorCode } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import { HostDesktopMac } from './HostDesktopMac.js';
 import { HostTurnQueue } from './HostTurnQueue.js';
+import { HostDesktopWindowSelection } from './HostDesktopWindowSelection.js';
 import {
     HostDesktopLimits,
     type HostDesktopInfo,
@@ -24,6 +25,10 @@ import {
     type HostDesktopDriver,
     type HostDesktopViewport,
     type HostDesktopTextField,
+    type HostDesktopRectangle,
+    type HostDesktopWindow,
+    type HostDesktopWindowListing,
+    type HostDesktopWindowSelector,
 } from './HostDesktopTypes.js';
 import {
     ConnectorHostKeyAction,
@@ -32,6 +37,11 @@ import {
     ConnectorHostWriteMode,
 } from 'nerva-connector-protocol/protocol/ConnectorHostArgumentChoices.js';
 
+/** A selected window and the part of it inside the approved desktop. */
+interface HostDesktopWindowCapture {
+    readonly window: HostDesktopWindow;
+    readonly source: HostDesktopRectangle;
+}
 /**
  * One desktop session owns held inputs and uses the connector user's actual interactive display.
  *
@@ -86,6 +96,20 @@ export class HostDesktop implements AsyncDisposable {
         }, signal);
     }
 
+    /** Desktop availability plus the visible application windows, front to back. */
+    public async windows(signal?: AbortSignal): Promise<HostDesktopWindowListing> {
+        return await this.#operate(async (): Promise<HostDesktopWindowListing> => {
+            this.#active();
+            const desktop: HostDesktopInfo = await this.#driver.info();
+            return {
+                ...desktop,
+                windows: desktop.available
+                    ? HostDesktopWindowSelection.list(await this.#driver.windows())
+                    : [],
+            };
+        }, signal);
+    }
+
     /** Launch exactly one installed Windows application without shell scripts, then capture the screen once. */
     public async openApplication(
         name: string,
@@ -106,15 +130,46 @@ export class HostDesktop implements AsyncDisposable {
         }, signal);
     }
 
-    /** Inline images are observations and retain no temporary files on the customer computer. */
-    public async snapshot(signal?: AbortSignal): Promise<HostDesktopFrame> {
+    /**
+     * Inline images are observations and retain no temporary files on the customer computer.
+     *
+     * @param selector - One application window to capture instead of the whole desktop
+     */
+    public async snapshot(
+        signal?: AbortSignal,
+        selector: HostDesktopWindowSelector | null = null,
+    ): Promise<HostDesktopFrame> {
         return await this.#operate(async (): Promise<HostDesktopFrame> => {
             this.#active();
             if (this.#driver instanceof HostDesktopWindows) {
-                return await this.#driver.snapshot();
+                if (selector === null) {
+                    return await this.#driver.snapshot();
+                }
+                const desktop: HostDesktopInfo = await this.#available();
+                const capture: HostDesktopWindowCapture = await this.#window(
+                    selector,
+                    desktop,
+                    'window-snapshot',
+                );
+                return {
+                    ...(await this.#driver.snapshotWindow(capture.window, capture.source)),
+                    window: HostDesktop.#shown(capture),
+                };
             }
             if (this.#driver instanceof HostDesktopX11) {
-                return await this.#driver.snapshot(await this.#available());
+                const desktop: HostDesktopInfo = await this.#available();
+                if (selector === null) {
+                    return await this.#driver.snapshot(desktop);
+                }
+                const capture: HostDesktopWindowCapture = await this.#window(
+                    selector,
+                    desktop,
+                    'window-snapshot',
+                );
+                return {
+                    ...(await this.#driver.snapshotWindow(capture.window, capture.source)),
+                    window: HostDesktop.#shown(capture),
+                };
             }
             throw new HostOperationError(
                 ConnectorHostErrorCode.Unsupported,
@@ -124,13 +179,18 @@ export class HostDesktop implements AsyncDisposable {
         }, signal);
     }
 
-    /** Capture retains one intentional PNG artifact for bounded file retrieval. */
+    /**
+     * Capture retains one intentional PNG artifact for bounded file retrieval.
+     *
+     * @param selector - One application window to capture instead of the whole desktop
+     */
     public async screenshot(
         path: string,
         mode: ConnectorHostWriteMode,
         maximumWidth: number,
         maximumHeight: number,
         signal?: AbortSignal,
+        selector: HostDesktopWindowSelector | null = null,
     ): Promise<HostDesktopScreenshot> {
         return await this.#operate(async (): Promise<HostDesktopScreenshot> => {
             this.#active();
@@ -140,6 +200,30 @@ export class HostDesktop implements AsyncDisposable {
                 throw new Error('Desktop screenshots require create or replace mode');
             }
             const desktop: HostDesktopInfo = await this.#available();
+            if (selector !== null) {
+                const capture: HostDesktopWindowCapture = await this.#window(
+                    selector,
+                    desktop,
+                    'window-screenshot',
+                );
+                const bytes: Buffer = await this.#driver.captureWindow(
+                    capture.window,
+                    capture.source,
+                    maximumWidth,
+                    maximumHeight,
+                );
+                return {
+                    ...(await HostDesktopCapture.save(
+                        path,
+                        mode,
+                        bytes,
+                        desktop,
+                        maximumWidth,
+                        maximumHeight,
+                    )),
+                    window: HostDesktop.#shown(capture),
+                };
+            }
             if (desktop.width * desktop.height > HostDesktopLimits.sourcePixels) {
                 throw new Error('Desktop capture exceeds bounded source pixels');
             }
@@ -313,6 +397,35 @@ export class HostDesktop implements AsyncDisposable {
         ) {
             throw new Error('Desktop held-input release could not be confirmed');
         }
+    }
+
+    /** The one listed window a capture shows and its part inside the approved desktop, within bounded pixels. */
+    async #window(
+        selector: HostDesktopWindowSelector,
+        desktop: HostDesktopInfo,
+        operation: string,
+    ): Promise<HostDesktopWindowCapture> {
+        const window: HostDesktopWindow = HostDesktopWindowSelection.select(
+            await this.#driver.windows(),
+            selector,
+            operation,
+        );
+        const source: HostDesktopRectangle | null = HostDesktopWindowSelection.clip(
+            window,
+            desktop,
+        );
+        if (source === null) {
+            throw new HostDesktopError(operation, 'window-outside-desktop', null);
+        }
+        if (window.width * window.height > HostDesktopLimits.sourcePixels) {
+            throw new HostDesktopError(operation, 'source-pixels', null);
+        }
+        return { window, source };
+    }
+
+    /** The captured window as a result reports it: its rectangle is the part the image shows. */
+    static #shown(capture: HostDesktopWindowCapture): HostDesktopWindow {
+        return { ...capture.window, ...capture.source };
     }
 
     async #available(): Promise<HostDesktopInfo> {

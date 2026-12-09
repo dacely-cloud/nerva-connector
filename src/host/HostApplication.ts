@@ -6,7 +6,11 @@ import { ConnectorHostErrorCode } from 'nerva-connector-protocol/protocol/Connec
 import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
 import { HostDesktopWindowTarget } from './HostDesktopWindowTarget.js';
-import { HostDesktopLimits, type HostDesktopViewport } from './HostDesktopTypes.js';
+import {
+    HostDesktopLimits,
+    type HostDesktopViewport,
+    type HostDesktopWindow,
+} from './HostDesktopTypes.js';
 import { HostOperationError } from './HostOperationError.js';
 
 /** Resolution never launches an ambiguous or missing application, nor a second instance of a running one. */
@@ -33,6 +37,8 @@ export interface HostDesktopFrame extends HostDesktopViewport {
     readonly data: string;
     /** Opaque foreground window identity, present only when stable across the capture. */
     readonly windowTarget?: string;
+    /** The captured window, when the frame shows one window; its rectangle is the part the frame shows. */
+    readonly window?: HostDesktopWindow;
 }
 
 /** Shell acceptance, observed window presence and the captured screen remain independent evidence. */

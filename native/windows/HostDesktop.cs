@@ -55,6 +55,9 @@ internal static partial class NexaConnectorHostDesktop
                     "application-open",
                     "snapshot",
                     "screenshot",
+                    "windows",
+                    "window-snapshot",
+                    "window-screenshot",
                     "pointer",
                     "button-up",
                     "key",
@@ -129,6 +132,55 @@ internal static partial class NexaConnectorHostDesktop
                 Fields(request, "operation");
                 serializer.MaxJsonLength = 1048576;
                 Console.WriteLine(serializer.Serialize(Snapshot(bounds)));
+                return 0;
+            }
+            if (operation == "windows")
+            {
+                Fields(request, "operation");
+                serializer.MaxJsonLength = 1048576;
+                Console.WriteLine(
+                    serializer.Serialize(
+                        new Dictionary<string, object>
+                        {
+                            { "windows", NexaConnectorHostDesktopWindowList.List() },
+                        }
+                    )
+                );
+                return 0;
+            }
+            if (operation == "window-snapshot")
+            {
+                Fields(request, "operation", "target", "x", "y", "width", "height");
+                serializer.MaxJsonLength = 1048576;
+                Console.WriteLine(
+                    serializer.Serialize(
+                        NexaConnectorHostDesktopWindowList.Snapshot(
+                            Text(request, "target"),
+                            Source(request)
+                        )
+                    )
+                );
+                return 0;
+            }
+            if (operation == "window-screenshot")
+            {
+                Fields(
+                    request,
+                    "operation",
+                    "target",
+                    "x",
+                    "y",
+                    "width",
+                    "height",
+                    "maximumWidth",
+                    "maximumHeight"
+                );
+                NexaConnectorHostDesktopWindowList.Screenshot(
+                    Text(request, "target"),
+                    Source(request),
+                    Count(request, "maximumWidth", 1, 4096),
+                    Count(request, "maximumHeight", 1, 4096)
+                );
                 return 0;
             }
             if (operation == "screenshot")
@@ -280,6 +332,8 @@ internal static partial class NexaConnectorHostDesktop
                 "image-limit",
                 "image-codec-unavailable",
                 "source-geometry",
+                "window-not-found",
+                "window-minimized",
                 "key",
                 "key-action",
                 "button",
@@ -373,39 +427,48 @@ internal static partial class NexaConnectorHostDesktop
         {
             throw new InvalidOperationException("source-pixels");
         }
-        double scale = Math.Min(
-            1.0,
-            Math.Min((double)maximumWidth / bounds.Width, (double)maximumHeight / bounds.Height)
-        );
-        int width = Math.Max(1, (int)Math.Floor(bounds.Width * scale));
-        int height = Math.Max(1, (int)Math.Floor(bounds.Height * scale));
         using (
             Bitmap original = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppArgb)
         )
-        using (Graphics graphics = Graphics.FromImage(original))
         {
-            graphics.CopyFromScreen(
-                bounds.X,
-                bounds.Y,
-                0,
-                0,
-                bounds.Size,
-                CopyPixelOperation.SourceCopy
-            );
-            using (Bitmap resized = new Bitmap(width, height, PixelFormat.Format32bppArgb))
-            using (Graphics target = Graphics.FromImage(resized))
-            using (MemoryStream bytes = new MemoryStream())
+            using (Graphics graphics = Graphics.FromImage(original))
+                graphics.CopyFromScreen(
+                    bounds.X,
+                    bounds.Y,
+                    0,
+                    0,
+                    bounds.Size,
+                    CopyPixelOperation.SourceCopy
+                );
+            WritePng(original, maximumWidth, maximumHeight);
+        }
+    }
+
+    /// <summary>Scales a captured image to fit the requested bounds and writes it as PNG to standard output.</summary>
+    internal static void WritePng(Bitmap original, int maximumWidth, int maximumHeight)
+    {
+        double scale = Math.Min(
+            1.0,
+            Math.Min(
+                (double)maximumWidth / original.Width,
+                (double)maximumHeight / original.Height
+            )
+        );
+        int width = Math.Max(1, (int)Math.Floor(original.Width * scale));
+        int height = Math.Max(1, (int)Math.Floor(original.Height * scale));
+        using (Bitmap resized = new Bitmap(width, height, PixelFormat.Format32bppArgb))
+        using (Graphics target = Graphics.FromImage(resized))
+        using (MemoryStream bytes = new MemoryStream())
+        {
+            target.InterpolationMode = InterpolationMode.HighQualityBilinear;
+            target.DrawImage(original, new Rectangle(0, 0, width, height));
+            resized.Save(bytes, ImageFormat.Png);
+            if (bytes.Length > 16L * 1024 * 1024 + 65536)
             {
-                target.InterpolationMode = InterpolationMode.HighQualityBilinear;
-                target.DrawImage(original, new Rectangle(0, 0, width, height));
-                resized.Save(bytes, ImageFormat.Png);
-                if (bytes.Length > 16L * 1024 * 1024 + 65536)
-                {
-                    throw new InvalidOperationException("image-limit");
-                }
-                bytes.Position = 0;
-                bytes.CopyTo(Console.OpenStandardOutput());
+                throw new InvalidOperationException("image-limit");
             }
+            bytes.Position = 0;
+            bytes.CopyTo(Console.OpenStandardOutput());
         }
     }
 
@@ -558,6 +621,17 @@ internal static partial class NexaConnectorHostDesktop
             throw new InvalidOperationException("desktop-text");
         }
         return value;
+    }
+
+    /// <summary>The physical desktop rectangle a window capture must still cover.</summary>
+    private static Rectangle Source(Dictionary<string, object> request)
+    {
+        return new Rectangle(
+            Count(request, "x", -65535, 65535),
+            Count(request, "y", -65535, 65535),
+            Count(request, "width", 1, 65535),
+            Count(request, "height", 1, 65535)
+        );
     }
 
     private static int Count(

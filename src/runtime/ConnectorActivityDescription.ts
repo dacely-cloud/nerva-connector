@@ -49,11 +49,13 @@ export class ConnectorActivityDescription {
                 'Opening an application',
                 args.text('name'),
             ),
-        [ConnectorHostTool.DesktopSnapshot]: (): ConnectorActivityDescribed =>
+        [ConnectorHostTool.DesktopSnapshot]: (
+            args: ConnectorActivityArguments,
+        ): ConnectorActivityDescribed =>
             ConnectorActivityDescription.#entry(
                 ConnectorActivityKind.Screen,
-                'Looking at the screen',
-                '',
+                'Looking at ' + ConnectorActivityDescription.#window(args, 'the screen'),
+                args.text('application'),
             ),
         [ConnectorHostTool.FileRead]: (
             args: ConnectorActivityArguments,
@@ -205,10 +207,12 @@ export class ConnectorActivityDescription {
                 'Closing a terminal',
                 '',
             ),
-        [ConnectorHostTool.DesktopInfo]: (): ConnectorActivityDescribed =>
+        [ConnectorHostTool.DesktopInfo]: (
+            args: ConnectorActivityArguments,
+        ): ConnectorActivityDescribed =>
             ConnectorActivityDescription.#entry(
                 ConnectorActivityKind.Screen,
-                'Checking the screen',
+                args.flag('windows') ? 'Listing the open windows' : 'Checking the screen',
                 '',
             ),
         [ConnectorHostTool.DesktopScreenshot]: (
@@ -216,7 +220,9 @@ export class ConnectorActivityDescription {
         ): ConnectorActivityDescribed =>
             ConnectorActivityDescription.#entry(
                 ConnectorActivityKind.Screen,
-                'Taking a screenshot',
+                args.has('target') || args.has('application') || args.flag('active')
+                    ? 'Taking a screenshot of ' + ConnectorActivityDescription.#window(args, '')
+                    : 'Taking a screenshot',
                 args.text('path'),
             ),
         [ConnectorHostTool.DesktopPointer]: (
@@ -472,6 +478,14 @@ export class ConnectorActivityDescription {
             end -= 1;
         }
         return clean.slice(0, end).trimEnd() + '…';
+    }
+
+    /** The window a capture names, or the fallback for a whole-desktop capture. */
+    static #window(args: ConnectorActivityArguments, fallback: string): string {
+        if (args.flag('active')) {
+            return 'the active window';
+        }
+        return args.has('application') || args.has('target') ? 'an application window' : fallback;
     }
 
     static #entry(

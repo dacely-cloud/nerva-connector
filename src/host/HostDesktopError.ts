@@ -8,6 +8,9 @@ export class HostDesktopError extends Error {
         'application-open',
         'snapshot',
         'screenshot',
+        'windows',
+        'window-snapshot',
+        'window-screenshot',
         'pointer',
         'button-up',
         'key',
@@ -58,6 +61,10 @@ export class HostDesktopError extends Error {
         'image-limit',
         'image-codec-unavailable',
         'source-geometry',
+        'window-not-found',
+        'window-minimized',
+        'window-tools-missing',
+        'window-outside-desktop',
         'key',
         'key-action',
         'button',
@@ -83,7 +90,7 @@ export class HostDesktopError extends Error {
                 ? 'EACCES'
                 : reason === 'keyboard-field-unsupported'
                   ? 'ENOTSUP'
-                  : reason === 'keyboard-field-not-found'
+                  : reason === 'keyboard-field-not-found' || reason === 'window-not-found'
                     ? 'ENOENT'
                     : reason === 'keyboard-field-search-limit'
                       ? 'E2BIG'
@@ -133,6 +140,10 @@ export class HostDesktopError extends Error {
             'keyboard-field-read-only',
             'keyboard-field-unavailable',
             'keyboard-field-search-limit',
+            'window-not-found',
+            'window-minimized',
+            'window-tools-missing',
+            'window-outside-desktop',
         ].includes(reason);
     }
 
@@ -224,6 +235,14 @@ export class HostDesktopError extends Error {
                 return 'The Windows JPEG encoder is unavailable.';
             case 'source-geometry':
                 return 'The captured screen does not match its reported physical geometry.';
+            case 'window-not-found':
+                return 'No open application window matched. List the windows with desktop_info windows:true, or capture the whole desktop.';
+            case 'window-outside-desktop':
+                return 'The matching window is outside the screen area the connector may capture. Ask the user to move it onto that screen, or capture the whole desktop.';
+            case 'window-tools-missing':
+                return 'Listing and capturing X11 windows needs xprop and xwininfo; install x11-utils on that computer.';
+            case 'window-minimized':
+                return 'The matching window is minimized, so it cannot be captured. Ask the user to restore it, or capture the whole desktop.';
             case 'timeout':
                 return 'The desktop operation timed out; it may have had a partial effect.';
             case 'application-launch-rejected':

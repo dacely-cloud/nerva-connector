@@ -25,7 +25,13 @@ export class HostDesktopCoordinates {
         };
     }
 
-    /** Pixel centers map to physical coordinates only while the screenshot's source still matches the current approved scope. */
+    /**
+     * Pixel centers map to physical coordinates through the screenshot's source rectangle.
+     *
+     * @remarks
+     * The source is the whole desktop for a desktop capture and the window frame for a window capture. It must still
+     * lie within the current approved scope; a desktop that shrank or moved needs a fresh screenshot.
+     */
     public static physical(
         request: HostDesktopPointerRequest,
         desktop: HostDesktopInfo,
@@ -37,10 +43,12 @@ export class HostDesktopCoordinates {
         HostWorkspaceValidation.count(image.width, 1, HostDesktopLimits.dimension);
         HostWorkspaceValidation.count(image.height, 1, HostDesktopLimits.dimension);
         if (
-            image.sourceX !== desktop.x ||
-            image.sourceY !== desktop.y ||
-            image.sourceWidth !== desktop.width ||
-            image.sourceHeight !== desktop.height
+            image.sourceWidth < 1 ||
+            image.sourceHeight < 1 ||
+            image.sourceX < desktop.x ||
+            image.sourceY < desktop.y ||
+            image.sourceX + image.sourceWidth > desktop.x + desktop.width ||
+            image.sourceY + image.sourceHeight > desktop.y + desktop.height
         ) {
             throw new HostDesktopError('pointer', 'screenshot-geometry-changed', null);
         }
@@ -56,8 +64,8 @@ export class HostDesktopCoordinates {
         }
         return {
             ...request,
-            x: desktop.x + Math.floor(((request.x + 0.5) * desktop.width) / image.width),
-            y: desktop.y + Math.floor(((request.y + 0.5) * desktop.height) / image.height),
+            x: image.sourceX + Math.floor(((request.x + 0.5) * image.sourceWidth) / image.width),
+            y: image.sourceY + Math.floor(((request.y + 0.5) * image.sourceHeight) / image.height),
         };
     }
 }

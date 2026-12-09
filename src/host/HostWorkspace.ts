@@ -29,6 +29,8 @@ import type {
     HostDesktopKeyRequest,
     HostDesktopViewport,
     HostDesktopTextField,
+    HostDesktopWindowListing,
+    HostDesktopWindowSelector,
 } from './HostDesktopTypes.js';
 import { HostFileDigest } from './HostFileDigest.js';
 import { HostFilesystem } from './HostFilesystem.js';
@@ -334,6 +336,19 @@ export class HostWorkspace implements AsyncDisposable {
         );
     }
 
+    /** Desktop availability plus the visible application windows a window capture can select. */
+    public async desktopWindows(signal?: AbortSignal): Promise<HostDesktopWindowListing> {
+        return await this.#run(
+            {
+                operation: HostOperation.DesktopInfo,
+                path: null,
+                destinationPath: null,
+                processId: null,
+            },
+            (): Promise<HostDesktopWindowListing> => this.#desktopOwner().windows(signal),
+        );
+    }
+
     /** The current full-computer authority covers one installed application launch and its screen observation. */
     public async openApplication(
         name: string,
@@ -384,7 +399,10 @@ export class HostWorkspace implements AsyncDisposable {
     }
 
     /** Capture under fresh native authorization, without using a path or writing a screenshot artifact. */
-    public async desktopSnapshot(signal?: AbortSignal): Promise<HostDesktopFrame> {
+    public async desktopSnapshot(
+        signal?: AbortSignal,
+        window: HostDesktopWindowSelector | null = null,
+    ): Promise<HostDesktopFrame> {
         return await this.#run(
             {
                 operation: HostOperation.DesktopSnapshot,
@@ -392,7 +410,7 @@ export class HostWorkspace implements AsyncDisposable {
                 destinationPath: null,
                 processId: null,
             },
-            (): Promise<HostDesktopFrame> => this.#desktopOwner().snapshot(signal),
+            (): Promise<HostDesktopFrame> => this.#desktopOwner().snapshot(signal, window),
         );
     }
 
@@ -403,6 +421,7 @@ export class HostWorkspace implements AsyncDisposable {
         maximumWidth: number = 4096,
         maximumHeight: number = 4096,
         signal?: AbortSignal,
+        window: HostDesktopWindowSelector | null = null,
     ): Promise<HostDesktopScreenshot> {
         return await this.#file(
             HostOperation.Screenshot,
@@ -414,6 +433,7 @@ export class HostWorkspace implements AsyncDisposable {
                     maximumWidth,
                     maximumHeight,
                     signal,
+                    window,
                 ),
         );
     }

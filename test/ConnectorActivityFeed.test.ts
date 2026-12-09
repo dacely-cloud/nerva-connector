@@ -159,6 +159,17 @@ it('groups host tools into the expected kinds and names their subjects', (): voi
         title: 'Looking at the screen',
         subject: '',
     });
+    expect(describe(ConnectorHostTool.DesktopSnapshot, { application: 'Notepad' })).toEqual({
+        kind: ConnectorActivityKind.Screen,
+        title: 'Looking at an application window',
+        subject: 'Notepad',
+    });
+    expect(describe(ConnectorHostTool.DesktopSnapshot, { active: true }).title).toBe(
+        'Looking at the active window',
+    );
+    expect(describe(ConnectorHostTool.DesktopInfo, { windows: true }).title).toBe(
+        'Listing the open windows',
+    );
     expect(describe(ConnectorHostTool.FileRead, { path: '/home/me/notes.txt' })).toEqual({
         kind: ConnectorActivityKind.ReadFile,
         title: 'Reading a file',
@@ -243,6 +254,12 @@ it('groups host tools into the expected kinds and names their subjects', (): voi
     expect(describe(ConnectorHostTool.DesktopScreenshot, { path: 'shot.png' }).title).toBe(
         'Taking a screenshot',
     );
+    expect(
+        describe(ConnectorHostTool.DesktopScreenshot, {
+            path: 'shot.png',
+            target: 'x11:v1:0000002a',
+        }),
+    ).toMatchObject({ title: 'Taking a screenshot of an application window', subject: 'shot.png' });
 });
 
 it('never puts written data, typed text, input, environment values, headers or URL secrets in a subject', (): void => {

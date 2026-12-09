@@ -381,6 +381,12 @@ before it answered at all. Check that .NET Framework 4.x is installed and that s
 **Linux: Nexa can't see the screen.** Inline screenshots need an X11 session with `xdotool` and ImageMagick's
 `import`; a Wayland desktop supports screenshots saved to files only.
 
+**Nexa can look at one window.** On Windows, X11 and macOS, Nexa can capture a single application window
+instead of the whole screen, by program name, window title or the active window, and list the open windows
+first. On Windows and macOS the picture shows only that window even when other windows cover it; on X11 that needs
+a compositing window manager. A minimized window must be restored first. On X11 this needs `xprop` and `xwininfo`
+from x11-utils. Wayland supports whole-monitor capture only.
+
 **Nexa can't see the screen on a Mac.** Allow **Screen Recording** and **Accessibility** for Terminal (see
 [macOS](#macos)), then restart the connector.
 

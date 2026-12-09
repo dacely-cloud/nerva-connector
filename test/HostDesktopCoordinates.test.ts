@@ -59,6 +59,29 @@ it('maps screenshot pixels to the real multi-monitor desktop without changing th
     ).toMatchObject({ x: 1919, y: 1959 });
 });
 
+it('maps window-capture pixels through the window rectangle and refuses one outside the desktop', (): void => {
+    const window: HostDesktopViewport = {
+        width: 400,
+        height: 300,
+        sourceX: -1000,
+        sourceY: 100,
+        sourceWidth: 800,
+        sourceHeight: 600,
+    };
+    expect(
+        HostDesktopCoordinates.physical({ ...request, x: 0, y: 0 }, desktop, window),
+    ).toMatchObject({ x: -999, y: 101 });
+    expect(
+        HostDesktopCoordinates.physical({ ...request, x: 399, y: 299 }, desktop, window),
+    ).toMatchObject({ x: -201, y: 699 });
+    expect((): HostDesktopPointerRequest =>
+        HostDesktopCoordinates.physical(request, desktop, { ...window, sourceX: -2000 }),
+    ).toThrow('fresh screenshot');
+    expect((): HostDesktopPointerRequest =>
+        HostDesktopCoordinates.physical(request, desktop, { ...window, sourceY: 1700 }),
+    ).toThrow('fresh screenshot');
+});
+
 it('rejects stale geometry, out-of-image coordinates and malformed metadata before an input effect', (): void => {
     expect((): HostDesktopPointerRequest =>
         HostDesktopCoordinates.physical(request, { ...desktop, width: 2560 }, image),

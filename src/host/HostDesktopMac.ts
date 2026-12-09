@@ -4,7 +4,10 @@
 import { mkdtemp, open, rm, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
 import { HostDesktopCommand } from './HostDesktopCommand.js';
+import { HostDesktopError } from './HostDesktopError.js';
+import { HostDesktopWindowSelection } from './HostDesktopWindowSelection.js';
 import { HostDesktopMacScript as Script } from './HostDesktopMacScript.js';
 import { HostWorkspaceValidation } from './HostWorkspaceValidation.js';
 import {
@@ -16,6 +19,9 @@ import {
     type HostDesktopInfo,
     type HostDesktopPointerRequest,
     type HostDesktopKeyRequest,
+    type HostDesktopRectangle,
+    type HostDesktopWindow,
+    type HostDesktopWindowEntry,
 } from './HostDesktopTypes.js';
 import {
     ConnectorHostKeyAction,
@@ -200,12 +206,116 @@ export class HostDesktopMac implements HostDesktopDriver {
 
     /** Capture the main display to a private temporary file, scale it to fit, and return the PNG bytes. */
     public async capture(maximumWidth: number, maximumHeight: number): Promise<Buffer> {
+        return await this.#shoot(['-x', '-m'], maximumWidth, maximumHeight);
+    }
+
+    /** On-screen application windows front to back; a minimized window is not on screen and is not listed. */
+    public async windows(): Promise<readonly HostDesktopWindowEntry[]> {
+        const raw: unknown = JSON.parse((await this.#script(Script.windows, [])).toString('utf8'));
+        const listing: Readonly<Record<string, unknown>> = Boundary.record(raw, [
+            'front',
+            'windows',
+        ]);
+        const front: number = Boundary.count(listing['front'], 0x7fffffff);
+        const listed: unknown = listing['windows'];
+        if (!Array.isArray(listed) || listed.length > HostDesktopLimits.windows) {
+            throw new Error('Invalid macOS window listing');
+        }
+        let focused: boolean = false;
+        return listed.map((entry: unknown): HostDesktopWindowEntry => {
+            const value: Readonly<Record<string, unknown>> = Boundary.record(entry, [
+                'id',
+                'pid',
+                'application',
+                'title',
+                'aliases',
+                'x',
+                'y',
+                'width',
+                'height',
+            ]);
+            const aliases: unknown = value['aliases'];
+            if (!Array.isArray(aliases) || aliases.length > 2) {
+                throw new Error('Invalid macOS window aliases');
+            }
+            const foreground: boolean =
+                !focused && front !== 0 && Boundary.count(value['pid'], 0x7fffffff) === front;
+            focused ||= foreground;
+            return {
+                window: HostDesktopWindowSelection.window(
+                    {
+                        target: HostDesktopMac.target(Boundary.count(value['id'], 0xffffffff)),
+                        application: value['application'],
+                        title: value['title'],
+                        x: value['x'],
+                        y: value['y'],
+                        width: value['width'],
+                        height: value['height'],
+                        foreground,
+                        minimized: false,
+                    },
+                    (target: unknown): string => HostDesktopMac.target(HostDesktopMac.id(target)),
+                ),
+                aliases: aliases.map((alias: unknown): string =>
+                    HostDesktopWindowSelection.text(alias),
+                ),
+            };
+        });
+    }
+
+    /**
+     * One window as PNG bytes through `screencapture -l`, without its shadow or the windows covering it.
+     *
+     * @remarks
+     * The connector may capture only the main display, and `screencapture` cannot crop, so a window that is not
+     * entirely on that display is refused.
+     */
+    public async captureWindow(
+        window: HostDesktopWindow,
+        source: HostDesktopRectangle,
+        maximumWidth: number,
+        maximumHeight: number,
+    ): Promise<Buffer> {
+        if (
+            source.x !== window.x ||
+            source.y !== window.y ||
+            source.width !== window.width ||
+            source.height !== window.height
+        ) {
+            throw new HostDesktopError('window-screenshot', 'window-outside-desktop', null);
+        }
+        return await this.#shoot(
+            ['-x', '-o', '-l', HostDesktopMac.id(window.target).toString()],
+            maximumWidth,
+            maximumHeight,
+        );
+    }
+
+    /** The `macos:v1` identity of a CoreGraphics window number. */
+    public static target(id: number): string {
+        return 'macos:v1:' + id.toString(16).padStart(8, '0');
+    }
+
+    /** The CoreGraphics window number of a well-formed `macos:v1` identity. */
+    public static id(target: unknown): number {
+        if (typeof target !== 'string' || !/^macos:v1:[0-9a-f]{8}$/u.test(target)) {
+            throw new Error('Invalid macOS window target');
+        }
+        return Number.parseInt(target.slice(9), 16);
+    }
+
+    /** One `screencapture` into a private temporary directory, scaled to fit, returned as PNG bytes. */
+    async #shoot(
+        options: readonly string[],
+        maximumWidth: number,
+        maximumHeight: number,
+    ): Promise<Buffer> {
         const directory: string = await mkdtemp(join(tmpdir(), 'nerva-desktop-'));
         try {
             const file: string = join(directory, 'capture.png');
             await HostDesktopCommand.run(
                 HostDesktopMac.#screencapture,
-                ['-x', '-m', '-t', 'png', file],
+                [...options, '-t', 'png', file],
                 this.environment,
                 4096,
             );

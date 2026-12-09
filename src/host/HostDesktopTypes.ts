@@ -55,6 +55,76 @@ export interface HostDesktopInfo {
     readonly height: number;
 }
 
+/** A rectangle in physical desktop coordinates. */
+export interface HostDesktopRectangle {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+}
+
+/** One top-level application window, as a listing reports it and a window capture describes what it shows. */
+export interface HostDesktopWindow {
+    /** Opaque identity that selects this window again; on Windows it is also the input `target`. */
+    readonly target: string;
+    /** The program that owns the window: its executable, window class or application name. Untrusted metadata. */
+    readonly application: string;
+    /** The window title, bounded and without control characters. Untrusted metadata. */
+    readonly title: string;
+    /** Physical desktop rectangle of the visible frame; all zero while minimized. */
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+    /** Whether the window has keyboard focus. */
+    readonly foreground: boolean;
+    /** Minimized or otherwise hidden windows are listed but cannot be captured. */
+    readonly minimized: boolean;
+}
+
+/** A driver's listed window with the extra names an `application` selector also matches. */
+export interface HostDesktopWindowEntry {
+    readonly window: HostDesktopWindow;
+    /** Program names besides `application`, such as an X11 instance or process name. */
+    readonly aliases: readonly string[];
+}
+
+/** Desktop availability with the visible application windows, front to back. */
+export interface HostDesktopWindowListing extends HostDesktopInfo {
+    readonly windows: readonly HostDesktopWindow[];
+}
+
+/** How a capture names the one application window it shows instead of the whole desktop. */
+export const HostDesktopWindowSelectorKind = {
+    Target: 'target',
+    Application: 'application',
+    Active: 'active',
+} as const;
+/** Runtime-accessible selector kinds. */
+export type HostDesktopWindowSelectorKind =
+    (typeof HostDesktopWindowSelectorKind)[keyof typeof HostDesktopWindowSelectorKind];
+
+/** The window a listing or an earlier capture identified. */
+export interface HostDesktopWindowByTarget {
+    readonly kind: typeof HostDesktopWindowSelectorKind.Target;
+    readonly target: string;
+}
+
+/** The frontmost window of a program, matched by program name and then by title text. */
+export interface HostDesktopWindowByApplication {
+    readonly kind: typeof HostDesktopWindowSelectorKind.Application;
+    readonly application: string;
+}
+
+/** The window that has keyboard focus. */
+export interface HostDesktopActiveWindow {
+    readonly kind: typeof HostDesktopWindowSelectorKind.Active;
+}
+
+/** One application window to capture. */
+export type HostDesktopWindowSelector =
+    HostDesktopWindowByTarget | HostDesktopWindowByApplication | HostDesktopActiveWindow;
+
 /** An intentional PNG artifact is read through existing bounded file operations. */
 export interface HostDesktopScreenshot {
     readonly path: string;
@@ -63,6 +133,8 @@ export interface HostDesktopScreenshot {
     readonly sizeBytes: bigint;
     /** Desktop geometry observed immediately before capture; desktop resize remains an external event. */
     readonly desktop: HostDesktopInfo;
+    /** The captured window, when the screenshot shows one window; its rectangle is the part the image shows. */
+    readonly window?: HostDesktopWindow;
 }
 
 /** Pointer coordinates refer to the reported physical scope, independent of screenshot scaling. */
@@ -111,6 +183,10 @@ export class HostDesktopLimits {
     public static readonly sourcePixels: number = 16 * 1024 * 1024;
     /** Image output never exceeds sixteen MiB plus bounded PNG framing. */
     public static readonly imageBytes: number = 16 * 1024 * 1024 + 65536;
+    /** A window listing reports at most this many windows. */
+    public static readonly windows: number = 64;
+    /** Longest window title or application name a listing reports. */
+    public static readonly windowText: number = 256;
     /** Images retain native pixels up to 4096 pixels on either axis. */
     public static readonly dimension: number = 4096;
     /** Inline JPEG images have a finite signed-receipt budget independent of PNG artifact size. */
@@ -145,6 +221,19 @@ export interface HostDesktopDriver {
     info(allowConsent?: boolean): Promise<HostDesktopInfo>;
     /** Return bounded PNG bytes without retaining intermediate files. */
     capture(maximumWidth: number, maximumHeight: number): Promise<Buffer>;
+    /** The visible top-level application windows, front to back, bounded to {@link HostDesktopLimits.windows}. */
+    windows(): Promise<readonly HostDesktopWindowEntry[]>;
+    /**
+     * Bounded PNG bytes of one listed window, scaled to fit, without retaining intermediate files.
+     *
+     * @param source - The part of the window inside the desktop; the image shows exactly this rectangle
+     */
+    captureWindow(
+        window: HostDesktopWindow,
+        source: HostDesktopRectangle,
+        maximumWidth: number,
+        maximumHeight: number,
+    ): Promise<Buffer>;
     /** Apply an already validated pointer action. */
     pointer(request: HostDesktopPointerRequest): Promise<void>;
     /** Release an owned held button without moving the user's current pointer. */
