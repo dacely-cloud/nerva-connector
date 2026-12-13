@@ -153,10 +153,35 @@ export class ConnectorCloudConfiguration {
                 ? this.#linked()
                 : 'Machine is not linked. ' + ConnectorCommandName.run('to pair it.') + '\n';
         }
-        const pairing: ConnectorPairIdentity = await this.#read(directory, signal);
+        return (
+            (await this.#inspect(await this.#read(directory, signal), signal, (): string =>
+                this.#linked(),
+            )) ?? 'Machine is not linked. ' + ConnectorCommandName.run('to pair it.') + '\n'
+        );
+    }
+
+    /** Local status and desktop controls share pinned enrollment checks. The key is disposed before returning. */
+    public static async inspect<T>(
+        directory: string,
+        signal: AbortSignal,
+        read: (identity: ConnectorClientIdentity) => Promise<T>,
+    ): Promise<T | null> {
+        const pairing: ConnectorPairIdentity = (await this.#exists(join(directory, 'ready.json')))
+            ? await ConnectorPairConfiguration.load(
+                  (await ConnectorInstallation.read(directory, signal)).pairingFile,
+              )
+            : await this.#read(directory, signal);
+        return await this.#inspect(pairing, signal, read);
+    }
+
+    static async #inspect<T>(
+        pairing: ConnectorPairIdentity,
+        signal: AbortSignal,
+        read: (identity: ConnectorClientIdentity) => T | Promise<T>,
+    ): Promise<T | null> {
         const runtimeFile: string = join(pairing.settings.stateDirectory, 'device.json');
         if (!(await this.#exists(runtimeFile))) {
-            return 'Machine is not linked. ' + ConnectorCommandName.run('to pair it.') + '\n';
+            return null;
         }
         const runtime: ConnectorClientIdentity =
             await ConnectorClientConfiguration.load(runtimeFile);
@@ -166,6 +191,7 @@ export class ConnectorCloudConfiguration {
             runtime.authority.publicKey !== pairing.authority.publicKey ||
             runtime.settings.authorityId !== pairing.settings.authorityId ||
             runtime.settings.authorityPublicKeyFile !== pairing.settings.authorityPublicKeyFile ||
+            runtime.settings.serverCaFile !== pairing.settings.serverCaFile ||
             runtime.settings.privateKeyFile !==
                 join(pairing.settings.stateDirectory, 'device-key.json') ||
             JSON.stringify(runtime.settings.endpoints) !==
@@ -174,7 +200,7 @@ export class ConnectorCloudConfiguration {
             throw new Error('Existing cloud runtime configuration changed');
         }
         signal.throwIfAborted();
-        return this.#linked();
+        return await read(runtime);
     }
 
     static async #read(directory: string, signal: AbortSignal): Promise<ConnectorPairIdentity> {

@@ -20,6 +20,7 @@ import { ConnectorClientFiles } from './ConnectorClientFiles.js';
 import { ConnectorClientWorkspaces } from './ConnectorClientWorkspaces.js';
 import { dirname } from 'node:path';
 import { ConnectorStartupStage, type ConnectorStartupObserver } from './ConnectorStartup.js';
+import type { ConnectorPairCompleted } from './ConnectorPairClient.js';
 import type { ConnectorActivitySink } from './ConnectorActivity.js';
 import { ConnectorHistoryMigration } from './ConnectorHistoryMigration.js';
 import { ConnectorLane, ConnectorLaneFailure } from './ConnectorLaneFailure.js';
@@ -46,7 +47,13 @@ export class ConnectorClient implements AsyncDisposable {
     readonly #log: ConnectorConnectionLog | null;
     /** Reports verified local full-computer consent, independently from server scope and online publication. */
     public get hostEnabled(): boolean {
-        return this.#host?.grant.profile.enabled === true;
+        return this.hostDirectory !== null;
+    }
+    /** The task directory of the verified active approval, independent of saved preferences. */
+    public get hostDirectory(): string | null {
+        return this.#host?.grant.profile.enabled === true
+            ? this.#host.grant.profile.directory
+            : null;
     }
     private constructor(
         public readonly identity: ConnectorClientIdentity,
@@ -75,6 +82,8 @@ export class ConnectorClient implements AsyncDisposable {
      * @param activity - Receives every request the file, command and host lanes are about to run, for the local
      * activity screen only; recording never changes, delays or fails a request
      * @param log - Records each connection, why it ended and each retry; `null` records nothing
+     * @param desktop - For the desktop shell only, bind the verified device and open only its user-controlled
+     * host grant. Separate file, execution and workspace policies stay with their standalone CLI owners.
      */
     public static async load(
         path: string,
@@ -83,12 +92,22 @@ export class ConnectorClient implements AsyncDisposable {
         signal: AbortSignal = new AbortController().signal,
         activity: ConnectorActivitySink | null = null,
         log: ConnectorConnectionLog | null = null,
+        desktop?: ConnectorPairCompleted,
     ): Promise<ConnectorClient> {
         signal.throwIfAborted();
         progress?.({ stage: ConnectorStartupStage.Identity });
         const identity: ConnectorClientIdentity = await ConnectorClientConfiguration.load(path);
         await using resources: AsyncDisposableStack = new AsyncDisposableStack();
         resources.use(identity.key);
+        if (
+            desktop !== undefined &&
+            (desktop.configurationFile !== identity.configurationFile ||
+                desktop.publicKey !== identity.publicKey ||
+                desktop.enrollmentId !== identity.settings.enrollmentId ||
+                identity.settings.slot !== 0)
+        ) {
+            throw new Error('Desktop pairing changed before the device connected');
+        }
         resources.use(
             await ConnectorPrivateDirectory.open(
                 dirname(identity.settings.privateKeyFile),
@@ -98,36 +117,37 @@ export class ConnectorClient implements AsyncDisposable {
         await ConnectorLogout.requireActive(dirname(identity.settings.privateKeyFile));
         await ConnectorHistoryMigration.requireComplete(identity);
         const capabilities: AsyncDisposableStack = resources.use(new AsyncDisposableStack());
-        if (identity.settings.files !== null) {
-            progress?.({ stage: ConnectorStartupStage.FileAccess });
-        }
-        const files: ConnectorClientFiles | null =
-            identity.settings.files === null
-                ? null
-                : capabilities.use(await ConnectorClientFiles.load(identity, activity));
-        if (identity.settings.execution !== null) {
-            progress?.({ stage: ConnectorStartupStage.CommandAccess });
-        }
-        const execution: ConnectorClientExecution | null =
-            identity.settings.execution === null
-                ? null
-                : capabilities.use(await ConnectorClientExecution.load(identity, activity));
-        const workspaces: ConnectorClientWorkspaces | null = await ConnectorClientWorkspaces.load(
-            identity,
-            files,
-            execution,
-            signal,
-            progress,
-        );
-        if (workspaces !== null) {
-            capabilities.use(workspaces);
-            if (files === null || execution === null) {
-                throw new Error(
-                    'Joint workspace admission requires both existing capability owners',
+        let files: ConnectorClientFiles | null = null;
+        let execution: ConnectorClientExecution | null = null;
+        let workspaces: ConnectorClientWorkspaces | null = null;
+        if (desktop === undefined) {
+            if (identity.settings.files !== null) {
+                progress?.({ stage: ConnectorStartupStage.FileAccess });
+                files = capabilities.use(await ConnectorClientFiles.load(identity, activity));
+            }
+            if (identity.settings.execution !== null) {
+                progress?.({ stage: ConnectorStartupStage.CommandAccess });
+                execution = capabilities.use(
+                    await ConnectorClientExecution.load(identity, activity),
                 );
             }
-            files.bindJointAdmission(workspaces);
-            execution.bindJointAdmission(workspaces);
+            workspaces = await ConnectorClientWorkspaces.load(
+                identity,
+                files,
+                execution,
+                signal,
+                progress,
+            );
+            if (workspaces !== null) {
+                capabilities.use(workspaces);
+                if (files === null || execution === null) {
+                    throw new Error(
+                        'Joint workspace admission requires both existing capability owners',
+                    );
+                }
+                files.bindJointAdmission(workspaces);
+                execution.bindJointAdmission(workspaces);
+            }
         }
         const host: ConnectorClientHost | null = await ConnectorClientHost.load(
             identity,

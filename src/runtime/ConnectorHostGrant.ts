@@ -57,6 +57,7 @@ export class ConnectorHostGrant {
         directory: string,
         enabled: boolean,
         signal: AbortSignal,
+        reviewedDirectory?: string,
     ): Promise<ConnectorHostLocalGrant> {
         if (
             identity.settings.slot !== 0 ||
@@ -72,6 +73,9 @@ export class ConnectorHostGrant {
         const tasks: string = enabled
             ? await realpath(ProtectedFiles.path(directory))
             : ProtectedFiles.path(directory);
+        if (reviewedDirectory !== undefined && tasks !== reviewedDirectory) {
+            throw new Error('The approved directory changed before signing');
+        }
         if (enabled && !(await stat(tasks)).isDirectory()) {
             throw new Error('Existing host task directory required');
         }

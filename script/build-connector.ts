@@ -3,7 +3,10 @@
 
 import { rolldown, type RolldownBuild, type OutputChunk, type OutputAsset } from 'rolldown';
 import { isBuiltin } from 'node:module';
-import { mkdir, readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { ConnectorBuildNotices } from './ConnectorBuildNotices.ts';
 import { ConnectorBuildPaths } from './ConnectorBuildPaths.ts';
@@ -18,6 +21,8 @@ import type { WindowsStateArtifact } from '../src/windows/WindowsStateArtifact.t
 import { ConnectorReleaseLimits } from '../src/install/ConnectorReleaseLimits.ts';
 import { ConnectorLinuxArtifact } from './ConnectorLinuxArtifact.ts';
 import { HostLinuxBuild } from '../src/host/HostLinuxBuild.ts';
+import type { HostLinuxArtifact } from '../src/host/HostLinuxArtifact.ts';
+import { ConnectorNativeFormat } from '../src/runtime/ConnectorNativeFormat.ts';
 
 import { CircularDependencies } from './CircularDependencies.ts';
 
@@ -29,9 +34,14 @@ const windows: boolean = process.platform === 'win32' || supplied.includes('--wi
 if (supplied.filter((argument: string): boolean => argument === '--windows').length > 1) {
     throw new Error('Windows build target may be selected only once');
 }
-const args: readonly string[] = supplied.filter(
+const options: readonly string[] = supplied.filter(
     (argument: string): boolean => argument !== '--windows',
 );
+const stagedNative: boolean = options[0] === '--staged-native';
+const args: readonly string[] = stagedNative ? options.slice(1) : options;
+if (stagedNative && args.length === 0) {
+    throw new Error('Use --staged-native with an explicit --output path');
+}
 if (args.length !== 0 && (args.length !== 2 || args[0] !== '--output' || args[1] === undefined)) {
     throw new Error(
         'Use --output with an owned connector artifact path, or no arguments for build/nerva-connector.mjs',
@@ -43,6 +53,62 @@ if (!destination.endsWith('.mjs')) {
 }
 if (args.length === 0) {
     await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+}
+
+/** Pin the final staged helper, including the publisher's Mach-O signature, without changing standalone build outputs. */
+async function stagedHelper(): Promise<HostLinuxArtifact> {
+    const path: string = resolve(dirname(destination), 'nerva-connector-exec');
+    const status: Awaited<ReturnType<typeof lstat>> = await lstat(path);
+    if (!status.isFile() || status.size < 64 || status.size > 16777216) {
+        throw new Error('Expected a bounded regular terminal helper beside the connector output');
+    }
+    const bytes: Buffer = await readFile(path);
+    if (bytes.byteLength !== status.size || !ConnectorNativeFormat.matches(bytes)) {
+        throw new Error('Staged terminal helper differs from the build target');
+    }
+    return { bytes: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex') };
+}
+
+/** NSIS must see an already signed executable. Pin the signed bytes before bundling either consumer. */
+async function signWindowsHelper(
+    path: string,
+    artifact: WindowsStateArtifact,
+    thumbprint: string,
+): Promise<WindowsStateArtifact> {
+    const root: string | undefined = process.env['SystemRoot'];
+    if (process.platform !== 'win32' || !root || !/^[a-f0-9]{40}$/iu.test(thumbprint)) {
+        throw new Error('Expected a Windows signing certificate thumbprint on a Windows builder');
+    }
+    await WindowsStateArtifactFile.verify(path, artifact);
+    await promisify(execFile)(
+        resolve(root, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+        [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            [
+                "$ErrorActionPreference = 'Stop'",
+                "$cert = Get-Item -LiteralPath ('Cert:\\CurrentUser\\My\\' + $env:NERVA_WINDOWS_CERTIFICATE_THUMBPRINT)",
+                "$result = Set-AuthenticodeSignature -LiteralPath $env:NERVA_HELPER -Certificate $cert -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com'",
+                '$signature = Get-AuthenticodeSignature -LiteralPath $env:NERVA_HELPER',
+                "if ($result.Status -ne 'Valid' -or $signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $cert.Thumbprint -or !$signature.TimeStamperCertificate) { throw 'Invalid helper signature' }",
+            ].join('\n'),
+        ],
+        {
+            env: { ...process.env, NERVA_HELPER: path },
+            timeout: 120000,
+            maxBuffer: 16384,
+            windowsHide: true,
+        },
+    );
+    const bytes: Buffer = await readFile(path);
+    const signed: WindowsStateArtifact = {
+        bytes: bytes.byteLength,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        sourceSha256: artifact.sourceSha256,
+    };
+    await WindowsStateArtifactFile.verify(path, signed);
+    return signed;
 }
 const licensesByPackage: Readonly<Record<string, string>> = {
     '@dacely/noble-post-quantum': 'LICENSE',
@@ -74,10 +140,23 @@ for (const [name, file] of Object.entries(licensesByPackage)) {
 let windowsArtifact: WindowsStateArtifact | null = null;
 let hostArtifact: WindowsStateArtifact | null = null;
 if (windows) {
-    const nativeDirectory: string = resolve('build');
+    const nativeDirectory: string = stagedNative ? dirname(destination) : resolve('build');
     await mkdir(nativeDirectory, { recursive: true, mode: 0o700 });
     windowsArtifact = await ConnectorWindowsBuild.build(nativeDirectory);
     hostArtifact = await ConnectorHostWindowsBuild.build(nativeDirectory);
+    const thumbprint: string | undefined = process.env['NERVA_WINDOWS_CERTIFICATE_THUMBPRINT'];
+    if (stagedNative && thumbprint) {
+        windowsArtifact = await signWindowsHelper(
+            resolve(nativeDirectory, 'nerva-connector-state.exe'),
+            windowsArtifact,
+            thumbprint,
+        );
+        hostArtifact = await signWindowsHelper(
+            resolve(nativeDirectory, 'nerva-connector-host.exe'),
+            hostArtifact,
+            thumbprint,
+        );
+    }
     if (dirname(destination) !== nativeDirectory) {
         const bytes: Buffer = await WindowsStateArtifactFile.read(
             resolve(nativeDirectory, 'nerva-connector-state.exe'),
@@ -113,12 +192,14 @@ await ConnectorHostWorkerBuild.build(
     windowsArtifact,
 );
 const bundle: RolldownBuild = await rolldown({
-    input: resolve('src/cli/Main.ts'),
+    input: resolve(stagedNative ? 'src/desktop/Main.ts' : 'src/cli/Main.ts'),
     platform: 'node',
     resolve: { alias: ConnectorBundleResolution.aliases() },
     plugins: [
         ConnectorWindowsArtifact.plugin(windowsArtifact, hostArtifact),
-        ConnectorLinuxArtifact.plugin(windows ? null : await HostLinuxBuild.read()),
+        ConnectorLinuxArtifact.plugin(
+            windows ? null : stagedNative ? await stagedHelper() : await HostLinuxBuild.read(),
+        ),
     ],
     external: (id: string): boolean => isBuiltin(id),
 });

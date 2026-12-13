@@ -1,0 +1,363 @@
+// SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
+// SPDX-License-Identifier: LicenseRef-Proprietary
+
+import { once } from 'node:events';
+import { lstat, readFile, readdir, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { afterEach, expect, it, vi } from 'vitest';
+import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
+import { ConnectorHostTool } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
+import { ConnectorDesktopDisplay } from '../src/desktop/ConnectorDesktopDisplay.js';
+import { type DesktopStatus } from '../src/desktop/ConnectorDesktopProtocol.js';
+import { ConnectorDesktop } from '../src/desktop/ConnectorDesktop.js';
+import { desktopCommand, type DesktopCommand } from '../src/desktop/ConnectorDesktopProtocol.js';
+import { HostMcpWireLines } from '../src/host/HostMcpWireLines.js';
+import { ConnectorClientConnection } from '../src/runtime/ConnectorClientConnection.js';
+import type { ConnectorClientSettings } from '../src/runtime/ConnectorClientSettings.js';
+import { ConnectorClientState } from '../src/runtime/ConnectorClientState.js';
+import { ConnectorCloudConfiguration } from '../src/runtime/ConnectorCloudConfiguration.js';
+import { ConnectorDeviceKey } from '../src/runtime/ConnectorDeviceKey.js';
+import { ConnectorDisconnect } from '../src/runtime/ConnectorDisconnect.js';
+import {
+    ConnectorPairClient,
+    ConnectorPairEventKind,
+    ConnectorPairIntent,
+    type ConnectorPairEvent,
+} from '../src/runtime/ConnectorPairClient.js';
+import {
+    ConnectorPairConfiguration,
+    type ConnectorPairIdentity,
+} from '../src/runtime/ConnectorPairConfiguration.js';
+import { ConnectorUnpairTransport } from '../src/runtime/ConnectorUnpairTransport.js';
+import { HomeScratch } from './support/HomeScratch.js';
+
+afterEach((): void => {
+    vi.restoreAllMocks();
+});
+
+type Snapshot = Readonly<Record<string, unknown>>;
+
+/** Own a real private home, signed files and pipes. Only network responses and home resolution are faked. */
+class DesktopFixture implements AsyncDisposable {
+    public readonly input: PassThrough = new PassThrough();
+    public readonly output: PassThrough = new PassThrough();
+    public readonly stop: AbortController = new AbortController();
+    public readonly task: Promise<void>;
+    public readonly folder: string;
+    public readonly directory: string;
+    readonly #lines: AsyncGenerator<string, void, undefined> = HostMcpWireLines.read(
+        this.output,
+        65536,
+    );
+
+    public constructor(public readonly root: string) {
+        this.directory = join(root, 'connector');
+        this.folder = join(root, 'My tasks 🎵');
+        vi.spyOn(ConnectorCloudConfiguration, 'defaultDirectory').mockResolvedValue(this.directory);
+        this.task = ConnectorDesktop.run(this.input, this.output, this.stop.signal);
+    }
+
+    /** Read only valid desktop frames. Deny accidental expansion of the outgoing schema. */
+    public async next(): Promise<Snapshot> {
+        const response: IteratorResult<string, void> = await this.#lines.next();
+        if (response.done) {
+            throw new Error('Missing desktop snapshot');
+        }
+        const raw: unknown = JSON.parse(response.value);
+        expect(response.value).not.toContain('sensitive');
+        return Boundary.record(raw, [
+            'state',
+            'name',
+            'folder',
+            'enabled',
+            'environmentId',
+            'code',
+            'expiresAtMs',
+            'error',
+            'activity',
+        ]);
+    }
+
+    public send(command: DesktopCommand): void {
+        this.input.write(JSON.stringify(command) + '\n');
+    }
+
+    public async online(): Promise<Snapshot> {
+        let snapshot: Snapshot = await this.next();
+        while (snapshot['state'] === 'connecting') {
+            snapshot = await this.next();
+        }
+        expect(snapshot['state']).toBe('online');
+        return snapshot;
+    }
+
+    public async [Symbol.asyncDispose](): Promise<void> {
+        this.stop.abort();
+        await Promise.allSettled([this.task]);
+        this.output.destroy();
+        await this.#lines.return();
+        await rm(this.root, { recursive: true, force: true });
+    }
+}
+
+it('rejects unknown, malformed and overprivileged requests before any local effects', (): void => {
+    for (const line of [
+        'null',
+        '[{}]',
+        '{',
+        '{}',
+        '{"action":"run"}',
+        '{"action":"status","action":"logout"}',
+        '{"action":"status","\\u0061ction":"connect"}',
+        '{"action":"connect","endpoint":"https://example.org"}',
+        '{"action":"status","__proto__":{}}',
+        '{"action":"logout","folder":""}',
+        '{"action":"setup","name":"Computer","folder":"relative"}',
+        '{"action":"enable","folder":"/","environmentId":"bad"}',
+        '{"action":"setup","name":"   ","folder":"/workspace"}',
+        '{"action":"setup","name":"name\\u0000","folder":"/workspace"}',
+        '{"action":"enable","environmentId":"../foo","folder":"/workspace"}',
+    ]) {
+        expect((): DesktopCommand => desktopCommand(line)).toThrow();
+    }
+});
+
+it('publishes defaults without creating files, accepts fragmented UTF-8 setup, and never turns setup into consent', async (): Promise<void> => {
+    await using fixture: DesktopFixture = new DesktopFixture(
+        await HomeScratch.create('desktop-local'),
+    );
+    expect(await fixture.next()).toMatchObject({
+        state: 'paused',
+        enabled: false,
+        code: null,
+        error: null,
+        environmentId: null,
+        activity: [],
+    });
+    expect(await readdir(fixture.root)).toEqual([]);
+    fixture.input.write('{"action":"setup","name":"sensitive","folder":"relative"}\n');
+    expect((await fixture.next())['error']).toBeTypeOf('string');
+    const setup: Buffer = Buffer.from(
+        JSON.stringify({ action: 'setup', name: 'Studio', folder: fixture.folder }) + '\n',
+    );
+    for (const byte of setup) {
+        fixture.input.write(Buffer.from([byte]));
+    }
+    expect(await fixture.next()).toMatchObject({
+        state: 'paused',
+        name: 'Studio',
+        folder: fixture.folder,
+        enabled: false,
+        error: null,
+    });
+    expect(await readdir(fixture.directory)).toEqual(['preferences']);
+    fixture.send({ action: 'enable', environmentId: 'other', folder: fixture.folder });
+    const refused: Snapshot = await fixture.next();
+    expect(refused).toMatchObject({ state: 'paused', enabled: false });
+    expect(refused['error']).toBeTypeOf('string');
+    fixture.send({ action: 'renew' });
+    expect((await fixture.next())['error']).toBeTypeOf('string');
+    fixture.input.end();
+    await fixture.task;
+    expect(await readdir(fixture.directory)).toEqual(['preferences']);
+});
+
+it('bounds the pipe and refuses bad UTF-8 or truncated commands', async (): Promise<void> => {
+    for (const invalid of [
+        Buffer.alloc(65537, 32),
+        Buffer.from([255, 10]),
+        Buffer.from('{"action":"connect"}'),
+    ]) {
+        await using fixture: DesktopFixture = new DesktopFixture(
+            await HomeScratch.create('desktop-bytes'),
+        );
+        await fixture.next();
+        fixture.input.end(invalid);
+        await expect(fixture.task).rejects.toThrow();
+        expect(await readdir(fixture.root)).toEqual([]);
+    }
+});
+
+it('exposes only the temporary code, preserves terminal pairing states, and joins work at EOF', async (): Promise<void> => {
+    await using fixture: DesktopFixture = new DesktopFixture(
+        await HomeScratch.create('desktop-expired'),
+    );
+    let joined: boolean = false;
+    vi.spyOn(ConnectorPairClient, 'run').mockImplementation(
+        async (
+            _path: string,
+            signal: AbortSignal,
+            observe: (event: ConnectorPairEvent) => void,
+            intent?: ConnectorPairIntent,
+        ): Promise<void> => {
+            if (intent === ConnectorPairIntent.Resume) {
+                observe({ state: ConnectorPairEventKind.Expired });
+                throw new Error('sensitive');
+            }
+            observe({
+                state: ConnectorPairEventKind.Waiting,
+                code: 'ABC123',
+                expiresAtMs: 1795175533300n,
+                publicKey: 'sensitive',
+                verificationUri: 'https://sensitive.test/',
+            });
+            await once(signal, 'abort');
+            joined = true;
+        },
+    );
+    await fixture.next();
+    fixture.send({ action: 'setup', name: 'Studio', folder: fixture.folder });
+    await fixture.next();
+    fixture.send({ action: 'connect' });
+    expect((await fixture.next())['state']).toBe('connecting');
+    expect(await fixture.next()).toMatchObject({ state: 'expired', code: null });
+    fixture.send({ action: 'renew' });
+    await fixture.next();
+    expect(await fixture.next()).toMatchObject({
+        state: 'pairing',
+        code: 'ABC123',
+        expiresAtMs: '1795175533300',
+    });
+    fixture.input.end();
+    await fixture.task;
+    expect(joined).toBe(true);
+});
+
+/** Substitute a cloud response, keeping real key generation, runtime ownership, signing and verification. */
+async function approve(
+    file: string,
+    _signal: AbortSignal,
+    observe: (event: ConnectorPairEvent) => void,
+): Promise<void> {
+    const pairing: ConnectorPairIdentity = await ConnectorPairConfiguration.load(file);
+    const directory: string = pairing.settings.stateDirectory;
+    const privateKeyFile: string = join(directory, 'device-key.json');
+    const configurationFile: string = join(directory, 'device.json');
+    const publicKey: string = await ConnectorDeviceKey.initialize(privateKeyFile);
+    const settings: ConnectorClientSettings = {
+        authorityId: pairing.settings.authorityId,
+        authorityPublicKeyFile: pairing.settings.authorityPublicKeyFile,
+        environmentId: 'desktop',
+        enrollmentId: 'conn_' + 'a'.repeat(64),
+        slot: 0,
+        endpoints: pairing.settings.endpoints,
+        privateKeyFile,
+        serverCaFile: null,
+        files: null,
+        execution: null,
+    };
+    await writeFile(configurationFile, JSON.stringify(settings), { mode: 0o600 });
+    observe({
+        state: ConnectorPairEventKind.Paired,
+        configurationFile,
+        publicKey,
+        enrollmentId: settings.enrollmentId,
+    });
+}
+
+it('checks consent binding, joins the runtime before signed grant changes, revokes offline, and resumes without re-enabling', async (): Promise<void> => {
+    await using fixture: DesktopFixture = new DesktopFixture(
+        await HomeScratch.create('desktop-access'),
+    );
+    vi.spyOn(ConnectorPairClient, 'run').mockImplementation(approve);
+    vi.spyOn(ConnectorClientConnection.prototype, 'run').mockImplementation(async function (
+        this: ConnectorClientConnection,
+        _endpoint: string,
+        signal: AbortSignal,
+    ): Promise<ConnectorDisconnect> {
+        this.observe(ConnectorClientState.Authenticated);
+        await once(signal, 'abort');
+        return ConnectorDisconnect.Closed;
+    });
+    vi.spyOn(ConnectorUnpairTransport, 'run').mockResolvedValue(undefined);
+    await fixture.next();
+    fixture.send({ action: 'setup', name: 'Studio', folder: fixture.folder });
+    await fixture.next();
+    fixture.send({ action: 'connect' });
+    expect(await fixture.online()).toMatchObject({ environmentId: 'desktop', enabled: false });
+    const state: string = join(fixture.directory, 'state');
+    const key: string = join(state, 'device-key.json');
+    const grant: string = join(state, 'host-access', 'grant.json');
+    expect((await lstat(key)).mode & 0o777).toBe(0o600);
+    fixture.send({ action: 'enable', environmentId: 'other', folder: fixture.folder });
+    expect((await fixture.next())['error']).toBeTypeOf('string');
+    fixture.send({ action: 'enable', environmentId: 'desktop', folder: fixture.root });
+    expect((await fixture.next())['error']).toBeTypeOf('string');
+    expect(await readdir(state)).not.toContain('host-access');
+    const moved: string = join(fixture.root, 'changed');
+    await rename(fixture.folder, moved);
+    await symlink(moved, fixture.folder, 'dir');
+    fixture.send({ action: 'enable', environmentId: 'desktop', folder: fixture.folder });
+    const invalid: Snapshot = await fixture.next();
+    expect(invalid).toMatchObject({ state: 'paused', enabled: false });
+    expect(invalid['error']).toBeTypeOf('string');
+    expect(await readdir(state)).not.toContain('host-access');
+    await unlink(fixture.folder);
+    await rename(moved, fixture.folder);
+    fixture.send({ action: 'connect' });
+    await fixture.online();
+    fixture.send({ action: 'enable', environmentId: 'desktop', folder: fixture.folder });
+    expect(await fixture.online()).toMatchObject({ enabled: true, error: null });
+    const signed: string = await readFile(grant, 'utf8');
+    fixture.send({ action: 'pause' });
+    expect(await fixture.next()).toMatchObject({ state: 'paused', enabled: true, error: null });
+    fixture.send({ action: 'disable' });
+    expect(await fixture.next()).toMatchObject({ state: 'paused', enabled: false, error: null });
+    expect(await readFile(grant, 'utf8')).not.toBe(signed);
+    fixture.send({ action: 'connect' });
+    expect(await fixture.online()).toMatchObject({ enabled: false, error: null });
+    fixture.send({ action: 'logout' });
+    await fixture.next();
+    expect(await fixture.next()).toMatchObject({
+        state: 'paused',
+        enabled: false,
+        environmentId: null,
+        error: null,
+    });
+    fixture.input.end();
+    await fixture.task;
+});
+
+it('coalesces blocked activity snapshots without disclosing arguments, paths or job identifiers', async (): Promise<void> => {
+    const output: PassThrough = new PassThrough({ highWaterMark: 1 });
+    const status: DesktopStatus = {
+        name: 'Studio',
+        folder: '/workspace',
+        environmentId: 'desktop',
+        code: null,
+        state: 'online',
+        enabled: true,
+        error: null,
+        expiresAtMs: null,
+    };
+    using display: ConnectorDesktopDisplay = new ConnectorDesktopDisplay(
+        output,
+        new AbortController().signal,
+        (): DesktopStatus => status,
+    );
+    const frames: AsyncGenerator<string, void, undefined> = HostMcpWireLines.read(output);
+    display.publish();
+    for (let index: number = 0; index < 100; index++) {
+        display.feed
+            .begin({
+                jobId: 'sensitive-job',
+                toolName: ConnectorHostTool.FileRead,
+                argumentsJson: '{"path":"/sensitive-document"}',
+            })
+            .finish(true, null);
+        display.publish();
+    }
+    await Promise.resolve();
+    display.publish();
+    expect(output.listenerCount('drain')).toBe(1);
+    expect((await frames.next()).value).toContain('"activity":[]');
+    const next: IteratorResult<string, void> = await frames.next();
+    if (next.done) {
+        throw new Error('Missing activity snapshot');
+    }
+    expect(next.value).not.toContain('sensitive');
+    expect(next.value).toContain('"id":100,"title":"Reading a file","state":"done"');
+    expect(next.value).not.toContain('"id":1,');
+    await frames.return();
+});
