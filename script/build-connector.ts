@@ -38,7 +38,14 @@ const options: readonly string[] = supplied.filter(
     (argument: string): boolean => argument !== '--windows',
 );
 const stagedNative: boolean = options[0] === '--staged-native';
-const args: readonly string[] = stagedNative ? options.slice(1) : options;
+// A cross-built desktop payload must validate helper bytes and notices against
+// the target CPU. Standalone builds always retain their native target.
+const cross: boolean = stagedNative && options[1] === '--arch';
+const architecture: string | undefined = cross ? options[2] : process.arch;
+if (architecture !== 'arm64' && architecture !== 'x64') {
+    throw new Error('Expected an x64 or arm64 connector target');
+}
+const args: readonly string[] = stagedNative ? options.slice(cross ? 3 : 1) : options;
 if (stagedNative && args.length === 0) {
     throw new Error('Use --staged-native with an explicit --output path');
 }
@@ -63,7 +70,10 @@ async function stagedHelper(): Promise<HostLinuxArtifact> {
         throw new Error('Expected a bounded regular terminal helper beside the connector output');
     }
     const bytes: Buffer = await readFile(path);
-    if (bytes.byteLength !== status.size || !ConnectorNativeFormat.matches(bytes)) {
+    if (
+        bytes.byteLength !== status.size ||
+        !ConnectorNativeFormat.matches(bytes, process.platform, architecture)
+    ) {
         throw new Error('Staged terminal helper differs from the build target');
     }
     return { bytes: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex') };
@@ -123,7 +133,7 @@ const licenses: string[] = [];
 const shebang: string = '#!/usr/bin/env node\n';
 const noticeTarget: string = ConnectorBuildNotices.target(
     windows ? 'win32' : process.platform,
-    process.arch,
+    architecture,
 );
 const [noticeBytes, lockBytes]: readonly [Buffer, Buffer] = await Promise.all([
     readFile(resolve('native', ConnectorBuildNotices.file(noticeTarget))),
