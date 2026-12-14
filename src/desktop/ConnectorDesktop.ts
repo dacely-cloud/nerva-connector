@@ -217,6 +217,10 @@ export class ConnectorDesktop {
     }
 
     async #run(action: DesktopCommand['action'], signal: AbortSignal): Promise<void> {
+        let failure: string =
+            action === DesktopAction.Logout
+                ? 'Unlinking could not be confirmed. Reconnect and try again.'
+                : 'Connector could not prepare private storage. Check your home and task folder permissions, then try again.';
         try {
             if (action === DesktopAction.Logout) {
                 await this.#settings.logout(signal);
@@ -226,6 +230,7 @@ export class ConnectorDesktop {
                 return;
             }
             const file: string = await this.#settings.prepare(signal);
+            failure = 'Connection failed. Check your network connection and try again.';
             let runtime: ConnectorPairCompleted | null = null;
             await ConnectorPairClient.run(
                 file,
@@ -270,12 +275,7 @@ export class ConnectorDesktop {
             if (!signal.aborted && this.#active()) {
                 this.#waiting = null;
                 this.#state = DesktopState.Error;
-                this.#error = ConnectorDesktop.#message(
-                    caught,
-                    action === DesktopAction.Logout
-                        ? 'Unlinking could not be confirmed. Reconnect and try again.'
-                        : 'Connection failed. Check your network connection and try again.',
-                );
+                this.#error = ConnectorDesktop.#message(caught, failure);
                 this.#display.publish();
             }
         }

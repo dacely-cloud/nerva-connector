@@ -267,6 +267,26 @@ async function approve(
     });
 }
 
+it('reports local setup failure before pairing without disclosing private paths', async (): Promise<void> => {
+    await using fixture: DesktopFixture = new DesktopFixture(
+        await HomeScratch.create('desktop-storage'),
+    );
+    await fixture.next();
+    const pairing: MockInstance<typeof ConnectorPairClient.run> = vi
+        .spyOn(ConnectorPairClient, 'run')
+        .mockRejectedValue(new Error('unexpected pairing'));
+    vi.spyOn(ConnectorSetupStore, 'save').mockRejectedValueOnce(
+        new Error('sensitive private directory ' + fixture.directory),
+    );
+    fixture.send({ action: 'connect' });
+    const failed: Snapshot = await fixture.settled();
+    expect(failed['state']).toBe('error');
+    expect(failed['error']).toContain('private storage');
+    expect(failed['error']).not.toContain(fixture.directory);
+    expect(failed['error']).not.toContain('network');
+    expect(pairing).not.toHaveBeenCalled();
+});
+
 it('reports a real duplicate runtime owner without disclosing the lock or mistaking unrelated failures for it', async (): Promise<void> => {
     await using fixture: DesktopFixture = new DesktopFixture(
         await HomeScratch.create('desktop-duplicate'),
