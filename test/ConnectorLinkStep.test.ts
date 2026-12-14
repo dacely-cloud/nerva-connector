@@ -74,6 +74,7 @@ const approve: Attempt = async (
     progress({ stage: ConnectorStartupStage.PairingRequest });
     observe({
         state: ConnectorPairEventKind.Waiting,
+        linkId: 'a'.repeat(64),
         verificationUri: 'https://nervalabs.com/chat/connectors',
         code: 'BY3Y-58N8',
         expiresAtMs: BigInt(Date.now()) + 600000n,

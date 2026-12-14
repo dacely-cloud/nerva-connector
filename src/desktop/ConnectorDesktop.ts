@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { createHash } from 'node:crypto';
 import type { Readable, Writable } from 'node:stream';
 import { HostMcpWireLines } from '../host/HostMcpWireLines.js';
 import { ConnectorDesktopDisplay } from './ConnectorDesktopDisplay.js';
@@ -426,6 +427,13 @@ export class ConnectorDesktop {
             enabled: this.#settings.enabled,
             code: this.#waiting?.code ?? null,
             expiresAtMs: this.#waiting?.expiresAtMs.toString() ?? null,
+            ...(this.#state === DesktopState.Pairing && this.#waiting !== null
+                ? {
+                      pairingFingerprint: createHash('sha256')
+                          .update(this.#waiting.linkId + '\n' + this.#waiting.publicKey)
+                          .digest('hex'),
+                  }
+                : {}),
             error: this.#error,
             ...(this.#mcp !== null &&
             (this.#state === DesktopState.Paused || this.#state === DesktopState.Online)

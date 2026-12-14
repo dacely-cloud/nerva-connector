@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { lstat, readFile, readdir, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -162,6 +162,7 @@ class DesktopFixture implements AsyncDisposable {
             'environmentId',
             'code',
             'expiresAtMs',
+            'pairingFingerprint',
             'error',
             'activity',
             'mcp',
@@ -277,7 +278,7 @@ it('bounds the pipe and refuses bad UTF-8 or truncated commands', async (): Prom
     }
 });
 
-it('exposes only the temporary code, preserves terminal pairing states, and joins work at EOF', async (): Promise<void> => {
+it('binds the temporary desktop code to the local device without exposing its key', async (): Promise<void> => {
     await using fixture: DesktopFixture = new DesktopFixture(
         await HomeScratch.create('desktop-expired'),
     );
@@ -297,6 +298,7 @@ it('exposes only the temporary code, preserves terminal pairing states, and join
                 state: ConnectorPairEventKind.Waiting,
                 code: 'ABC123',
                 expiresAtMs: 1795175533300n,
+                linkId: 'a'.repeat(64),
                 publicKey: 'sensitive',
                 verificationUri: 'https://sensitive.test/',
             });
@@ -316,6 +318,9 @@ it('exposes only the temporary code, preserves terminal pairing states, and join
         state: 'pairing',
         code: 'ABC123',
         expiresAtMs: '1795175533300',
+        pairingFingerprint: createHash('sha256')
+            .update('a'.repeat(64) + '\nsensitive')
+            .digest('hex'),
     });
     fixture.input.end();
     await fixture.task;

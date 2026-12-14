@@ -53,6 +53,7 @@ export enum ConnectorPairIntent {
 /** Only public human-code information is printed; private request IDs and proofs remain local. */
 export interface ConnectorPairWaiting {
     readonly state: ConnectorPairEventKind.Waiting;
+    readonly linkId: string;
     readonly verificationUri: string;
     readonly code: string;
     readonly expiresAtMs: bigint;
@@ -294,6 +295,7 @@ export class ConnectorPairClient {
             if (!shown) {
                 observe({
                     state: ConnectorPairEventKind.Waiting,
+                    linkId: issued.linkId,
                     verificationUri: configuration.settings.verificationUri,
                     code: issued.code,
                     expiresAtMs: issued.expiresAtMs,

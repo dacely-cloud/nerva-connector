@@ -39,6 +39,8 @@ export interface DesktopStatus {
     readonly environmentId: string | null;
     readonly code: string | null;
     readonly expiresAtMs: string | null;
+    /** SHA-256 of the issued link ID, a newline and the local public key. */
+    readonly pairingFingerprint?: string;
     readonly error: string | null;
     readonly mcp?: DesktopMcpResult;
 }
