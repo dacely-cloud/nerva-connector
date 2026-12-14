@@ -62,13 +62,13 @@ jobs:
                   cargo --version
             - run: npm ci --ignore-scripts --no-audit --no-fund
             - run: npm run typecheck && npm run lint
-            - name: Exercise desktop storage after an upgrade and reconnect
-              run: npx vitest run test/ConnectorDesktop.test.ts -t "desktop storage survives" --testTimeout=30000
             - name: Build only the native helpers into one reusable target
               run: |
                   mkdir -p "$CARGO_TARGET_DIR"
                   npm run build:native
             - run: npm run build:${{ matrix.platform }}-installer
+            - name: Exercise desktop storage, reconnects and local MCP edits
+              run: npx vitest run test/ConnectorDesktop.test.ts -t "desktop storage survives|desktop MCP" --testTimeout=30000
             - name: Exercise installation, native process and MCP boundaries
               run: npx vitest run test/ConnectorAutomaticUpdates.test.ts test/ConnectorPosixUpdateFeed.test.ts test/ConnectorUpdateManifest.test.ts test/ConnectorUpdateDownload.test.ts test/ConnectorDesktopReceipt.test.ts test/ConnectorJournalCipher.test.ts test/ConnectorLinuxInstaller.test.ts test/ConnectorNativeFormat.test.ts test/ConnectorNativeExecutable.test.ts test/ConnectorBuildNotices.test.ts test/ConnectorBuildRetry.test.ts test/HostMcpHttpBridge.test.ts test/HostMcpWebSocket.test.ts test/HostProcessLaunch.test.ts test/ConnectorMcpManager.test.ts --maxWorkers=1
             - name: Install and launch the real Linux package offline

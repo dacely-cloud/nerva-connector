@@ -30,6 +30,8 @@ import {
     desktopCommand,
     DesktopFrameBytes,
     type DesktopCommand,
+    type DesktopMcpResult,
+    McpFailure,
     type DesktopStatus,
 } from './ConnectorDesktopProtocol.js';
 import { ConnectorDesktopSettings } from './ConnectorDesktopSettings.js';
@@ -39,6 +41,7 @@ export class ConnectorDesktop {
     readonly #settings: ConnectorDesktopSettings;
     readonly #display: ConnectorDesktopDisplay;
     readonly #signal: AbortSignal;
+    #mcp: DesktopMcpResult | null = null;
     #state: DesktopState = DesktopState.Paused;
     #waiting: ConnectorPairWaiting | null = null;
     #error: string | null = null;
@@ -126,6 +129,24 @@ export class ConnectorDesktop {
             this.#display.publish();
             return;
         }
+        if (command.action === DesktopAction.Mcp) {
+            this.#mcp =
+                this.#state === DesktopState.Online || this.#state === DesktopState.Paused
+                    ? await this.#settings.mcp(
+                          command,
+                          this.#state === DesktopState.Paused,
+                          this.#signal,
+                      )
+                    : {
+                          requestId: command.requestId,
+                          revision: '',
+                          servers: [],
+                          error: McpFailure.Access,
+                      };
+            this.#display.publish();
+            return;
+        }
+        this.#mcp = null;
         this.#error = null;
         try {
             switch (command.action) {
@@ -406,6 +427,10 @@ export class ConnectorDesktop {
             code: this.#waiting?.code ?? null,
             expiresAtMs: this.#waiting?.expiresAtMs.toString() ?? null,
             error: this.#error,
+            ...(this.#mcp !== null &&
+            (this.#state === DesktopState.Paused || this.#state === DesktopState.Online)
+                ? { mcp: this.#mcp }
+                : {}),
         };
     }
 }

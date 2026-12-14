@@ -88,8 +88,8 @@ jobs:
               run: |
                   fc /b mono-helpers\nerva-connector-host.exe build\nerva-connector-host.exe || exit /b 1
                   fc /b mono-helpers\nerva-connector-state.exe build\nerva-connector-state.exe || exit /b 1
-            - name: Exercise desktop storage after an upgrade and reconnect
-              run: npx vitest run test/ConnectorDesktop.test.ts -t "desktop storage survives" --testTimeout=30000
+            - name: Exercise desktop storage, reconnects and local MCP edits
+              run: npx vitest run test/ConnectorDesktop.test.ts -t "desktop storage survives|desktop MCP" --testTimeout=30000
             - name: Exercise Windows state discovery and legacy storage
               run: npx vitest run test/WindowsStateExecutable.test.ts
             - name: Exercise standalone and packaged MCP on Windows

@@ -10,7 +10,13 @@ import { afterEach, expect, it, vi, type MockInstance } from 'vitest';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
 import { ConnectorHostTool } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import { ConnectorDesktopDisplay } from '../src/desktop/ConnectorDesktopDisplay.js';
-import { type DesktopStatus } from '../src/desktop/ConnectorDesktopProtocol.js';
+import { ConnectorMcpCatalog } from '../src/runtime/ConnectorMcpCatalog.js';
+import { McpServerSummaries } from 'nerva-connector-protocol/system/McpServerSummary.js';
+import {
+    type DesktopMcp,
+    type DesktopMcpResult,
+    type DesktopStatus,
+} from '../src/desktop/ConnectorDesktopProtocol.js';
 import { ConnectorDesktop } from '../src/desktop/ConnectorDesktop.js';
 import { desktopCommand, type DesktopCommand } from '../src/desktop/ConnectorDesktopProtocol.js';
 import { HostMcpWireLines } from '../src/host/HostMcpWireLines.js';
@@ -81,6 +87,65 @@ class DesktopFixture implements AsyncDisposable {
         this.task = ConnectorDesktop.run(this.input, this.output, this.stop.signal, this.directory);
     }
 
+    /** Windows protected storage is limited to a verified Known Folder. Use a disposable child. */
+    public static async isolated(): Promise<DesktopFixture> {
+        const directory: string | undefined =
+            process.platform === 'win32'
+                ? join(
+                      await ConnectorCloudConfiguration.defaultDirectory(),
+                      'qualification-' + randomUUID(),
+                  )
+                : undefined;
+        return new DesktopFixture(await HomeScratch.create('desktop-isolated'), directory);
+    }
+
+    public async mcp(
+        operation: DesktopMcp['operation'],
+        revision: string = '',
+        value: string = '',
+        folder: string = this.folder,
+    ): Promise<DesktopMcpResult> {
+        const requestId: string = randomUUID();
+        this.send({
+            action: 'mcp',
+            operation,
+            revision,
+            value,
+            requestId,
+            environmentId: 'desktop',
+            folder,
+        });
+        const snapshot: Snapshot = await this.next();
+        const result: Snapshot = Boundary.record(snapshot['mcp'], [
+            'requestId',
+            'revision',
+            'servers',
+            'error',
+        ]);
+        expect(result['requestId']).toBe(requestId);
+        const error: unknown = result['error'];
+        if (
+            error !== null &&
+            error !== 'access' &&
+            error !== 'storage' &&
+            error !== 'duplicate' &&
+            error !== 'changed' &&
+            error !== 'invalid'
+        ) {
+            throw new Error('Unexpected catalog error');
+        }
+        const token: unknown = result['revision'];
+        if (typeof token !== 'string') {
+            throw new Error('Missing revision');
+        }
+        return {
+            requestId,
+            revision: token,
+            error,
+            servers: McpServerSummaries.read(result['servers']),
+        };
+    }
+
     /** Read only valid desktop frames. Deny accidental expansion of the outgoing schema. */
     public async next(): Promise<Snapshot> {
         const response: IteratorResult<string, void> = await this.#lines.next();
@@ -99,6 +164,7 @@ class DesktopFixture implements AsyncDisposable {
             'expiresAtMs',
             'error',
             'activity',
+            'mcp',
         ]);
     }
 
@@ -125,6 +191,10 @@ class DesktopFixture implements AsyncDisposable {
         await Promise.allSettled([this.task]);
         this.output.destroy();
         await this.#lines.return();
+        if (this.directory !== join(this.root, 'connector')) {
+            await WindowsStateOwner.close();
+            await rm(this.directory, { recursive: true, force: true });
+        }
         await rm(this.root, { recursive: true, force: true });
     }
 }
@@ -301,65 +371,104 @@ async function connected(
 }
 
 it('desktop storage survives mixed legacy payloads and file manager metadata across reconnects', async (): Promise<void> => {
-    const windows: boolean = process.platform === 'win32';
-    const directory: string | undefined = windows
-        ? join(
-              await ConnectorCloudConfiguration.defaultDirectory(),
-              'qualification-' + randomUUID(),
-          )
-        : undefined;
-    try {
-        await using fixture: DesktopFixture = new DesktopFixture(
-            await HomeScratch.create('desktop-upgrade'),
-            directory,
-        );
-        await fixture.next();
-        fixture.send({ action: 'setup', name: 'Studio', folder: fixture.folder });
-        expect((await fixture.next())['error']).toBeNull();
-        const leftovers: readonly string[] = [
-            'node.exe',
-            'nerva-connector-host.exe',
-            'nerva-connector-state.exe',
-            'nerva-connector.mjs',
-            'nerva-connector-host-worker.mjs',
-            'NODE-LICENSE.txt',
-            'THIRD-PARTY-NOTICES.txt',
-            'manifest.json',
-            'Desktop.ini',
-            'Thumbs.db',
-            '.DS_Store',
-            '.directory',
-        ];
-        for (const name of leftovers) {
-            await writeFile(join(fixture.directory, name), 'untouched', { flag: 'wx' });
-        }
-        vi.spyOn(ConnectorPairTransport.prototype, 'exchange').mockImplementation(approve);
-        vi.spyOn(ConnectorClientConnection.prototype, 'run').mockImplementation(connected);
-        fixture.send({ action: 'connect' });
-        expect(await fixture.settled()).toMatchObject({
-            state: 'online',
-            enabled: false,
-            error: null,
-        });
-        fixture.send({ action: 'pause' });
-        await fixture.next();
-        const history: string = join(fixture.directory, 'state', 'pairing-state');
-        const saved: Buffer = await readFile(history);
-        await unlink(join(fixture.directory, 'node.exe'));
-        fixture.send({ action: 'connect' });
-        await fixture.online();
-        fixture.send({ action: 'pause' });
-        await fixture.next();
-        expect(await readFile(history)).toEqual(saved);
-        for (const name of leftovers.slice(1)) {
-            expect(await readFile(join(fixture.directory, name), 'utf8')).toBe('untouched');
-        }
-    } finally {
-        if (directory !== undefined) {
-            await WindowsStateOwner.close();
-            await rm(directory, { recursive: true, force: true });
-        }
+    await using fixture: DesktopFixture = await DesktopFixture.isolated();
+    await fixture.next();
+    fixture.send({ action: 'setup', name: 'Studio', folder: fixture.folder });
+    expect((await fixture.next())['error']).toBeNull();
+    const leftovers: readonly string[] = [
+        'node.exe',
+        'nerva-connector-host.exe',
+        'nerva-connector-state.exe',
+        'nerva-connector.mjs',
+        'nerva-connector-host-worker.mjs',
+        'NODE-LICENSE.txt',
+        'THIRD-PARTY-NOTICES.txt',
+        'manifest.json',
+        'Desktop.ini',
+        'Thumbs.db',
+        '.DS_Store',
+        '.directory',
+    ];
+    for (const name of leftovers) {
+        await writeFile(join(fixture.directory, name), 'untouched', { flag: 'wx' });
     }
+    vi.spyOn(ConnectorPairTransport.prototype, 'exchange').mockImplementation(approve);
+    vi.spyOn(ConnectorClientConnection.prototype, 'run').mockImplementation(connected);
+    fixture.send({ action: 'connect' });
+    expect(await fixture.settled()).toMatchObject({
+        state: 'online',
+        enabled: false,
+        error: null,
+    });
+    fixture.send({ action: 'pause' });
+    await fixture.next();
+    const history: string = join(fixture.directory, 'state', 'pairing-state');
+    const saved: Buffer = await readFile(history);
+    await unlink(join(fixture.directory, 'node.exe'));
+    fixture.send({ action: 'connect' });
+    await fixture.online();
+    fixture.send({ action: 'pause' });
+    await fixture.next();
+    expect(await readFile(history)).toEqual(saved);
+    for (const name of leftovers.slice(1)) {
+        expect(await readFile(join(fixture.directory, name), 'utf8')).toBe('untouched');
+    }
+});
+
+it('desktop MCP edits the approved catalog, preserves private values and rejects stale reviews', async (): Promise<void> => {
+    await using fixture: DesktopFixture = await DesktopFixture.isolated();
+    vi.spyOn(ConnectorPairTransport.prototype, 'exchange').mockImplementation(approve);
+    vi.spyOn(ConnectorClientConnection.prototype, 'run').mockImplementation(connected);
+    await fixture.next();
+    fixture.send({ action: 'setup', name: 'Studio', folder: fixture.folder });
+    await fixture.next();
+    fixture.send({ action: 'connect' });
+    await fixture.online();
+    expect((await fixture.mcp('list')).error).toBe('access');
+    fixture.send({ action: 'enable', environmentId: 'desktop', folder: fixture.folder });
+    expect(await fixture.online()).toMatchObject({ enabled: true });
+    expect((await fixture.mcp('list', '', '', fixture.root)).error).toBe('access');
+    const empty: DesktopMcpResult = await fixture.mcp('list');
+    expect(empty).toMatchObject({ servers: [], error: null });
+    expect(await readdir(fixture.folder)).not.toContain('.nerva-connector');
+    const input: string = JSON.stringify({
+        mcpServers: {
+            docs: { url: 'https://example.com/mcp', headers: { 'X-Mock': 'sensitive-value' } },
+            local: { command: 'sensitive-program', args: ['sensitive-argument'], disabled: true },
+        },
+    });
+    expect((await fixture.mcp('add', empty.revision, 'sensitive invalid')).error).toBe('invalid');
+    const added: DesktopMcpResult = await fixture.mcp('add', empty.revision, input);
+    expect(added.error).toBeNull();
+    expect(added.servers).toEqual([
+        { name: 'docs', transport: 'http', enabled: true },
+        { name: 'local', transport: 'stdio', enabled: false },
+    ]);
+    const store: ConnectorMcpCatalog = await ConnectorMcpCatalog.open(
+        join(fixture.directory, 'state', 'device.json'),
+    );
+    expect(await store.list()).toMatchObject({
+        docs: { headers: { 'x-mock': 'sensitive-value' } },
+    });
+    expect((await fixture.mcp('add', added.revision, input)).error).toBe('duplicate');
+    expect((await fixture.mcp('remove', empty.revision, 'docs')).error).toBe('changed');
+    const extra: DesktopMcpResult = await fixture.mcp(
+        'add',
+        added.revision,
+        'https://example.org/mcp',
+    );
+    expect(extra.servers).toHaveLength(3);
+    fixture.send({ action: 'pause' });
+    await fixture.next();
+    const paused: DesktopMcpResult = await fixture.mcp('list');
+    expect(paused.servers).toEqual(extra.servers);
+    const removed: DesktopMcpResult = await fixture.mcp('remove', paused.revision, 'local');
+    expect(removed.servers.map((item): string => item.name)).toEqual(['docs', 'example-org']);
+    expect(Object.keys(await store.list())).toEqual(['docs', 'example-org']);
+    fixture.send({ action: 'disable' });
+    expect((await fixture.next())['mcp']).toBeUndefined();
+    expect((await fixture.mcp('remove', removed.revision, 'docs')).error).toBe('access');
+    expect(Object.keys(await store.list())).toEqual(['docs', 'example-org']);
 });
 
 it('desktop reports unexpected installation contents without blaming permissions or exposing file names', async (): Promise<void> => {

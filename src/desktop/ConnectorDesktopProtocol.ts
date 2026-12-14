@@ -4,6 +4,7 @@
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
 import { ConnectorEnrollmentCodec } from 'nerva-connector-protocol/protocol/ConnectorEnrollmentCodec.js';
 import { ConnectorSetupCodec } from '../runtime/ConnectorSetupCodec.js';
+import type { McpServerTransport } from 'nerva-connector-protocol/system/McpServerSummary.js';
 import type { ConnectorActivityEntry } from '../runtime/ConnectorActivity.js';
 
 /** UTF-8 frame bound shared with the native shell. */
@@ -39,6 +40,7 @@ export interface DesktopStatus {
     readonly code: string | null;
     readonly expiresAtMs: string | null;
     readonly error: string | null;
+    readonly mcp?: DesktopMcpResult;
 }
 
 export interface DesktopSnapshot extends DesktopStatus {
@@ -48,6 +50,7 @@ export interface DesktopSnapshot extends DesktopStatus {
 /** A single privileged command binds the reviewed environment and task directory to the local grant. */
 export const DesktopAction = {
     Status: 'status',
+    Mcp: 'mcp',
     Setup: 'setup',
     Connect: 'connect',
     Renew: 'renew',
@@ -60,7 +63,7 @@ export const DesktopAction = {
 interface DesktopControl {
     readonly action: Exclude<
         (typeof DesktopAction)[keyof typeof DesktopAction],
-        typeof DesktopAction.Setup | typeof DesktopAction.Enable
+        typeof DesktopAction.Setup | typeof DesktopAction.Enable | typeof DesktopAction.Mcp
     >;
 }
 export interface DesktopSetup {
@@ -73,9 +76,41 @@ export interface DesktopEnable {
     readonly environmentId: string;
     readonly folder: string;
 }
-export type DesktopCommand = DesktopControl | DesktopSetup | DesktopEnable;
+export const McpOperation = { List: 'list', Add: 'add', Remove: 'remove' } as const;
+export const McpFailure = {
+    Access: 'access',
+    Invalid: 'invalid',
+    Duplicate: 'duplicate',
+    Changed: 'changed',
+    Storage: 'storage',
+    Limit: 'limit',
+    Inputs: 'inputs',
+} as const;
+export type McpFailure = (typeof McpFailure)[keyof typeof McpFailure];
 
-/** Accept only the local control protocol, never a CLI argument list, URL, script or arbitrary config. */
+export interface DesktopMcp extends Omit<DesktopEnable, 'action'> {
+    readonly action: typeof DesktopAction.Mcp;
+    readonly requestId: string;
+    readonly operation: (typeof McpOperation)[keyof typeof McpOperation];
+    readonly revision: string;
+    readonly value: string;
+}
+
+/** A legacy definition can still be removed if its transport no longer validates. */
+export interface DesktopMcpServer {
+    readonly name: string;
+    readonly transport: McpServerTransport | null;
+    readonly enabled: boolean;
+}
+export interface DesktopMcpResult {
+    readonly requestId: string;
+    readonly revision: string;
+    readonly servers: readonly DesktopMcpServer[];
+    readonly error: McpFailure | null;
+}
+export type DesktopCommand = DesktopControl | DesktopSetup | DesktopEnable | DesktopMcp;
+
+/** Only the local catalog command may carry an MCP import, as one bounded text field. */
 export function desktopCommand(line: string): DesktopCommand {
     const raw: unknown = JSON.parse(line);
     const value: Readonly<Record<string, unknown>> = Boundary.record(raw, [
@@ -83,6 +118,10 @@ export function desktopCommand(line: string): DesktopCommand {
         'name',
         'folder',
         'environmentId',
+        'requestId',
+        'operation',
+        'revision',
+        'value',
     ]);
     // JSON.parse keeps the last duplicate. Require exactly one key separator per field
     // in this flat grammar, counting outside strings (including escaped field names).
@@ -110,6 +149,7 @@ export function desktopCommand(line: string): DesktopCommand {
         case DesktopAction.Logout:
             Boundary.record(value, ['action']);
             return { action };
+        case DesktopAction.Mcp:
         case DesktopAction.Setup:
         case DesktopAction.Enable: {
             const folder: unknown = value['folder'];
@@ -118,6 +158,44 @@ export function desktopCommand(line: string): DesktopCommand {
                 ConnectorSetupCodec.tasksDirectory(folder) !== folder
             ) {
                 throw new Error('Invalid task folder');
+            }
+            if (action === DesktopAction.Mcp) {
+                Boundary.record(value, [
+                    'action',
+                    'folder',
+                    'environmentId',
+                    'operation',
+                    'value',
+                    'revision',
+                    'requestId',
+                ]);
+                const operation: unknown = value['operation'];
+                const revision: unknown = value['revision'];
+                const input: unknown = value['value'];
+                if (
+                    (operation !== McpOperation.List &&
+                        operation !== McpOperation.Add &&
+                        operation !== McpOperation.Remove) ||
+                    typeof revision !== 'string' ||
+                    typeof input !== 'string' ||
+                    !input.isWellFormed() ||
+                    (operation === McpOperation.List
+                        ? revision !== '' || input !== ''
+                        : !/^[a-f0-9]{64}$/u.test(revision) ||
+                          input.trim() === '' ||
+                          Buffer.byteLength(input) > DesktopFrameBytes)
+                ) {
+                    throw new Error('Invalid MCP request');
+                }
+                return {
+                    action,
+                    folder,
+                    environmentId: Boundary.id(value['environmentId']),
+                    requestId: Boundary.id(value['requestId']),
+                    operation,
+                    revision,
+                    value: input,
+                };
             }
             if (action === DesktopAction.Enable) {
                 Boundary.record(value, ['action', 'folder', 'environmentId']);

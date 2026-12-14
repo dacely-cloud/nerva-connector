@@ -7,6 +7,8 @@ import type { ConnectorClientIdentity } from '../runtime/ConnectorClientConfigur
 import { ConnectorCloudConfiguration } from '../runtime/ConnectorCloudConfiguration.js';
 import { ConnectorHostGrant } from '../runtime/ConnectorHostGrant.js';
 import type { ConnectorHostLocalGrant } from '../runtime/ConnectorHostGrantTypes.js';
+import { ConnectorMcpCatalog } from '../runtime/ConnectorMcpCatalog.js';
+import { ConnectorDesktopMcp } from './ConnectorDesktopMcp.js';
 import { ConnectorLogout } from '../runtime/ConnectorLogout.js';
 import {
     ConnectorDirectoryPurpose,
@@ -20,6 +22,9 @@ import type {
 import { ConnectorSetupStore } from '../runtime/ConnectorSetupStore.js';
 import {
     DesktopAction,
+    McpFailure,
+    type DesktopMcp,
+    type DesktopMcpResult,
     type DesktopEnable,
     type DesktopSetup,
 } from './ConnectorDesktopProtocol.js';
@@ -34,6 +39,7 @@ interface DesktopEnrollment {
 
 /** Preferences are separate from signed grants. Reading an unconfigured machine creates nothing. */
 export class ConnectorDesktopSettings {
+    readonly #mcp: ConnectorDesktopMcp = new ConnectorDesktopMcp();
     #profile: ConnectorSetupProfile | null = null;
     #device: DesktopEnrollment | null = null;
     readonly #defaults: ConnectorSetupPreferences = ConnectorSetupCodec.defaults();
@@ -120,6 +126,74 @@ export class ConnectorDesktopSettings {
         this.#device = ConnectorDesktopSettings.#binding(identity, folder);
     }
 
+    /** Resolve the signed grant again for each edit. Never take the workspace path from the view. */
+    public async mcp(
+        request: DesktopMcp,
+        paused: boolean,
+        signal: AbortSignal,
+    ): Promise<DesktopMcpResult> {
+        const expected: DesktopEnrollment | null = this.#device;
+        const denied: DesktopMcpResult = {
+            requestId: request.requestId,
+            revision: '',
+            servers: [],
+            error: McpFailure.Access,
+        };
+        if (
+            expected === null ||
+            expected.environmentId !== request.environmentId ||
+            expected.directory !== request.folder
+        ) {
+            return denied;
+        }
+        try {
+            return (
+                (await ConnectorCloudConfiguration.inspect(
+                    this.directory,
+                    signal,
+                    async (identity: ConnectorClientIdentity): Promise<DesktopMcpResult> => {
+                        const directory: string = dirname(identity.settings.privateKeyFile);
+                        // An online client already holds this lease for the entire session.
+                        await using lease: ConnectorPrivateDirectory | null = paused
+                            ? await ConnectorPrivateDirectory.open(
+                                  directory,
+                                  ConnectorDirectoryPurpose.Runtime,
+                              )
+                            : null;
+                        await ConnectorLogout.requireActive(lease?.directory ?? directory);
+                        ConnectorDesktopSettings.#requireDevice(identity, expected);
+                        const grant: ConnectorHostLocalGrant | null =
+                            await ConnectorHostGrant.read(identity);
+                        if (
+                            grant?.profile.enabled !== true ||
+                            !grant.journalInitialized ||
+                            grant.profile.directory !== expected.directory
+                        ) {
+                            return denied;
+                        }
+                        return await this.#mcp.apply(
+                            ConnectorMcpCatalog.at(grant.profile.directory),
+                            request,
+                            signal,
+                        );
+                    },
+                )) ?? denied
+            );
+        } catch {
+            return { ...denied, error: McpFailure.Storage };
+        }
+    }
+
+    static #requireDevice(identity: ConnectorClientIdentity, expected: DesktopEnrollment): void {
+        if (
+            identity.settings.enrollmentId !== expected.enrollmentId ||
+            identity.settings.environmentId !== expected.environmentId ||
+            identity.publicKey !== expected.publicKey
+        ) {
+            throw new Error('Device changed during review');
+        }
+    }
+
     /** Recheck the device after joining the runtime. No preferences or stale IPC can approve another enrollment. */
     public async access(review: DesktopEnable | null, signal: AbortSignal): Promise<void> {
         const expected: DesktopEnrollment | null = this.#device;
@@ -140,13 +214,7 @@ export class ConnectorDesktopSettings {
                     ConnectorDirectoryPurpose.Runtime,
                 );
                 await ConnectorLogout.requireActive(owner.directory);
-                if (
-                    identity.settings.enrollmentId !== expected.enrollmentId ||
-                    identity.settings.environmentId !== expected.environmentId ||
-                    identity.publicKey !== expected.publicKey
-                ) {
-                    throw new Error('Device changed during review');
-                }
+                ConnectorDesktopSettings.#requireDevice(identity, expected);
                 if (review === null) {
                     const grant: ConnectorHostLocalGrant | null =
                         await ConnectorHostGrant.read(identity);
