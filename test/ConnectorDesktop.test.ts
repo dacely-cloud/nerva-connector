@@ -13,8 +13,24 @@ import { type DesktopStatus } from '../src/desktop/ConnectorDesktopProtocol.js';
 import { ConnectorDesktop } from '../src/desktop/ConnectorDesktop.js';
 import { desktopCommand, type DesktopCommand } from '../src/desktop/ConnectorDesktopProtocol.js';
 import { HostMcpWireLines } from '../src/host/HostMcpWireLines.js';
+import { ConnectorClientHost } from '../src/runtime/ConnectorClientHost.js';
+import { ConnectorPairState } from '../src/runtime/ConnectorPairState.js';
+import {
+    ConnectorStartupStage,
+    type ConnectorStartupObserver,
+} from '../src/runtime/ConnectorStartup.js';
 import { ConnectorClientConnection } from '../src/runtime/ConnectorClientConnection.js';
-import type { ConnectorClientSettings } from '../src/runtime/ConnectorClientSettings.js';
+import { ConnectorEnrollmentPhase } from 'nerva-connector-protocol/protocol/ConnectorEnrollment.js';
+import {
+    ConnectorLinkFailure,
+    ConnectorLinkPhase,
+} from 'nerva-connector-protocol/protocol/ConnectorLink.js';
+import {
+    ConnectorFrameKind,
+    type ConnectorLinkPollFrame,
+    type ConnectorLinkStartFrame,
+    type ConnectorLinkStatusFrame,
+} from '../src/protocol/ConnectorTransport.js';
 import { ConnectorClientState } from '../src/runtime/ConnectorClientState.js';
 import { ConnectorCloudConfiguration } from '../src/runtime/ConnectorCloudConfiguration.js';
 import { ConnectorDarwinStateBusyError } from '../src/runtime/ConnectorDarwinStateLock.js';
@@ -23,7 +39,7 @@ import {
     ConnectorPrivateDirectory,
 } from '../src/runtime/ConnectorPrivateDirectory.js';
 import { WindowsStateError, WindowsStateFailure } from '../src/windows/WindowsStateProtocol.js';
-import { ConnectorDeviceKey } from '../src/runtime/ConnectorDeviceKey.js';
+import { ConnectorPairTransport } from '../src/runtime/ConnectorPairTransport.js';
 import { ConnectorDisconnect } from '../src/runtime/ConnectorDisconnect.js';
 import {
     ConnectorPairClient,
@@ -31,10 +47,6 @@ import {
     ConnectorPairIntent,
     type ConnectorPairEvent,
 } from '../src/runtime/ConnectorPairClient.js';
-import {
-    ConnectorPairConfiguration,
-    type ConnectorPairIdentity,
-} from '../src/runtime/ConnectorPairConfiguration.js';
 import { ConnectorSetupStore } from '../src/runtime/ConnectorSetupStore.js';
 import { ConnectorUnpairTransport } from '../src/runtime/ConnectorUnpairTransport.js';
 import { HomeScratch } from './support/HomeScratch.js';
@@ -235,37 +247,151 @@ it('exposes only the temporary code, preserves terminal pairing states, and join
     expect(joined).toBe(true);
 });
 
-/** Substitute a cloud response, keeping real key generation, runtime ownership, signing and verification. */
-async function approve(
-    file: string,
-    _signal: AbortSignal,
-    observe: (event: ConnectorPairEvent) => void,
-): Promise<void> {
-    const pairing: ConnectorPairIdentity = await ConnectorPairConfiguration.load(file);
-    const directory: string = pairing.settings.stateDirectory;
-    const privateKeyFile: string = join(directory, 'device-key.json');
-    const configurationFile: string = join(directory, 'device.json');
-    const publicKey: string = await ConnectorDeviceKey.initialize(privateKeyFile);
-    const settings: ConnectorClientSettings = {
-        authorityId: pairing.settings.authorityId,
-        authorityPublicKeyFile: pairing.settings.authorityPublicKeyFile,
-        environmentId: 'desktop',
-        enrollmentId: 'conn_' + 'a'.repeat(64),
-        slot: 0,
-        endpoints: pairing.settings.endpoints,
-        privateKeyFile,
-        serverCaFile: null,
-        files: null,
-        execution: null,
-    };
-    await writeFile(configurationFile, JSON.stringify(settings), { mode: 0o600 });
-    observe({
-        state: ConnectorPairEventKind.Paired,
-        configurationFile,
-        publicKey,
-        enrollmentId: settings.enrollmentId,
+/** Simulate a verified transport reply only. Key generation, state persistence and restart checks are real. */
+function approve(
+    frame: ConnectorLinkPollFrame | ConnectorLinkStartFrame,
+): Promise<ConnectorLinkStatusFrame> {
+    if (frame.kind !== ConnectorFrameKind.LinkPoll) {
+        throw new Error('Unexpected new pairing request');
+    }
+    const now: bigint = BigInt(Date.now());
+    const expiresAtMs: bigint = now + 60000n;
+    return Promise.resolve({
+        kind: ConnectorFrameKind.LinkStatus,
+        receipt: {
+            authorityId: frame.proof.authorityId,
+            issuedAtMs: now,
+            expiresAtMs,
+            signature: 'sensitive',
+        },
+        status: {
+            linkId: 'b'.repeat(64),
+            publicKey: frame.proof.publicKey,
+            phase: ConnectorLinkPhase.Approved,
+            expiresAtMs,
+            pollIntervalMs: 2000,
+            enrollment: {
+                id: 'conn_' + 'a'.repeat(64),
+                environmentId: 'desktop',
+                name: 'Studio',
+                phase: ConnectorEnrollmentPhase.EnrolledOffline,
+                revision: 1n,
+                issuedAtMs: now,
+                expiresAtMs,
+                enrolledAtMs: now,
+                revokedAtMs: null,
+            },
+        },
     });
 }
+
+async function connected(
+    this: ConnectorClientConnection,
+    _endpoint: string,
+    signal: AbortSignal,
+): Promise<ConnectorDisconnect> {
+    this.observe(ConnectorClientState.Authenticated);
+    await once(signal, 'abort');
+    return ConnectorDisconnect.Closed;
+}
+
+it('keeps the same signed device across desktop restarts and distinguishes damaged history from a rejected request', async (): Promise<void> => {
+    await using fixture: DesktopFixture = new DesktopFixture(
+        await HomeScratch.create('desktop-restart'),
+    );
+    await fixture.next();
+    fixture.send({ action: 'setup', name: 'Studio', folder: fixture.folder });
+    await fixture.next();
+    const exchange: MockInstance<typeof ConnectorPairTransport.prototype.exchange> = vi
+        .spyOn(ConnectorPairTransport.prototype, 'exchange')
+        .mockImplementation(approve);
+    vi.spyOn(ConnectorClientConnection.prototype, 'run').mockImplementation(connected);
+    vi.spyOn(ConnectorPairState.prototype, 'publishConfiguration').mockRejectedValueOnce(
+        new Error('sensitive storage failure'),
+    );
+    fixture.send({ action: 'connect' });
+    expect((await fixture.settled())['error']).toContain('save or verify');
+    fixture.send({ action: 'connect' });
+    await fixture.online();
+    fixture.input.end();
+    await fixture.task;
+    const state: string = join(fixture.directory, 'state');
+    const history: string = join(state, 'pairing-state');
+    const saved: Buffer = await readFile(history);
+    await using restarted: DesktopFixture = new DesktopFixture(fixture.root);
+    expect(await restarted.next()).toMatchObject({
+        state: 'paused',
+        environmentId: 'desktop',
+        error: null,
+    });
+    vi.spyOn(ConnectorClientHost, 'load').mockRejectedValueOnce(new Error('sensitive task folder'));
+    restarted.send({ action: 'connect' });
+    expect((await restarted.settled())['error']).toContain('computer access');
+    restarted.send({ action: 'connect' });
+    await restarted.online();
+    restarted.send({ action: 'pause' });
+    await restarted.next();
+    expect(await readFile(history)).toEqual(saved);
+    exchange.mockResolvedValueOnce({
+        kind: ConnectorFrameKind.LinkError,
+        failure: ConnectorLinkFailure.Conflict,
+        retryAfterMs: 0,
+    });
+    restarted.send({ action: 'connect' });
+    expect((await restarted.settled())['error']).toContain('conflict');
+    await writeFile(history, 'sensitive');
+    restarted.send({ action: 'connect' });
+    expect((await restarted.settled())['error']).toContain('pairing history');
+    expect(await readFile(history, 'utf8')).toBe('sensitive');
+    expect(exchange).toHaveBeenCalledTimes(5);
+});
+
+it('keeps local, Windows and service failures distinct without exposing the original exception', async (): Promise<void> => {
+    await using fixture: DesktopFixture = new DesktopFixture(
+        await HomeScratch.create('desktop-startup'),
+    );
+    await fixture.next();
+    fixture.send({ action: 'setup', name: 'Studio', folder: fixture.folder });
+    await fixture.next();
+    const pairing: MockInstance<typeof ConnectorPairClient.run> = vi.spyOn(
+        ConnectorPairClient,
+        'run',
+    );
+    for (const [stage, expected] of [
+        [ConnectorStartupStage.Identity, 'device identity'],
+        [ConnectorStartupStage.Verification, 'signed pairing response'],
+        [ConnectorStartupStage.Approval, 'waiting for approval'],
+        [ConnectorStartupStage.Dns, 'network connection'],
+        [ConnectorStartupStage.Tls, 'secure connection'],
+    ] as const) {
+        pairing.mockImplementationOnce(
+            (
+                _file: string,
+                _signal: AbortSignal,
+                _observe: (event: ConnectorPairEvent) => void,
+                _intent?: ConnectorPairIntent,
+                progress?: ConnectorStartupObserver,
+            ): Promise<void> => {
+                progress?.({ stage });
+                return Promise.reject(new Error('sensitive'));
+            },
+        );
+        fixture.send({ action: 'connect' });
+        expect((await fixture.settled())['error']).toContain(expected);
+    }
+    for (const [failure, expected] of [
+        [WindowsStateFailure.Untrusted, 'permissions'],
+        [WindowsStateFailure.Stopped, 'storage helper'],
+        [WindowsStateFailure.HelperUntrusted, 'Repair'],
+        [WindowsStateFailure.Migration, 'older Connector'],
+    ] as const) {
+        const error: WindowsStateError = new WindowsStateError(failure);
+        error.message = 'sensitive';
+        pairing.mockRejectedValueOnce(error);
+        fixture.send({ action: 'connect' });
+        expect((await fixture.settled())['error']).toContain(expected);
+    }
+});
 
 it('reports local setup failure before pairing without disclosing private paths', async (): Promise<void> => {
     await using fixture: DesktopFixture = new DesktopFixture(
@@ -295,9 +421,11 @@ it('reports a real duplicate runtime owner without disclosing the lock or mistak
     fixture.send({ action: 'setup', name: 'Studio', folder: fixture.folder });
     await fixture.next();
     await ConnectorCloudConfiguration.prepare(fixture.directory, fixture.stop.signal);
-    const pairing: MockInstance<typeof ConnectorPairClient.run> = vi
-        .spyOn(ConnectorPairClient, 'run')
-        .mockImplementation(approve);
+    vi.spyOn(ConnectorPairTransport.prototype, 'exchange').mockImplementation(approve);
+    const pairing: MockInstance<typeof ConnectorPairClient.run> = vi.spyOn(
+        ConnectorPairClient,
+        'run',
+    );
     const socket: MockInstance<typeof ConnectorClientConnection.prototype.run> = vi
         .spyOn(ConnectorClientConnection.prototype, 'run')
         .mockRejectedValue(new Error('sensitive'));
@@ -345,16 +473,8 @@ it('checks consent binding, joins the runtime before signed grant changes, revok
     await using fixture: DesktopFixture = new DesktopFixture(
         await HomeScratch.create('desktop-access'),
     );
-    vi.spyOn(ConnectorPairClient, 'run').mockImplementation(approve);
-    vi.spyOn(ConnectorClientConnection.prototype, 'run').mockImplementation(async function (
-        this: ConnectorClientConnection,
-        _endpoint: string,
-        signal: AbortSignal,
-    ): Promise<ConnectorDisconnect> {
-        this.observe(ConnectorClientState.Authenticated);
-        await once(signal, 'abort');
-        return ConnectorDisconnect.Closed;
-    });
+    vi.spyOn(ConnectorPairTransport.prototype, 'exchange').mockImplementation(approve);
+    vi.spyOn(ConnectorClientConnection.prototype, 'run').mockImplementation(connected);
     vi.spyOn(ConnectorUnpairTransport, 'run').mockResolvedValue(undefined);
     await fixture.next();
     fixture.send({ action: 'setup', name: 'Studio', folder: fixture.folder });

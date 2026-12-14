@@ -149,6 +149,9 @@ export class ConnectorClient implements AsyncDisposable {
                 execution.bindJointAdmission(workspaces);
             }
         }
+        if (desktop !== undefined) {
+            progress?.({ stage: ConnectorStartupStage.LocalSecurity });
+        }
         const host: ConnectorClientHost | null = await ConnectorClientHost.load(
             identity,
             null,

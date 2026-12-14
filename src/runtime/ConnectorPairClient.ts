@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { ConnectorLinkCodec } from 'nerva-connector-protocol/protocol/ConnectorLinkCodec.js';
 import {
     ConnectorLinkPhase,
+    type ConnectorLinkFailure,
     ConnectorLinkLimits,
     type ConnectorLinkProof,
     type ConnectorLinkStart,
@@ -75,6 +76,16 @@ export interface ConnectorPairCompleted {
 /** A fixed event union is suitable for terminal display or installer UI forwarding. */
 export type ConnectorPairEvent =
     ConnectorPairWaiting | ConnectorPairProgress | ConnectorPairCompleted;
+
+/** An error frame is advisory only. It cannot revoke a device or authorize renewal of a pending code. */
+export class ConnectorPairRejected extends Error {
+    public constructor(public readonly failure: ConnectorLinkFailure) {
+        super('Connector pairing authorization rejected');
+    }
+}
+
+/** A verified account response could not be reconciled with the signed local enrollment. */
+export class ConnectorPairBindingError extends Error {}
 
 /** Device-code orchestration keeps the same key, nonce and approval binding across network and process loss. */
 export class ConnectorPairClient {
@@ -180,6 +191,7 @@ export class ConnectorPairClient {
                         'A registered connector cannot be rejected as a pending request',
                     );
                 }
+                progress?.({ stage: ConnectorStartupStage.Saving });
                 await state.write({ ...state.snapshot, phase: ConnectorPairPhase.Denied });
                 observe({ state: ConnectorPairEventKind.Denied });
                 throw new Error('Connector pairing was rejected');
@@ -198,8 +210,9 @@ export class ConnectorPairClient {
                     (state.snapshot.enrollmentId !== null &&
                         state.snapshot.enrollmentId !== enrollmentId)
                 ) {
-                    throw new Error('Connector account binding changed');
+                    throw new ConnectorPairBindingError('Connector account binding changed');
                 }
+                progress?.({ stage: ConnectorStartupStage.Saving });
                 if (status.phase === ConnectorLinkPhase.Revoked) {
                     await state.write({
                         ...state.snapshot,
@@ -221,7 +234,6 @@ export class ConnectorPairClient {
                         environmentId,
                     });
                 }
-                progress?.({ stage: ConnectorStartupStage.Saving });
                 await this.#configure(state, configuration, identity, keyFile);
                 observe({
                     state: ConnectorPairEventKind.Paired,
@@ -232,12 +244,15 @@ export class ConnectorPairClient {
                 return;
             }
             if (state.snapshot.enrollmentId !== null) {
-                throw new Error('Registered connector authority is unavailable');
+                throw new ConnectorPairBindingError(
+                    'Registered connector authority is unavailable',
+                );
             }
             if (
                 status.phase === ConnectorLinkPhase.Expired ||
                 (status.phase === ConnectorLinkPhase.Unregistered && state.snapshot.issued !== null)
             ) {
+                progress?.({ stage: ConnectorStartupStage.Saving });
                 await state.write({ ...state.snapshot, phase: ConnectorPairPhase.Expired });
                 if (intent === ConnectorPairIntent.RenewExpired && !renewed) {
                     await state.renewExpired(status);
@@ -269,6 +284,7 @@ export class ConnectorPairClient {
                 if (started.kind !== ConnectorFrameKind.LinkIssued) {
                     throw new Error('Unexpected pairing initiation response');
                 }
+                progress?.({ stage: ConnectorStartupStage.Saving });
                 await state.write({ ...state.snapshot, issued: started.issued });
             }
             const issued: typeof state.snapshot.issued = state.snapshot.issued;
@@ -346,7 +362,7 @@ export class ConnectorPairClient {
         progress?: ConnectorStartupObserver,
     ): Promise<void> {
         if (reply.retryAfterMs === 0) {
-            throw new Error('Connector pairing authorization rejected');
+            throw new ConnectorPairRejected(reply.failure);
         }
         observe({ state: ConnectorPairEventKind.Reconnecting });
         progress?.({ stage: ConnectorStartupStage.Retry, retryAfterMs: reply.retryAfterMs });
