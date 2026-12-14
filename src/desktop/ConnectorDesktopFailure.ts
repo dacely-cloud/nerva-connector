@@ -3,6 +3,7 @@
 
 import { desktopDetails } from './ConnectorDesktopDetails.js';
 import { ConnectorLinkFailure } from 'nerva-connector-protocol/protocol/ConnectorLink.js';
+import { ConnectorInstallationConflict } from '../runtime/ConnectorCloudConfiguration.js';
 import { ConnectorHistoryMigrationError } from '../runtime/ConnectorHistoryMigration.js';
 import { ConnectorLaneFailure } from '../runtime/ConnectorLaneFailure.js';
 import { ConnectorLoggedOut } from '../runtime/ConnectorLogout.js';
@@ -56,6 +57,9 @@ function friendlyFailure(
             default:
                 return 'Windows could not access private Connector data. Check disk space and permissions for this account.';
         }
+    }
+    if (error instanceof ConnectorInstallationConflict) {
+        return 'Connector found unexpected files in its storage folder. Keep the original device files and contact support before reinstalling.';
     }
     if (error instanceof ConnectorHistoryMigrationError) {
         return 'Connector could not verify the saved history migration. Preserve the original files and contact support.';

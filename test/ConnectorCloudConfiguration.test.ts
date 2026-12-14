@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { readFile, readdir, rm, writeFile, mkdir, lstat } from 'node:fs/promises';
+import { link, readFile, readdir, rm, writeFile, mkdir, lstat, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { ConnectorCloudConfiguration } from '../src/runtime/ConnectorCloudConfiguration.js';
@@ -104,6 +104,47 @@ it('substituting either public identity or deployment settings fails without rep
     ).rejects.toThrow('configuration changed');
     expect(await readFile(path, 'utf8')).toBe(changedConfiguration);
     expect(await readFile(keyFile)).toEqual(original);
+});
+
+it('allows only regular file manager metadata in an otherwise unused state folder', async (): Promise<void> => {
+    await using fixture: CloudFixture = await CloudFixture.create();
+    const state: string = join(fixture.directory, 'state');
+    await mkdir(state, { mode: 0o700 });
+    const metadata: string = join(state, '.DS_Store');
+    await writeFile(metadata, 'folder view');
+    const unexpected: string = join(state, 'manifest.json');
+    await writeFile(unexpected, 'unknown history');
+    await expect(
+        ConnectorCloudConfiguration.prepare(fixture.directory, AbortSignal.timeout(5000)),
+    ).rejects.toThrow('original pairing configuration');
+    await rm(unexpected);
+    expect(
+        await ConnectorCloudConfiguration.prepare(fixture.directory, AbortSignal.timeout(5000)),
+    ).toBe(join(fixture.directory, 'pairing.json'));
+    expect(await readFile(metadata, 'utf8')).toBe('folder view');
+});
+
+it('rejects links and directories with legacy desktop or file manager names', async (): Promise<void> => {
+    await using fixture: CloudFixture = await CloudFixture.create();
+    const directory: string = fixture.directory;
+    const target: string = join(directory, 'authority-public.json.partial');
+    await writeFile(target, 'unchanged', { mode: 0o600 });
+    const leaf: string = join(directory, 'manifest.json');
+    await symlink(target, leaf);
+    await expect(
+        ConnectorCloudConfiguration.prepare(directory, AbortSignal.timeout(5000)),
+    ).rejects.toThrow('unrecognized');
+    await rm(leaf);
+    await link(target, leaf);
+    await expect(
+        ConnectorCloudConfiguration.prepare(directory, AbortSignal.timeout(5000)),
+    ).rejects.toThrow('unrecognized');
+    await rm(leaf);
+    await mkdir(join(directory, 'desktop.ini'));
+    await expect(
+        ConnectorCloudConfiguration.prepare(directory, AbortSignal.timeout(5000)),
+    ).rejects.toThrow('unrecognized');
+    expect(await readFile(target, 'utf8')).toBe('unchanged');
 });
 
 it('an incomplete signed installation cannot become a fresh cloud enrollment', async (): Promise<void> => {

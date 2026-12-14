@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { lstat, readFile, readdir, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -38,6 +39,7 @@ import {
     ConnectorDirectoryPurpose,
     ConnectorPrivateDirectory,
 } from '../src/runtime/ConnectorPrivateDirectory.js';
+import { WindowsStateOwner } from '../src/windows/WindowsStateOwner.js';
 import { WindowsStateError, WindowsStateFailure } from '../src/windows/WindowsStateProtocol.js';
 import { ConnectorPairTransport } from '../src/runtime/ConnectorPairTransport.js';
 import { ConnectorDisconnect } from '../src/runtime/ConnectorDisconnect.js';
@@ -70,8 +72,11 @@ class DesktopFixture implements AsyncDisposable {
         65536,
     );
 
-    public constructor(public readonly root: string) {
-        this.directory = join(root, 'connector');
+    public constructor(
+        public readonly root: string,
+        directory: string = join(root, 'connector'),
+    ) {
+        this.directory = directory;
         this.folder = join(root, 'My tasks 🎵');
         this.task = ConnectorDesktop.run(this.input, this.output, this.stop.signal, this.directory);
     }
@@ -294,6 +299,92 @@ async function connected(
     await once(signal, 'abort');
     return ConnectorDisconnect.Closed;
 }
+
+it('desktop storage survives mixed legacy payloads and file manager metadata across reconnects', async (): Promise<void> => {
+    const windows: boolean = process.platform === 'win32';
+    const directory: string | undefined = windows
+        ? join(
+              await ConnectorCloudConfiguration.defaultDirectory(),
+              'qualification-' + randomUUID(),
+          )
+        : undefined;
+    try {
+        await using fixture: DesktopFixture = new DesktopFixture(
+            await HomeScratch.create('desktop-upgrade'),
+            directory,
+        );
+        await fixture.next();
+        fixture.send({ action: 'setup', name: 'Studio', folder: fixture.folder });
+        expect((await fixture.next())['error']).toBeNull();
+        const leftovers: readonly string[] = [
+            'node.exe',
+            'nerva-connector-host.exe',
+            'nerva-connector-state.exe',
+            'nerva-connector.mjs',
+            'nerva-connector-host-worker.mjs',
+            'NODE-LICENSE.txt',
+            'THIRD-PARTY-NOTICES.txt',
+            'manifest.json',
+            'Desktop.ini',
+            'Thumbs.db',
+            '.DS_Store',
+            '.directory',
+        ];
+        for (const name of leftovers) {
+            await writeFile(join(fixture.directory, name), 'untouched', { flag: 'wx' });
+        }
+        vi.spyOn(ConnectorPairTransport.prototype, 'exchange').mockImplementation(approve);
+        vi.spyOn(ConnectorClientConnection.prototype, 'run').mockImplementation(connected);
+        fixture.send({ action: 'connect' });
+        expect(await fixture.settled()).toMatchObject({
+            state: 'online',
+            enabled: false,
+            error: null,
+        });
+        fixture.send({ action: 'pause' });
+        await fixture.next();
+        const history: string = join(fixture.directory, 'state', 'pairing-state');
+        const saved: Buffer = await readFile(history);
+        await unlink(join(fixture.directory, 'node.exe'));
+        fixture.send({ action: 'connect' });
+        await fixture.online();
+        fixture.send({ action: 'pause' });
+        await fixture.next();
+        expect(await readFile(history)).toEqual(saved);
+        for (const name of leftovers.slice(1)) {
+            expect(await readFile(join(fixture.directory, name), 'utf8')).toBe('untouched');
+        }
+    } finally {
+        if (directory !== undefined) {
+            await WindowsStateOwner.close();
+            await rm(directory, { recursive: true, force: true });
+        }
+    }
+});
+
+it('desktop reports unexpected installation contents without blaming permissions or exposing file names', async (): Promise<void> => {
+    await using fixture: DesktopFixture = new DesktopFixture(
+        await HomeScratch.create('desktop-unrecognized'),
+    );
+    await fixture.next();
+    fixture.send({ action: 'setup', name: 'Studio', folder: fixture.folder });
+    await fixture.next();
+    const path: string = join(fixture.directory, 'sensitive.unknown');
+    await writeFile(path, 'preserve');
+    const pairing: MockInstance<typeof ConnectorPairClient.run> = vi.spyOn(
+        ConnectorPairClient,
+        'run',
+    );
+    fixture.send({ action: 'connect' });
+    const failed: Snapshot = await fixture.settled();
+    expect(failed['state']).toBe('error');
+    expect(failed['error']).toContain('unrecognized');
+    expect(failed['error']).not.toContain('permissions');
+    expect(failed['error']).not.toContain(fixture.directory);
+    expect(pairing).not.toHaveBeenCalled();
+    expect(await readFile(path, 'utf8')).toBe('preserve');
+    expect((await readdir(fixture.directory)).sort()).toEqual(['preferences', 'sensitive.unknown']);
+});
 
 it('keeps the same signed device across desktop restarts and distinguishes damaged history from a rejected request', async (): Promise<void> => {
     await using fixture: DesktopFixture = new DesktopFixture(

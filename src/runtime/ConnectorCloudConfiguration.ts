@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import type { BigIntStats } from 'node:fs';
+import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ConnectorSetupStore } from './ConnectorSetupStore.js';
 import { ConnectorLogout } from './ConnectorLogout.js';
@@ -32,6 +34,56 @@ import {
 } from './ConnectorPrivateDirectory.js';
 import { ConnectorCommandName } from '../install/ConnectorCommandName.js';
 
+const cloudEntries: ReadonlySet<string> = new Set([
+    'authority-public.json',
+    'authority-public.json.partial',
+    'pairing.json',
+    'pairing.json.partial',
+    'state',
+    'preferences',
+]);
+
+// Desktop 0.1.0 installed these files directly in the Windows Known Folder used for
+// device state. The installer preserves mixed and partial trees during upgrades.
+const legacyDesktopFiles: ReadonlySet<string> = new Set([
+    'node.exe',
+    'nerva-connector-host.exe',
+    'nerva-connector-state.exe',
+    'nerva-connector.mjs',
+    'nerva-connector-host-worker.mjs',
+    'node-license.txt',
+    'third-party-notices.txt',
+    'manifest.json',
+]);
+
+const folderMetadata: ReadonlySet<string> = new Set([
+    'desktop.ini',
+    'thumbs.db',
+    '.ds_store',
+    '.directory',
+]);
+
+/** These names never supply installation data. Do not read, launch, remove or follow them. */
+async function incidentalFile(
+    directory: string,
+    name: string,
+    installation: boolean,
+): Promise<boolean> {
+    const leaf: string = name.toLowerCase();
+    if (!folderMetadata.has(leaf) && !(installation && legacyDesktopFiles.has(leaf))) {
+        return false;
+    }
+    const status: BigIntStats = await lstat(join(directory, name), { bigint: true });
+    return status.isFile() && status.nlink === 1n;
+}
+
+/** A conflicting installation must be preserved for explicit recovery. */
+export class ConnectorInstallationConflict extends Error {
+    public constructor() {
+        super('Existing connector installation is incomplete or unrecognized');
+    }
+}
+
 /** Source and standalone app startup install public cloud settings without borrowing any controller credential. */
 export class ConnectorCloudConfiguration {
     /** Windows uses its verified Known Folder; an existing identity at the former failed setup location is never abandoned. */
@@ -58,21 +110,14 @@ export class ConnectorCloudConfiguration {
         if (await owner.exists('ready.json')) {
             return (await ConnectorInstallation.read(directory, signal)).pairingFile;
         }
-        const allowed: ReadonlySet<string> = new Set([
-            'authority-public.json',
-            'authority-public.json.partial',
-            'pairing.json',
-            'pairing.json.partial',
-            'state',
-            'preferences',
-        ]);
-        if (
-            (await owner.list()).some(
-                (name: string): boolean =>
-                    !allowed.has(name) && !/^identity-[a-f0-9]{64}$/u.test(name),
-            )
-        ) {
-            throw new Error('Existing connector installation is incomplete or unrecognized');
+        for (const name of await owner.list()) {
+            if (
+                !cloudEntries.has(name) &&
+                !/^identity-[a-f0-9]{64}$/u.test(name) &&
+                !(await incidentalFile(directory, name, true))
+            ) {
+                throw new ConnectorInstallationConflict();
+            }
         }
         const paired: boolean = await owner.exists('pairing.json');
         const authorityExists: boolean = await owner.exists('authority-public.json');
@@ -82,10 +127,12 @@ export class ConnectorCloudConfiguration {
         const stateDirectory: string = join(directory, 'state');
         if (!paired) {
             await ProtectedFiles.createDirectory(stateDirectory);
-            if ((await ProtectedFiles.listDirectory(stateDirectory)).length !== 0) {
-                throw new Error(
-                    'Existing device history requires its original pairing configuration',
-                );
+            for (const name of await ProtectedFiles.listDirectory(stateDirectory)) {
+                if (!(await incidentalFile(stateDirectory, name, false))) {
+                    throw new Error(
+                        'Existing device history requires its original pairing configuration',
+                    );
+                }
             }
         }
         if (authorityExists) {

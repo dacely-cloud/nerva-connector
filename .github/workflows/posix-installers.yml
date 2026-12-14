@@ -62,6 +62,8 @@ jobs:
                   cargo --version
             - run: npm ci --ignore-scripts --no-audit --no-fund
             - run: npm run typecheck && npm run lint
+            - name: Exercise desktop storage after an upgrade and reconnect
+              run: npx vitest run test/ConnectorDesktop.test.ts -t "desktop storage survives" --testTimeout=30000
             - name: Build only the native helpers into one reusable target
               run: |
                   mkdir -p "$CARGO_TARGET_DIR"
