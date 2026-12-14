@@ -133,8 +133,20 @@ export interface WindowsStateResponse {
     readonly dataBase64: string | null;
     readonly error: WindowsStateFailure | null;
     readonly diagnostic?: WindowsStateDiagnostic;
+    readonly systemError?: string;
     readonly sizeBytes: bigint | null;
     readonly sha256: string | null;
+}
+
+/** Only native integer error literals can cross the diagnostic boundary. */
+export function isWindowsSystemError(value: unknown): value is string {
+    return (
+        typeof value === 'string' &&
+        value.length <= 19 &&
+        (/^NTSTATUS 0x[0-9A-F]{8}$/u.test(value) ||
+            (/^Win32 -?(?:0|[1-9][0-9]{0,9})$/u.test(value) &&
+                Math.abs(Number(value.slice(6))) <= 2147483648))
+    );
 }
 
 /** Error codes retain explicit missing-file handling without pretending Windows has POSIX ownership. */
@@ -146,6 +158,8 @@ export class WindowsStateError extends Error {
     public constructor(
         public readonly failure: WindowsStateFailure,
         public readonly diagnostic?: WindowsStateDiagnostic,
+        public readonly operation?: WindowsStateOperation,
+        public readonly systemError?: string,
     ) {
         super(
             failure === WindowsStateFailure.Untrusted

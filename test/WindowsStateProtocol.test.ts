@@ -35,7 +35,14 @@ it('accepts only fixed native storage diagnostics attached to permission failure
         diagnostic: 'local-app-data/unexpected-permission',
     };
     expect(WindowsStateOwner.decode(failure).diagnostic).toBe(failure.diagnostic);
+    for (const systemError of ['Win32 5', 'NTSTATUS 0xC0000022']) {
+        expect(WindowsStateOwner.decode({ ...failure, systemError }).systemError).toBe(systemError);
+    }
     for (const raw of [
+        { ...failure, systemError: 'Win32 5 secret' },
+        { ...failure, systemError: 'NTSTATUS 0xC0000022/private' },
+        { ...failure, systemError: 123 },
+        { ...empty, systemError: 'Win32 5' },
         { ...failure, diagnostic: 'C:\\Users\\someone' },
         { ...failure, diagnostic: 'local-app-data/unexpected-permission/private' },
         { ...failure, diagnostic: 'connector-state/foreign account' },

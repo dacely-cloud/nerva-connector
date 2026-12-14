@@ -6,6 +6,10 @@ import { HostMcpWireLines } from '../host/HostMcpWireLines.js';
 import { ConnectorDesktopDisplay } from './ConnectorDesktopDisplay.js';
 import { ConnectorClient } from '../runtime/ConnectorClient.js';
 import { ConnectorClientState } from '../runtime/ConnectorClientState.js';
+import { ConnectorLinkFailure } from 'nerva-connector-protocol/protocol/ConnectorLink.js';
+import { ConnectorDisconnect } from '../runtime/ConnectorDisconnect.js';
+import { ConnectorFailure } from '../cli/ConnectorFailure.js';
+import { desktopDetails } from './ConnectorDesktopDetails.js';
 import { desktopFailure } from './ConnectorDesktopFailure.js';
 import {
     ConnectorStartupStage,
@@ -101,6 +105,8 @@ export class ConnectorDesktop {
             this.#error = desktopFailure(
                 caught,
                 failure ?? 'Unable to verify the saved Connector settings and device.',
+                null,
+                'Loading saved Connector settings',
             );
         }
     }
@@ -183,7 +189,16 @@ export class ConnectorDesktop {
                 action === DesktopAction.Setup
                     ? 'Could not save settings. Choose a writable folder outside the Connector installation without symbolic links.'
                     : 'Could not change computer access. Check the saved device and try again.';
-            await this.#reload(desktopFailure(caught, fallback));
+            await this.#reload(
+                desktopFailure(
+                    caught,
+                    fallback,
+                    null,
+                    action === DesktopAction.Setup
+                        ? 'Saving Connector settings'
+                        : 'Changing computer access',
+                ),
+            );
         }
         this.#display.publish();
     }
@@ -217,16 +232,60 @@ export class ConnectorDesktop {
 
     async #run(action: DesktopCommand['action'], signal: AbortSignal): Promise<void> {
         let stage: ConnectorStartupStage | null = null;
-        const progress: ConnectorStartupObserver = (event: ConnectorStartupProgress): void => {
+        let status: number | undefined;
+        let network: string = '';
+        let operation: string =
+            action === DesktopAction.Logout
+                ? 'Unlinking this computer'
+                : 'Preparing private storage';
+        const update = (event: ConnectorStartupProgress): void => {
             if (
-                event.stage !== ConnectorStartupStage.Stopped &&
-                event.stage !== ConnectorStartupStage.Closing &&
-                (event.stage !== ConnectorStartupStage.Retry ||
-                    stage === ConnectorStartupStage.Verification)
+                signal.aborted ||
+                event.stage === ConnectorStartupStage.Stopped ||
+                event.stage === ConnectorStartupStage.Closing
             ) {
-                stage = event.stage;
+                return;
             }
+            if (event.stage === ConnectorStartupStage.Retry) {
+                const reason: string =
+                    event.disconnect === undefined
+                        ? ConnectorFailure.retrying(stage, status ?? null).detail
+                        : ConnectorFailure.dropped(event.disconnect).detail;
+                const response: string =
+                    event.linkFailure !== undefined &&
+                    Object.values(ConnectorLinkFailure).includes(event.linkFailure)
+                        ? 'Link response ' + event.linkFailure
+                        : '';
+                this.#error = [
+                    desktopFailure(null, reason, stage, operation, status),
+                    event.disconnect !== undefined &&
+                    Object.values(ConnectorDisconnect).includes(event.disconnect)
+                        ? 'Connection closed (' + event.disconnect + ')'
+                        : '',
+                    response,
+                    network,
+                ]
+                    .filter(Boolean)
+                    .join('\n')
+                    .slice(0, 2000);
+                this.#display.publish();
+                return;
+            }
+            if (
+                event.stage === ConnectorStartupStage.Ready ||
+                event.stage === ConnectorStartupStage.Approval
+            ) {
+                this.#error = null;
+            }
+            status = event.httpStatus;
+            network = '';
+            stage = event.stage;
         };
+        const progress: ConnectorStartupObserver = Object.assign(update, {
+            socketFailure: (error: Error): void => {
+                network = desktopDetails(error);
+            },
+        });
         let failure: string =
             action === DesktopAction.Logout
                 ? 'Unlinking could not be confirmed. Reconnect and try again.'
@@ -240,6 +299,7 @@ export class ConnectorDesktop {
                 return;
             }
             const file: string = await this.#settings.prepare(signal);
+            operation = 'Pairing this computer';
             failure = 'Connection failed. Try connecting this computer again.';
             let runtime: ConnectorPairCompleted | null = null;
             await ConnectorPairClient.run(
@@ -248,6 +308,9 @@ export class ConnectorDesktop {
                 (event: ConnectorPairEvent): void => {
                     if (signal.aborted) {
                         return;
+                    }
+                    if (event.state !== ConnectorPairEventKind.Reconnecting) {
+                        this.#error = null;
                     }
                     switch (event.state) {
                         case ConnectorPairEventKind.Paired:
@@ -282,13 +345,17 @@ export class ConnectorDesktop {
                 throw new Error('Missing paired device');
             }
             stage = null;
+            operation = 'Starting the paired device';
             failure = 'Connector could not start the paired device. Try connecting again.';
             await this.#serve(runtime, signal, progress);
         } catch (caught: unknown) {
             if (!signal.aborted && this.#active()) {
                 this.#waiting = null;
                 this.#state = DesktopState.Error;
-                this.#error = desktopFailure(caught, failure, stage);
+                this.#error = [desktopFailure(caught, failure, stage, operation, status), network]
+                    .filter(Boolean)
+                    .join('\n')
+                    .slice(0, 2000);
                 this.#display.publish();
             }
         }
@@ -304,6 +371,9 @@ export class ConnectorDesktop {
             (state: ConnectorClientState): void => {
                 if (signal.aborted || state === ConnectorClientState.Stopped) {
                     return;
+                }
+                if (state === ConnectorClientState.Authenticated) {
+                    this.#error = null;
                 }
                 this.#state =
                     state === ConnectorClientState.Authenticated

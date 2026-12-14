@@ -13,8 +13,12 @@ export class WindowsStateExecutable {
         let artifact: WindowsStateArtifact | null;
         try {
             artifact = await WindowsStateBuild.read();
-        } catch {
-            throw new WindowsStateError(WindowsStateFailure.HelperUntrusted);
+        } catch (cause: unknown) {
+            const failure: WindowsStateError = new WindowsStateError(
+                WindowsStateFailure.HelperUntrusted,
+            );
+            failure.cause = cause;
+            throw failure;
         }
         if (artifact === null) {
             throw new WindowsStateError(WindowsStateFailure.HelperMissing);
@@ -29,10 +33,13 @@ export class WindowsStateExecutable {
         try {
             await WindowsStateArtifactFile.verify(path, artifact);
         } catch (caught: unknown) {
-            if (caught instanceof Error && 'code' in caught && caught.code === 'ENOENT') {
-                throw new WindowsStateError(WindowsStateFailure.HelperMissing);
-            }
-            throw new WindowsStateError(WindowsStateFailure.HelperUntrusted);
+            const failure: WindowsStateError = new WindowsStateError(
+                caught instanceof Error && 'code' in caught && caught.code === 'ENOENT'
+                    ? WindowsStateFailure.HelperMissing
+                    : WindowsStateFailure.HelperUntrusted,
+            );
+            failure.cause = caught;
+            throw failure;
         }
     }
 }

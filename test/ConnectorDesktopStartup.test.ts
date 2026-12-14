@@ -62,7 +62,26 @@ it.each([0, 1, 2, 3, 4, 5])(
         vi.stubGlobal('process', shell);
         await import('../src/desktop/Main.js');
         expect(shell.exitCode).toBe(code);
-        expect(shell.stdout.readableLength).toBe(0);
+        if (code === 4 || code === 5) {
+            const output: unknown = shell.stdout.read();
+            if (!Buffer.isBuffer(output)) {
+                throw new Error('Missing initial failure snapshot');
+            }
+            const snapshot: unknown = JSON.parse(output.toString('utf8'));
+            expect(snapshot).toMatchObject({
+                state: 'error',
+                name: '',
+                folder: '',
+                enabled: false,
+                environmentId: null,
+                code: null,
+                expiresAtMs: null,
+                activity: [],
+            });
+            expect(output.toString('utf8')).toContain(code === 4 ? 'helper-missing' : 'busy');
+        } else {
+            expect(shell.stdout.readableLength).toBe(0);
+        }
         expect(shell.stderr.readableLength).toBe(0);
         expect(run).toHaveBeenCalledTimes(code <= 1 ? 1 : 0);
     },

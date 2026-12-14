@@ -45,6 +45,10 @@ export class ConnectorSocket extends EventEmitter<ConnectorSocketEvents> {
         'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
         'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
     ]);
+    /** Only finite network codes may be repeated verbatim in desktop diagnostics. */
+    public static knownNetworkCode(code: string): boolean {
+        return ConnectorSocket.#knownNetworkCodes.has(code);
+    }
     readonly #socket: WebSocket;
     readonly #dispatcher: NativeSocketDispatcher;
     readonly #maximumPayload: number;
@@ -109,6 +113,7 @@ export class ConnectorSocket extends EventEmitter<ConnectorSocketEvents> {
         });
         candidate.addEventListener('error', (): void => {
             const failure: Error = this.#failure();
+            options.progress?.socketFailure?.(this.#dispatcher.reason ?? failure);
             this.#dispatcher.abort();
             this.emit('error', failure);
         });

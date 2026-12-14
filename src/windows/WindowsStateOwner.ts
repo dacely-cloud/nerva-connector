@@ -11,6 +11,7 @@ import { ProtectedFileLimits } from '../local/ProtectedFileLimits.js';
 import type { WindowsStateArtifactMetadata } from './WindowsStateArtifactMetadata.js';
 import {
     WindowsStateOperation,
+    isWindowsSystemError,
     WindowsStateFailure,
     WindowsStateError,
     WindowsStateScope,
@@ -23,6 +24,7 @@ import {
 
 /** A pending local operation owns its finite timer and resolver, never a copy of its private input. */
 interface WindowsStatePending {
+    readonly operation: WindowsStateOperation;
     readonly ready: PromiseWithResolvers<WindowsStateResponse>;
     readonly timer: NodeJS.Timeout;
 }
@@ -84,13 +86,13 @@ export class WindowsStateOwner {
             cwd: root,
             env: process.env,
         });
-        this.#child.once('error', (): void => this.#fail(this.#lost()));
+        this.#child.once('error', (cause: Error): void => this.#fail(this.#lost(), cause));
         this.#child.once('close', (): void => {
             this.#ended = true;
             this.#fail(this.#lost());
             this.#done.resolve(undefined);
         });
-        this.#child.stdin.on('error', (): void => this.#fail(this.#lost()));
+        this.#child.stdin.on('error', (cause: Error): void => this.#fail(this.#lost(), cause));
         this.#child.stdout.on('data', (bytes: Buffer): void => this.#receive(bytes));
         let diagnostics: number = 0;
         this.#child.stderr.on('data', (bytes: Buffer): void => {
@@ -131,7 +133,22 @@ export class WindowsStateOwner {
             }
             return await issuer.#request(operation, { ...parameters, lease: lease.token });
         }
-        const current: WindowsStateOwner = await this.#live();
+        let current: WindowsStateOwner;
+        try {
+            current = await this.#live();
+        } catch (caught: unknown) {
+            if (!(caught instanceof WindowsStateError)) {
+                throw caught;
+            }
+            const failure: WindowsStateError = new WindowsStateError(
+                caught.failure,
+                caught.diagnostic,
+                operation,
+                caught.systemError,
+            );
+            failure.cause = caught.cause;
+            throw failure;
+        }
         const response: WindowsStateResponse = await current.#request(operation, parameters);
         return response.lease === null
             ? response
@@ -302,13 +319,15 @@ export class WindowsStateOwner {
         }
         const ready: PromiseWithResolvers<WindowsStateResponse> =
             Promise.withResolvers<WindowsStateResponse>();
-        this.#pending.set(id, { ready, timer: this.#deadline(id) });
+        this.#pending.set(id, { operation, ready, timer: this.#deadline(id) });
         this.#child.stdin.write(encoded + '\n');
         const response: WindowsStateResponse = await ready.promise;
         if (!response.ok) {
             throw new WindowsStateError(
                 response.error ?? WindowsStateFailure.Invalid,
                 response.diagnostic,
+                operation,
+                response.systemError,
             );
         }
         return response;
@@ -364,6 +383,7 @@ export class WindowsStateOwner {
             'dataBase64',
             'error',
             'diagnostic',
+            'systemError',
             'sizeBytes',
             'sha256',
         ]);
@@ -402,6 +422,10 @@ export class WindowsStateOwner {
             value['diagnostic'],
             error,
         );
+        const systemError: unknown = value['systemError'];
+        if (systemError !== undefined && (error === null || !isWindowsSystemError(systemError))) {
+            throw new WindowsStateError(WindowsStateFailure.Invalid);
+        }
         const rawSize: unknown = value['sizeBytes'];
         const rawHash: unknown = value['sha256'];
         if (
@@ -438,6 +462,7 @@ export class WindowsStateOwner {
             ),
             error,
             ...(diagnostic === undefined ? {} : { diagnostic }),
+            ...(systemError === undefined ? {} : { systemError }),
             sizeBytes: typeof rawSize === 'string' ? BigInt(rawSize) : null,
             sha256: typeof rawHash === 'string' ? rawHash : null,
         };
@@ -482,7 +507,7 @@ export class WindowsStateOwner {
                 return;
             }
             if (performance.now() - due > WindowsStateOwner.#stallMs) {
-                this.#pending.set(id, { ready: pending.ready, timer: this.#deadline(id) });
+                this.#pending.set(id, { ...pending, timer: this.#deadline(id) });
                 return;
             }
             this.#fail(WindowsStateFailure.Stopped);
@@ -515,17 +540,25 @@ export class WindowsStateOwner {
         }
     }
 
-    #reject(failure: WindowsStateFailure): void {
+    #reject(failure: WindowsStateFailure, cause?: Error): void {
         for (const pending of this.#pending.values()) {
             clearTimeout(pending.timer);
-            pending.ready.reject(new WindowsStateError(failure));
+            const error: WindowsStateError = new WindowsStateError(
+                failure,
+                undefined,
+                pending.operation,
+            );
+            if (cause !== undefined) {
+                error.cause = cause;
+            }
+            pending.ready.reject(error);
         }
         this.#pending.clear();
     }
 
-    #fail(failure: WindowsStateFailure): void {
+    #fail(failure: WindowsStateFailure, cause?: Error): void {
         this.#closed = true;
-        this.#reject(failure);
+        this.#reject(failure, cause);
         this.#child.stdin.destroy();
         if (!this.#ended) {
             this.#child.kill();

@@ -67,6 +67,7 @@ public static partial class NexaConnectorStateOwner
         internal readonly string Code;
         internal readonly string Check;
         internal string Scope;
+        internal string SystemError;
 
         internal Failure(string code, string check = null)
         {
@@ -257,7 +258,7 @@ public static partial class NexaConnectorStateOwner
                         error.Check == null
                             ? null
                             : (error.Scope ?? "state-object") + "/" + error.Check;
-                    WriteReply(id, false, null, error.Code, diagnostic);
+                    WriteReply(id, false, null, error.Code, diagnostic, error.SystemError);
                 }
                 catch
                 {
@@ -508,34 +509,39 @@ public static partial class NexaConnectorStateOwner
     private static Failure LastError()
     {
         int code = Marshal.GetLastWin32Error();
-        if (code == 5)
-        {
-            return new Failure("untrusted", "access-denied");
-        }
         return new Failure(
-            code == 2 || code == 3 ? "not-found"
-            : code == 32 || code == 33 ? "busy"
-            : code == 80 || code == 183 ? "exists"
-            : "io"
-        );
+            code == 5 ? "untrusted"
+                : code == 2 || code == 3 ? "not-found"
+                : code == 32 || code == 33 ? "busy"
+                : code == 80 || code == 183 ? "exists"
+                : "io",
+            code == 5 ? "access-denied" : null
+        )
+        {
+            SystemError =
+                "Win32 " + code.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        };
     }
 
     private static Failure Status(int status)
     {
-        if (status == unchecked((int)0xC0000022))
-        {
-            return new Failure("untrusted", "access-denied");
-        }
-        if (status == unchecked((int)0xC000050B) || status == unchecked((int)0xC0000279))
-        {
-            return new Failure("untrusted", "reparse-point");
-        }
+        string check =
+            status == unchecked((int)0xC0000022) ? "access-denied"
+            : status == unchecked((int)0xC000050B) || status == unchecked((int)0xC0000279)
+                ? "reparse-point"
+            : null;
         return new Failure(
-            status == unchecked((int)0xC0000034) || status == unchecked((int)0xC000003A)
-                ? "not-found"
-            : status == unchecked((int)0xC0000035) ? "exists"
-            : status == unchecked((int)0xC0000043) || status == unchecked((int)0xC0000054) ? "busy"
-            : "io"
-        );
+            check != null ? "untrusted"
+                : status == unchecked((int)0xC0000034) || status == unchecked((int)0xC000003A)
+                    ? "not-found"
+                : status == unchecked((int)0xC0000035) ? "exists"
+                : status == unchecked((int)0xC0000043) || status == unchecked((int)0xC0000054)
+                    ? "busy"
+                : "io",
+            check
+        )
+        {
+            SystemError = "NTSTATUS 0x" + status.ToString("X8"),
+        };
     }
 }

@@ -8,6 +8,8 @@ import {
 import { ConnectorCloudConfiguration } from '../runtime/ConnectorCloudConfiguration.js';
 import { ConnectorPrivateDirectory } from '../runtime/ConnectorPrivateDirectory.js';
 import { WindowsStateOwner } from '../windows/WindowsStateOwner.js';
+import { desktopFailure } from './ConnectorDesktopFailure.js';
+import { DesktopState, type DesktopSnapshot } from './ConnectorDesktopProtocol.js';
 import { ConnectorDesktop } from './ConnectorDesktop.js';
 
 /** Fixed codes let the native shell explain a failure before the first snapshot without reading diagnostics. */
@@ -35,6 +37,28 @@ async function start(signal: AbortSignal): Promise<void> {
     try {
         directory = await ConnectorCloudConfiguration.defaultDirectory();
     } catch (caught: unknown) {
+        const snapshot: DesktopSnapshot = {
+            state: DesktopState.Error,
+            name: '',
+            folder: '',
+            activity: [],
+            enabled: false,
+            environmentId: null,
+            code: null,
+            expiresAtMs: null,
+            error: desktopFailure(
+                caught,
+                'Connector could not open private storage.',
+                null,
+                'Locating the Connector storage folder',
+            ),
+        };
+        if (process.stdout.writable) {
+            process.stdout.once('error', (): void => {
+                /* The shell has already closed. */
+            });
+            process.stdout.write(JSON.stringify(snapshot) + '\n');
+        }
         process.exitCode = ConnectorPrivateDirectory.isBusy(caught)
             ? DesktopExit.AlreadyRunning
             : DesktopExit.StorageUnavailable;

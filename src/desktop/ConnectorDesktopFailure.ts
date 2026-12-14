@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { desktopDetails } from './ConnectorDesktopDetails.js';
 import { ConnectorLinkFailure } from 'nerva-connector-protocol/protocol/ConnectorLink.js';
 import { ConnectorHistoryMigrationError } from '../runtime/ConnectorHistoryMigration.js';
 import { ConnectorLaneFailure } from '../runtime/ConnectorLaneFailure.js';
@@ -18,6 +19,22 @@ export function desktopFailure(
     error: unknown,
     fallback: string,
     stage: ConnectorStartupStage | null = null,
+    operation: string = 'Starting Connector',
+    status?: number,
+): string {
+    const title: string = friendlyFailure(error, fallback, stage);
+    const http: string =
+        status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599
+            ? ' · HTTP ' + String(status)
+            : '';
+    const details: string = desktopDetails(error);
+    return [title, (stage ?? operation) + http, details].filter(Boolean).join('\n').slice(0, 2000);
+}
+
+function friendlyFailure(
+    error: unknown,
+    fallback: string,
+    stage: ConnectorStartupStage | null,
 ): string {
     if (ConnectorPrivateDirectory.isBusy(error)) {
         return 'Nerva Connector is already running for this device. Close the other Connector window or stop its background service, then try again.';

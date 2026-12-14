@@ -365,7 +365,11 @@ export class ConnectorPairClient {
             throw new ConnectorPairRejected(reply.failure);
         }
         observe({ state: ConnectorPairEventKind.Reconnecting });
-        progress?.({ stage: ConnectorStartupStage.Retry, retryAfterMs: reply.retryAfterMs });
+        progress?.({
+            stage: ConnectorStartupStage.Retry,
+            retryAfterMs: reply.retryAfterMs,
+            linkFailure: reply.failure,
+        });
         await delay(reply.retryAfterMs, undefined, { signal });
     }
     static async #configure(

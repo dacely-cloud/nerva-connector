@@ -166,8 +166,10 @@ export class ConnectorPairTransport {
                 } else {
                     throw new Error('Pairing response does not match the original request');
                 }
-            } catch {
-                done.reject(new Error('Connector pairing response violates its contract'));
+            } catch (cause: unknown) {
+                done.reject(
+                    new Error('Connector pairing response violates its contract', { cause }),
+                );
             }
         });
         try {

@@ -305,7 +305,8 @@ public static partial class NexaConnectorStateOwner
         bool ok,
         Dictionary<string, object> values,
         string error,
-        string diagnostic = null
+        string diagnostic = null,
+        string systemError = null
     )
     {
         Dictionary<string, object> result = new Dictionary<string, object>
@@ -331,6 +332,10 @@ public static partial class NexaConnectorStateOwner
         if (diagnostic != null)
         {
             result["diagnostic"] = diagnostic;
+        }
+        if (systemError != null)
+        {
+            result["systemError"] = systemError;
         }
         Console.Out.WriteLine(Json.Serialize(result));
         Console.Out.Flush();

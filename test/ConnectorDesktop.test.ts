@@ -377,8 +377,20 @@ it('keeps local, Windows and service failures distinct without exposing the orig
             },
         );
         fixture.send({ action: 'connect' });
-        expect((await fixture.settled())['error']).toContain(expected);
+        const diagnostic: unknown = (await fixture.settled())['error'];
+        expect(diagnostic).toContain(expected);
+        expect(diagnostic).toContain('\n' + stage);
+        expect(diagnostic).not.toContain('sensitive');
     }
+    pairing.mockRejectedValueOnce(
+        new Error('Connector pairing response violates its contract', {
+            cause: new Error('Connector pairing authority proof rejected'),
+        }),
+    );
+    fixture.send({ action: 'connect' });
+    expect((await fixture.settled())['error']).toContain(
+        'Caused by Connector pairing authority proof rejected',
+    );
     for (const [failure, expected] of [
         [WindowsStateFailure.Untrusted, 'permissions'],
         [WindowsStateFailure.Stopped, 'storage helper'],
@@ -391,6 +403,43 @@ it('keeps local, Windows and service failures distinct without exposing the orig
         fixture.send({ action: 'connect' });
         expect((await fixture.settled())['error']).toContain(expected);
     }
+});
+
+it('preserves native HTTP status and transport causes during an automatic pairing retry', async (): Promise<void> => {
+    await using fixture: DesktopFixture = new DesktopFixture(
+        await HomeScratch.create('desktop-retry'),
+    );
+    await fixture.next();
+    fixture.send({ action: 'setup', name: 'Studio', folder: fixture.folder });
+    await fixture.next();
+    vi.spyOn(ConnectorPairClient, 'run').mockImplementationOnce(
+        async (
+            _file: string,
+            signal: AbortSignal,
+            observe: (event: ConnectorPairEvent) => void,
+            _intent?: ConnectorPairIntent,
+            progress?: ConnectorStartupObserver,
+        ): Promise<void> => {
+            progress?.({ stage: ConnectorStartupStage.Rejected, httpStatus: 429 });
+            progress?.socketFailure?.(
+                Object.assign(new Error('sensitive'), { code: 'ECONNRESET' }),
+            );
+            observe({ state: ConnectorPairEventKind.Reconnecting });
+            progress?.({
+                stage: ConnectorStartupStage.Retry,
+                linkFailure: ConnectorLinkFailure.RateLimited,
+            });
+            await once(signal, 'abort');
+        },
+    );
+    fixture.send({ action: 'connect' });
+    expect((await fixture.settled())['state']).toBe('reconnecting');
+    const message: unknown = (await fixture.next())['error'];
+    for (const detail of ['HTTP 429', 'rate-limited', 'ECONNRESET']) {
+        expect(message).toContain(detail);
+    }
+    fixture.send({ action: 'pause' });
+    expect((await fixture.next())['error']).toBeNull();
 });
 
 it('reports local setup failure before pairing without disclosing private paths', async (): Promise<void> => {
