@@ -17,6 +17,7 @@
         "build/nerva-connector-host.exe",
         "build/nerva-connector-host.json",
         "build/nerva-connector-host-worker.mjs",
+        "rust-toolchain.toml",
         "native/Cargo.toml",
         "native/Cargo.lock",
         "native/THIRD-PARTY-NOTICES.txt",

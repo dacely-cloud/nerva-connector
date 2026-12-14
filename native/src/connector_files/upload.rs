@@ -271,7 +271,7 @@ mod tests {
             binding_sha256: "b".repeat(64),
             mode: WriteMode::Create,
             size_bytes: bytes.len().to_string(),
-            sha256: format!("{:x}", Sha256::digest(bytes)),
+            sha256: base16ct::lower::encode_string(&Sha256::digest(bytes)),
         }
     }
     fn send(
@@ -335,7 +335,7 @@ mod tests {
             begin(&root, &stage, target(&bytes)),
             Ok(Output::UploadBegin { received_bytes, .. }) if received_bytes == "65536"
         ));
-        let expected_hash = format!("{:x}", Sha256::digest(&bytes[..65536]));
+        let expected_hash = base16ct::lower::encode_string(&Sha256::digest(&bytes[..65536]));
         assert!(matches!(
             status(&root, &stage, target(&bytes)),
             Ok(Output::UploadStatus { received_bytes, sha256, .. })

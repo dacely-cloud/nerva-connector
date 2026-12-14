@@ -1,37 +1,43 @@
 Native helper third-party notices
-Cargo.lock SHA-256: d87e4edf6b62fc579aaa627d53b67a24cb539c86268d2749fb1ceb3a06ec53b7
+Cargo.lock SHA-256: 94967974acbb12df774276abed86a56ca9de12edae974dbd135e812ebbd1dce3
 Target: aarch64-apple-darwin
 
 Locked non-development dependency graph for the macOS helpers.
 
-base64 0.22.1 (MIT OR Apache-2.0)
-License text SHA-256: a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2, 0dd882e53de11566d50f8e8e2d5a651bcf3fabee4987d70f306233cf39094ba7
+base16ct 1.0.0 (MIT (selected from MIT OR Apache-2.0))
+License text SHA-256: 54fb6dfe99a6906f862aa40282f0e8e9d9d0f22d57d99ab8acbaf4c8ceaa70e0
 
-block-buffer 0.10.4 (MIT (selected from MIT OR Apache-2.0))
-License text SHA-256: d5c22aa3118d240e877ad41c5d9fa232f9c77d757d4aac0c2f943afc0a95e0ef
+base64 0.23.1 (MIT OR Apache-2.0)
+License text SHA-256: a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2, ab499c75a0f0da8e0fe83bf9ba3a27e5c39705310f07107c6c66b69958d2401c
+
+block-buffer 0.12.2 (MIT (selected from MIT OR Apache-2.0))
+License text SHA-256: 98181e7249d0c01737645ec982499ce99a0f07eb8f7d625b8840d799d10dbc01
 
 cfg-if 1.0.5 (MIT (selected from MIT OR Apache-2.0))
 License text SHA-256: 378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397
 
-cpufeatures 0.2.17 (MIT (selected from MIT OR Apache-2.0))
-License text SHA-256: ae9baa7beea910273c2f384c2a6b721fb7bd02bda3436074a1072e4ee689f985
+const-oid 0.10.3 (MIT (selected from MIT OR Apache-2.0))
+License text SHA-256: 73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa
 
-crypto-common 0.1.7 (MIT (selected from MIT OR Apache-2.0))
-License text SHA-256: 3521672491a3479422d5fe1aca6645dd2984090f85da6e5205abfb18fb7a6897
+cpufeatures 0.3.2 (MIT (selected from MIT OR Apache-2.0))
+License text SHA-256: 73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa
 
-digest 0.10.7 (MIT (selected from MIT OR Apache-2.0))
-License text SHA-256: 9e0dfd2dd4173a530e238cb6adb37aa78c34c6bc7444e0e10c1ab5d8881f63ba
+crypto-common 0.2.2 (MIT (selected from MIT OR Apache-2.0))
+License text SHA-256: d2e7ec5355c96eeade56b09187ceb48a6a30299da3ce7531a66d3d11405ab963
 
-generic-array 0.14.7 (MIT)
-License text SHA-256: ad4fcfaf8d5b12b97409c137a03d4a4e4b21024c65c54f976cc3b609c1bd5b0f
+digest 0.11.3 (MIT (selected from MIT OR Apache-2.0))
+License text SHA-256: af59cea35d7f5e2777a713b8d155d65efa2c339eb43f3c14e868c6ac8506edad
 
-itoa 1.0.18 (MIT OR Apache-2.0)
+hybrid-array 0.4.16 (MIT (selected from MIT OR Apache-2.0))
+License text SHA-256: 70c9d40f1f9545c3f133b8a67206e89da850f6468eed072281bb3701514114a9
+
+itoa 1.0.19 (MIT OR Apache-2.0)
 License text SHA-256: 62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a, 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3
 
-libc 0.2.190 (MIT OR Apache-2.0)
+libc 0.2.191 (MIT OR Apache-2.0)
 License text SHA-256: 62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a, 123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e
 
-memchr 2.8.3 (Unlicense OR MIT)
+memchr 2.8.4 (Unlicense OR MIT)
 License text SHA-256: 01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f, 0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f
 
 proc-macro2 1.0.107 (MIT OR Apache-2.0)
@@ -40,22 +46,22 @@ License text SHA-256: 62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8
 quote 1.0.47 (MIT OR Apache-2.0)
 License text SHA-256: 62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a, 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3
 
-serde 1.0.229 (MIT OR Apache-2.0)
+serde 1.0.230 (MIT OR Apache-2.0)
 License text SHA-256: 62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a, 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3
 
-serde_core 1.0.229 (MIT OR Apache-2.0)
+serde_core 1.0.230 (MIT OR Apache-2.0)
 License text SHA-256: 62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a, 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3
 
-serde_derive 1.0.229 (MIT OR Apache-2.0)
+serde_derive 1.0.230 (MIT OR Apache-2.0)
 License text SHA-256: 62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a, 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3
 
-serde_json 1.0.154 (MIT OR Apache-2.0)
+serde_json 1.0.157 (MIT OR Apache-2.0)
 License text SHA-256: 62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a, 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3
 
-sha2 0.10.9 (MIT (selected from MIT OR Apache-2.0))
-License text SHA-256: b4eb00df6e2a4d22518fcaa6a2b4646f249b3a3c9814509b22bd2091f1392ff1
+sha2 0.11.3 (MIT (selected from MIT OR Apache-2.0))
+License text SHA-256: 831e0f43ad0bf014c1c4fec5767aae470434c1d66d6e671be2d823e729063e25
 
-syn 3.0.9 (MIT OR Apache-2.0)
+syn 3.0.10 (MIT OR Apache-2.0)
 License text SHA-256: 62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a, 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3
 
 typenum 1.20.1 (MIT (selected from MIT OR Apache-2.0))
@@ -64,11 +70,37 @@ License text SHA-256: db11fec9946737df39ca3898d9cd8c10ec6f6c3a884a6802b0ad0b81b4
 unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0)
 License text SHA-256: 62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a, 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3, f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1
 
-version_check 0.9.5 (MIT/Apache-2.0)
-License text SHA-256: a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2, b7e650f3fce5c53249d1cdc608b54df156a97edd636cf9d23498d0cfe7aec63e
-
 zmij 1.0.23 (MIT)
 License text SHA-256: 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3
+
+===== License text 54fb6dfe99a6906f862aa40282f0e8e9d9d0f22d57d99ab8acbaf4c8ceaa70e0 =====
+Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com)
+Copyright (c) 2022-2025 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
 
 ===== License text a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2 =====
                               Apache License
@@ -274,10 +306,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 
-===== License text 0dd882e53de11566d50f8e8e2d5a651bcf3fabee4987d70f306233cf39094ba7 =====
+===== License text ab499c75a0f0da8e0fe83bf9ba3a27e5c39705310f07107c6c66b69958d2401c =====
 The MIT License (MIT)
 
-Copyright (c) 2015 Alice Maz
+Copyright (c) 2025 Alice Maz, Marshall Pierce
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -298,8 +330,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 
-===== License text d5c22aa3118d240e877ad41c5d9fa232f9c77d757d4aac0c2f943afc0a95e0ef =====
-Copyright (c) 2018-2019 The RustCrypto Project Developers
+===== License text 98181e7249d0c01737645ec982499ce99a0f07eb8f7d625b8840d799d10dbc01 =====
+Copyright (c) 2018-2025 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -354,8 +386,8 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-===== License text ae9baa7beea910273c2f384c2a6b721fb7bd02bda3436074a1072e4ee689f985 =====
-Copyright (c) 2020-2025 The RustCrypto Project Developers
+===== License text 73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa =====
+Copyright (c) 2020-2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -382,8 +414,8 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-===== License text 3521672491a3479422d5fe1aca6645dd2984090f85da6e5205abfb18fb7a6897 =====
-Copyright (c) 2021 RustCrypto Developers
+===== License text d2e7ec5355c96eeade56b09187ceb48a6a30299da3ce7531a66d3d11405ab963 =====
+Copyright (c) 2021-2026 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -410,7 +442,8 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-===== License text 9e0dfd2dd4173a530e238cb6adb37aa78c34c6bc7444e0e10c1ab5d8881f63ba =====
+===== License text af59cea35d7f5e2777a713b8d155d65efa2c339eb43f3c14e868c6ac8506edad =====
+Copyright (c) 2017-2025 RustCrypto Developers
 Copyright (c) 2017 Artyom Pavlov
 
 Permission is hereby granted, free of charge, to any
@@ -438,28 +471,33 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-===== License text ad4fcfaf8d5b12b97409c137a03d4a4e4b21024c65c54f976cc3b609c1bd5b0f =====
-The MIT License (MIT)
+===== License text 70c9d40f1f9545c3f133b8a67206e89da850f6468eed072281bb3701514114a9 =====
+Copyright (c) 2022-2026 The RustCrypto Project Developers
 
-Copyright (c) 2015 Bartłomiej Kamiński
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 ===== License text 62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a =====
                               Apache License
@@ -724,10 +762,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 
-===== License text b4eb00df6e2a4d22518fcaa6a2b4646f249b3a3c9814509b22bd2091f1392ff1 =====
-Copyright (c) 2006-2009 Graydon Hoare
-Copyright (c) 2009-2013 Mozilla Foundation
+===== License text 831e0f43ad0bf014c1c4fec5767aae470434c1d66d6e671be2d823e729063e25 =====
+Copyright (c) 2016-2026 The RustCrypto Project Developers
 Copyright (c) 2016 Artyom Pavlov
+Copyright (c) 2009-2013 Mozilla Foundation
+Copyright (c) 2006-2009 Graydon Hoare
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -821,26 +860,4 @@ Except as contained in this notice, the name of a copyright holder shall
 not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
-
-
-===== License text b7e650f3fce5c53249d1cdc608b54df156a97edd636cf9d23498d0cfe7aec63e =====
-The MIT License (MIT)
-Copyright (c) 2017-2018 Sergio Benitez
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of
-this software and associated documentation files (the "Software"), to deal in
-the Software without restriction, including without limitation the rights to
-use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software is furnished to do so,
-subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
-FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
-COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
-IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 

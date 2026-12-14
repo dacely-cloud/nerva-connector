@@ -80,7 +80,7 @@ pub struct Decoded {
 }
 
 pub fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    base16ct::lower::encode_string(&Sha256::digest(bytes))
 }
 
 pub fn hash(value: &str) -> bool {

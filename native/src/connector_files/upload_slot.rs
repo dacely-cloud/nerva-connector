@@ -149,7 +149,7 @@ pub fn hash(file: &File, size: u64) -> Result<String, Failure> {
     {
         return Err(Failure::Changed);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(base16ct::lower::encode_string(&hash.finalize()))
 }
 
 pub fn unlink(stage: &File, name: &str) -> Result<(), Failure> {

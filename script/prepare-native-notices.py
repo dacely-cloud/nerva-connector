@@ -42,9 +42,10 @@ def main() -> None:
     )
     # Reviewed new RustCrypto dependencies offer the complete MIT alternative.
     # Existing dependencies retain every previously collected license text.
-    mit_choices = {("block-buffer", "0.10.4"), ("cfg-if", "1.0.5"),
-                   ("cpufeatures", "0.2.17"), ("crypto-common", "0.1.7"),
-                   ("digest", "0.10.7"), ("sha2", "0.10.9"), ("typenum", "1.20.1")}
+    mit_choices = {("base16ct", "1.0.0"), ("block-buffer", "0.12.2"), ("cfg-if", "1.0.5"),
+                   ("const-oid", "0.10.3"), ("cpufeatures", "0.3.2"), ("crypto-common", "0.2.2"),
+                   ("digest", "0.11.3"), ("hybrid-array", "0.4.16"), ("sha2", "0.11.3"),
+                   ("typenum", "1.20.1")}
     texts = {}
     entries = []
     for package in packages:
@@ -59,7 +60,7 @@ def main() -> None:
         license_name = package["license"]
         if (package["name"], package["version"]) in mit_choices:
             chosen = root / "LICENSE-MIT"
-            if license_name != "MIT OR Apache-2.0" or chosen not in files:
+            if license_name not in {"MIT OR Apache-2.0", "Apache-2.0 OR MIT"} or chosen not in files:
                 raise RuntimeError("Review changed explicit MIT license choice")
             # Omit only the unchosen alternative; keep LICENSE, NOTICE and COPYRIGHT assets.
             files = [path for path in files if path.name != "LICENSE-APACHE"]
