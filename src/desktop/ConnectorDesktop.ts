@@ -6,7 +6,7 @@ import { HostMcpWireLines } from '../host/HostMcpWireLines.js';
 import { ConnectorDesktopDisplay } from './ConnectorDesktopDisplay.js';
 import { ConnectorClient } from '../runtime/ConnectorClient.js';
 import { ConnectorClientState } from '../runtime/ConnectorClientState.js';
-import { ConnectorCloudConfiguration } from '../runtime/ConnectorCloudConfiguration.js';
+import { ConnectorPrivateDirectory } from '../runtime/ConnectorPrivateDirectory.js';
 import {
     ConnectorPairClient,
     ConnectorPairEventKind,
@@ -45,7 +45,12 @@ export class ConnectorDesktop {
     }
 
     /** Idle startup is read-only. Losing the shell cancels pairing, logout and all owned computer operations. */
-    public static async run(input: Readable, output: Writable, signal: AbortSignal): Promise<void> {
+    public static async run(
+        input: Readable,
+        output: Writable,
+        signal: AbortSignal,
+        directory: string,
+    ): Promise<void> {
         const owner: AbortController = new AbortController();
         const close: () => void = (): void => {
             owner.abort();
@@ -57,11 +62,7 @@ export class ConnectorDesktop {
         output.once('close', close);
         let session: ConnectorDesktop | null = null;
         try {
-            session = new ConnectorDesktop(
-                await ConnectorCloudConfiguration.defaultDirectory(),
-                output,
-                owner.signal,
-            );
+            session = new ConnectorDesktop(directory, output, owner.signal);
             await session.#reload();
             session.#display.publish();
             for await (const line of HostMcpWireLines.read(input, DesktopFrameBytes)) {
@@ -86,12 +87,22 @@ export class ConnectorDesktop {
         }
     }
 
-    async #reload(): Promise<void> {
+    static #message(error: unknown, fallback: string): string {
+        return ConnectorPrivateDirectory.isBusy(error)
+            ? 'Nerva Connector is already running for this device. Close the other Connector window or stop its background service, then try again.'
+            : fallback;
+    }
+
+    async #reload(failure: string | null = null): Promise<void> {
         try {
             await this.#settings.load(this.#signal);
-        } catch {
+            this.#error = failure;
+        } catch (caught: unknown) {
             this.#state = DesktopState.Error;
-            this.#error = 'Unable to verify the saved Connector settings and device.';
+            this.#error = ConnectorDesktop.#message(
+                caught,
+                failure ?? 'Unable to verify the saved Connector settings and device.',
+            );
         }
     }
 
@@ -168,12 +179,12 @@ export class ConnectorDesktop {
                     break;
                 }
             }
-        } catch {
-            await this.#reload();
-            this.#error =
+        } catch (caught: unknown) {
+            const fallback: string =
                 action === DesktopAction.Setup
                     ? 'Could not save settings. Choose a writable folder outside the Connector installation without symbolic links.'
-                    : 'Could not change computer access. Check the saved device and stop other Connector instances.';
+                    : 'Could not change computer access. Check the saved device and try again.';
+            await this.#reload(ConnectorDesktop.#message(caught, fallback));
         }
         this.#display.publish();
     }
@@ -255,14 +266,16 @@ export class ConnectorDesktop {
                 throw new Error('Missing paired device');
             }
             await this.#serve(runtime, signal);
-        } catch {
+        } catch (caught: unknown) {
             if (!signal.aborted && this.#active()) {
                 this.#waiting = null;
                 this.#state = DesktopState.Error;
-                this.#error =
+                this.#error = ConnectorDesktop.#message(
+                    caught,
                     action === DesktopAction.Logout
                         ? 'Unlinking could not be confirmed. Reconnect and try again.'
-                        : 'Connection failed. Check the network and stop other Connector instances before reconnecting.';
+                        : 'Connection failed. Check your network connection and try again.',
+                );
                 this.#display.publish();
             }
         }

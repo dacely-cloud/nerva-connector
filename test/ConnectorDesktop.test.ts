@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { lstat, readFile, readdir, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi, type MockInstance } from 'vitest';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
 import { ConnectorHostTool } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import { ConnectorDesktopDisplay } from '../src/desktop/ConnectorDesktopDisplay.js';
@@ -17,6 +17,12 @@ import { ConnectorClientConnection } from '../src/runtime/ConnectorClientConnect
 import type { ConnectorClientSettings } from '../src/runtime/ConnectorClientSettings.js';
 import { ConnectorClientState } from '../src/runtime/ConnectorClientState.js';
 import { ConnectorCloudConfiguration } from '../src/runtime/ConnectorCloudConfiguration.js';
+import { ConnectorDarwinStateBusyError } from '../src/runtime/ConnectorDarwinStateLock.js';
+import {
+    ConnectorDirectoryPurpose,
+    ConnectorPrivateDirectory,
+} from '../src/runtime/ConnectorPrivateDirectory.js';
+import { WindowsStateError, WindowsStateFailure } from '../src/windows/WindowsStateProtocol.js';
 import { ConnectorDeviceKey } from '../src/runtime/ConnectorDeviceKey.js';
 import { ConnectorDisconnect } from '../src/runtime/ConnectorDisconnect.js';
 import {
@@ -29,6 +35,7 @@ import {
     ConnectorPairConfiguration,
     type ConnectorPairIdentity,
 } from '../src/runtime/ConnectorPairConfiguration.js';
+import { ConnectorSetupStore } from '../src/runtime/ConnectorSetupStore.js';
 import { ConnectorUnpairTransport } from '../src/runtime/ConnectorUnpairTransport.js';
 import { HomeScratch } from './support/HomeScratch.js';
 
@@ -54,8 +61,7 @@ class DesktopFixture implements AsyncDisposable {
     public constructor(public readonly root: string) {
         this.directory = join(root, 'connector');
         this.folder = join(root, 'My tasks 🎵');
-        vi.spyOn(ConnectorCloudConfiguration, 'defaultDirectory').mockResolvedValue(this.directory);
-        this.task = ConnectorDesktop.run(this.input, this.output, this.stop.signal);
+        this.task = ConnectorDesktop.run(this.input, this.output, this.stop.signal, this.directory);
     }
 
     /** Read only valid desktop frames. Deny accidental expansion of the outgoing schema. */
@@ -83,11 +89,16 @@ class DesktopFixture implements AsyncDisposable {
         this.input.write(JSON.stringify(command) + '\n');
     }
 
-    public async online(): Promise<Snapshot> {
+    public async settled(): Promise<Snapshot> {
         let snapshot: Snapshot = await this.next();
         while (snapshot['state'] === 'connecting') {
             snapshot = await this.next();
         }
+        return snapshot;
+    }
+
+    public async online(): Promise<Snapshot> {
+        const snapshot: Snapshot = await this.settled();
         expect(snapshot['state']).toBe('online');
         return snapshot;
     }
@@ -255,6 +266,60 @@ async function approve(
         enrollmentId: settings.enrollmentId,
     });
 }
+
+it('reports a real duplicate runtime owner without disclosing the lock or mistaking unrelated failures for it', async (): Promise<void> => {
+    await using fixture: DesktopFixture = new DesktopFixture(
+        await HomeScratch.create('desktop-duplicate'),
+    );
+    await fixture.next();
+    fixture.send({ action: 'setup', name: 'Studio', folder: fixture.folder });
+    await fixture.next();
+    await ConnectorCloudConfiguration.prepare(fixture.directory, fixture.stop.signal);
+    const pairing: MockInstance<typeof ConnectorPairClient.run> = vi
+        .spyOn(ConnectorPairClient, 'run')
+        .mockImplementation(approve);
+    const socket: MockInstance<typeof ConnectorClientConnection.prototype.run> = vi
+        .spyOn(ConnectorClientConnection.prototype, 'run')
+        .mockRejectedValue(new Error('sensitive'));
+    {
+        await using owner: ConnectorPrivateDirectory = await ConnectorPrivateDirectory.open(
+            join(fixture.directory, 'state'),
+            ConnectorDirectoryPurpose.Runtime,
+        );
+        fixture.send({ action: 'connect' });
+        const busy: Snapshot = await fixture.settled();
+        expect(busy['state']).toBe('error');
+        expect(busy['error']).toContain('already running');
+        expect(busy['error']).toContain('background service');
+        expect(busy['error']).not.toContain(owner.directory);
+        expect(busy['error']).not.toContain('nerva-state-');
+        expect(socket).not.toHaveBeenCalled();
+    }
+    for (const error of [
+        Object.assign(new Error('sensitive already running'), { code: 'EBUSY' }),
+        Object.assign(new Error('sensitive'), { code: 'EADDRINUSE', address: '127.0.0.1' }),
+    ]) {
+        pairing.mockRejectedValueOnce(error);
+        fixture.send({ action: 'connect' });
+        const failed: Snapshot = await fixture.settled();
+        expect(failed['state']).toBe('error');
+        expect(failed['error']).toContain('Connection failed');
+        expect(failed['error']).not.toContain('already running');
+    }
+});
+
+it.each([new ConnectorDarwinStateBusyError(), new WindowsStateError(WindowsStateFailure.Busy)])(
+    'preserves a typed busy error during the initial device read',
+    async (error: Error): Promise<void> => {
+        vi.spyOn(ConnectorSetupStore, 'load').mockRejectedValueOnce(error);
+        await using fixture: DesktopFixture = new DesktopFixture(
+            await HomeScratch.create('desktop-busy-status'),
+        );
+        const snapshot: Snapshot = await fixture.next();
+        expect(snapshot['state']).toBe('error');
+        expect(snapshot['error']).toContain('already running');
+    },
+);
 
 it('checks consent binding, joins the runtime before signed grant changes, revokes offline, and resumes without re-enabling', async (): Promise<void> => {
     await using fixture: DesktopFixture = new DesktopFixture(

@@ -1,15 +1,26 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { ConnectorNodeRuntime } from '../networking/ConnectorNodeRuntime.js';
+import {
+    ConnectorNodeRuntime,
+    ConnectorRuntimeUnsupported,
+} from '../networking/ConnectorNodeRuntime.js';
+import { ConnectorCloudConfiguration } from '../runtime/ConnectorCloudConfiguration.js';
+import { ConnectorPrivateDirectory } from '../runtime/ConnectorPrivateDirectory.js';
 import { WindowsStateOwner } from '../windows/WindowsStateOwner.js';
 import { ConnectorDesktop } from './ConnectorDesktop.js';
 
+/** Fixed codes let the native shell explain a failure before the first snapshot without reading diagnostics. */
+const DesktopExit = {
+    Failure: 1,
+    UnsupportedRuntime: 2,
+    InvalidPipes: 3,
+    StorageUnavailable: 4,
+    AlreadyRunning: 5,
+} as const;
+
 /** The bundled sidecar accepts only inherited pipes from the desktop shell. */
-const stop: AbortController = new AbortController();
-process.once('SIGINT', (): void => stop.abort());
-process.once('SIGTERM', (): void => stop.abort());
-try {
+async function start(signal: AbortSignal): Promise<void> {
     ConnectorNodeRuntime.assertCurrent();
     if (
         process.argv.length !== 3 ||
@@ -17,11 +28,31 @@ try {
         process.stdin.isTTY ||
         process.stdout.isTTY
     ) {
-        throw new Error('Desktop requires private pipes');
+        process.exitCode = DesktopExit.InvalidPipes;
+        return;
     }
-    await ConnectorDesktop.run(process.stdin, process.stdout, stop.signal);
-} catch {
-    process.exitCode = 1;
+    let directory: string;
+    try {
+        directory = await ConnectorCloudConfiguration.defaultDirectory();
+    } catch (caught: unknown) {
+        process.exitCode = ConnectorPrivateDirectory.isBusy(caught)
+            ? DesktopExit.AlreadyRunning
+            : DesktopExit.StorageUnavailable;
+        return;
+    }
+    await ConnectorDesktop.run(process.stdin, process.stdout, signal, directory);
+}
+
+const stop: AbortController = new AbortController();
+process.once('SIGINT', (): void => stop.abort());
+process.once('SIGTERM', (): void => stop.abort());
+try {
+    await start(stop.signal);
+} catch (caught: unknown) {
+    process.exitCode =
+        caught instanceof ConnectorRuntimeUnsupported
+            ? DesktopExit.UnsupportedRuntime
+            : DesktopExit.Failure;
 } finally {
     await WindowsStateOwner.close();
 }

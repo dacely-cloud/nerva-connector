@@ -9,7 +9,10 @@ import { resolve, join } from 'node:path';
 import { createServer, type Server, type Socket } from 'node:net';
 import { ProtectedFiles } from '../local/ProtectedFiles.js';
 import { ProtectedFileLimits } from '../local/ProtectedFileLimits.js';
-import { ConnectorDarwinStateLock } from './ConnectorDarwinStateLock.js';
+import {
+    ConnectorDarwinStateBusyError,
+    ConnectorDarwinStateLock,
+} from './ConnectorDarwinStateLock.js';
 import { WindowsStateOwner } from '../windows/WindowsStateOwner.js';
 import type { WindowsStateArtifactMetadata } from '../windows/WindowsStateArtifactMetadata.js';
 import {
@@ -59,6 +62,22 @@ export enum ConnectorDirectoryPurpose {
 
 /** A pinned private directory and kernel-owned lock own bounded atomic publication and cleanup. */
 export class ConnectorPrivateDirectory implements AsyncDisposable {
+    static readonly #lockPrefix = '\0nerva-state-';
+
+    /** Only actual state-owner conflicts qualify, never an unrelated busy file or network port. */
+    public static isBusy(error: unknown): boolean {
+        return (
+            error instanceof ConnectorDarwinStateBusyError ||
+            (error instanceof WindowsStateError && error.failure === WindowsStateFailure.Busy) ||
+            (error instanceof Error &&
+                'code' in error &&
+                error.code === 'EADDRINUSE' &&
+                'address' in error &&
+                typeof error.address === 'string' &&
+                error.address.startsWith(this.#lockPrefix))
+        );
+    }
+
     #closed: boolean = false;
     readonly #owner: DirectoryOwner;
     private constructor(
@@ -120,7 +139,7 @@ export class ConnectorPrivateDirectory implements AsyncDisposable {
         try {
             const ready: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
             lock.once('error', ready.reject);
-            lock.listen('\0nerva-state-' + digest, (): void => ready.resolve(undefined));
+            lock.listen(this.#lockPrefix + digest, (): void => ready.resolve(undefined));
             await ready.promise;
             lock.removeListener('error', ready.reject);
             lock.on('error', (): void => {
