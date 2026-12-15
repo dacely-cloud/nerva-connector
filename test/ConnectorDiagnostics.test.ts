@@ -241,6 +241,7 @@ it.skipIf(process.platform !== 'linux')(
                 { name: 'Roblox_Studio', transport: 'stdio', enabled: true },
                 { name: 'remote', transport: 'http', enabled: false },
             ]);
+            expect(await host.runningServers()).toEqual([]);
             const start: ConnectorHostPermit = fixture.permit(
                 grant,
                 1n,
@@ -255,6 +256,7 @@ it.skipIf(process.platform !== 'linux')(
             expect(started.response.outcome).toBe(ConnectorHostOutcome.Succeeded);
             await host.acknowledge(fixture.acknowledgment(started), start.leaseId);
             await delay(300);
+            expect(await host.runningServers()).toEqual(['Roblox_Studio']);
             const read: ConnectorHostPermit = fixture.permit(
                 grant,
                 2n,

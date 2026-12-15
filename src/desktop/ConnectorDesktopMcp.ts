@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import type { HostJsonObject } from '../host/HostMcpProtocol.js';
+import { ConnectorMcpCheck } from '../host/ConnectorMcpCheck.js';
 import { createHmac, randomBytes } from 'node:crypto';
 import {
     McpConfigInput,
@@ -38,6 +40,35 @@ export class ConnectorDesktopMcp {
         }
         if (request.revision !== this.#revision(request, current)) {
             return this.#result(request, current, McpFailure.Changed);
+        }
+        if (request.operation === McpOperation.Check) {
+            const result: DesktopMcpResult = this.#result(request, current);
+            const server: HostJsonObject | undefined = Object.hasOwn(current, request.value)
+                ? current[request.value]
+                : undefined;
+            if (
+                !server ||
+                !result.servers.some(
+                    (entry: DesktopMcpServer): boolean =>
+                        entry.name === request.value && entry.enabled,
+                )
+            ) {
+                return { ...result, error: McpFailure.Changed };
+            }
+            // Only an explicit local check may start a configured program. Never send output or credentials to the UI.
+            let tools: number | null = null;
+            try {
+                tools = (
+                    await ConnectorMcpCheck.run(
+                        store.directory,
+                        server,
+                        AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+                    )
+                ).tools;
+            } catch {
+                signal.throwIfAborted();
+            }
+            return { ...result, check: { name: request.value, tools } };
         }
         let next: ConnectorMcpEntries;
         let prepared: ConnectorMcpImport | undefined;

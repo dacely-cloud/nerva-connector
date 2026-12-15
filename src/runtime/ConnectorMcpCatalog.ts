@@ -68,7 +68,11 @@ export class ConnectorMcpCatalog {
         using resources: DisposableStack = new DisposableStack();
         resources.use(identity.key);
         const grant: ConnectorHostLocalGrant | null = await ConnectorHostGrant.read(identity);
-        if (grant?.profile.enabled !== true || !grant.journalInitialized) {
+        if (
+            grant?.profile.enabled !== true ||
+            grant.folders !== undefined ||
+            !grant.journalInitialized
+        ) {
             throw new Error('Enable Full computer access in /settings to manage MCP servers.');
         }
         return new ConnectorMcpCatalog(grant.profile.directory);

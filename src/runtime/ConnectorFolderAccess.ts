@@ -1,0 +1,232 @@
+// SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
+// SPDX-License-Identifier: LicenseRef-Proprietary
+
+import type { BigIntStats } from 'node:fs';
+import { lstat, realpath } from 'node:fs/promises';
+import { join, sep } from 'node:path';
+import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
+import {
+    ConnectorHostTool,
+    ConnectorHostErrorCode,
+} from 'nerva-connector-protocol/protocol/ConnectorHost.js';
+import { HostOperation, type HostWorkspaceAccess } from '../host/HostWorkspaceTypes.js';
+import { HostOperationError } from '../host/HostOperationError.js';
+import { ConnectorSetupCodec } from './ConnectorSetupCodec.js';
+
+/** The first record is always the task directory. Identities never leave the local grant. */
+export interface ApprovedFolder {
+    readonly path: string;
+    readonly writable: boolean;
+    readonly identity: string;
+}
+export const FolderOperation = {
+    Start: 'start',
+    Read: 'read',
+    Write: 'write',
+    Remove: 'remove',
+} as const;
+export type FolderOperation = (typeof FolderOperation)[keyof typeof FolderOperation];
+export interface FolderChange {
+    readonly operation: FolderOperation;
+    readonly path: string;
+    readonly revision: string;
+}
+
+/** A folder approval advertises only file tools. There is no process, desktop, MCP or network authority. */
+export class ConnectorFolderAccess {
+    public static readonly tools: readonly ConnectorHostTool[] = Object.freeze([
+        ConnectorHostTool.FileRead,
+        ConnectorHostTool.FileStat,
+        ConnectorHostTool.FileDigest,
+        ConnectorHostTool.DirectoryList,
+        ConnectorHostTool.FileWrite,
+        ConnectorHostTool.DirectoryCreate,
+        ConnectorHostTool.FilePublish,
+        ConnectorHostTool.FileRename,
+    ]);
+    static readonly #reads: ReadonlySet<HostOperation> = new Set([
+        HostOperation.Read,
+        HostOperation.Stat,
+        HostOperation.List,
+        HostOperation.Digest,
+    ]);
+    static readonly #writes: ReadonlySet<HostOperation> = new Set([
+        HostOperation.Write,
+        HostOperation.Mkdir,
+        HostOperation.Publish,
+        HostOperation.Rename,
+    ]);
+
+    /** Decode without touching the filesystem so a missing drive never prevents revocation. */
+    public static decode(raw: unknown, directory: string): readonly ApprovedFolder[] {
+        const roots: ApprovedFolder[] = [];
+        for (const item of Boundary.array(raw, 9)) {
+            const value: Readonly<Record<string, unknown>> = Boundary.record(item, [
+                'path',
+                'writable',
+                'identity',
+            ]);
+            const path: unknown = value['path'];
+            const identity: unknown = value['identity'];
+            if (
+                typeof path !== 'string' ||
+                ConnectorSetupCodec.tasksDirectory(path) !== path ||
+                typeof identity !== 'string' ||
+                !/^-?\d+:\d+:-?\d+$/u.test(identity)
+            ) {
+                throw new Error('Invalid folder approval');
+            }
+            for (const other of roots) {
+                ConnectorSetupCodec.distinct(path, other.path);
+            }
+            roots.push(
+                Object.freeze({ path, writable: Boundary.boolean(value['writable']), identity }),
+            );
+        }
+        if (
+            roots[0]?.path !== directory ||
+            !roots[0].writable ||
+            Buffer.byteLength(JSON.stringify(roots)) > 5120
+        ) {
+            throw new Error('Invalid task folder or permission size');
+        }
+        return Object.freeze(roots);
+    }
+
+    static #id(info: BigIntStats): string {
+        return [info.dev, info.ino, info.birthtimeNs].join(':');
+    }
+
+    /** Retain the original identities on edits. Never silently reapprove a replaced directory. */
+    public static async change(
+        directory: string,
+        privateDirectory: string,
+        current: readonly ApprovedFolder[] | undefined,
+        change: FolderChange,
+    ): Promise<readonly ApprovedFolder[]> {
+        const { operation, path }: FolderChange = change;
+        const start: boolean = operation === FolderOperation.Start;
+        if (start !== (current === undefined) || start !== (path === directory)) {
+            throw new Error('Review the current folder approval again');
+        }
+        const roots: ApprovedFolder[] = [...(current ?? [])];
+        const index: number = roots.findIndex(
+            (root: ApprovedFolder): boolean => root.path === path,
+        );
+        if (operation === FolderOperation.Remove) {
+            if (index < 1) {
+                throw new Error('Folder no longer shared');
+            }
+            roots.splice(index, 1);
+        } else {
+            ConnectorSetupCodec.distinct(path, privateDirectory);
+            this.#segments(path);
+            const info: BigIntStats = await lstat(path, { bigint: true });
+            if (!info.isDirectory() || info.ino === 0n || (await realpath(path)) !== path) {
+                throw new Error('Choose an existing local directory without links');
+            }
+            const identity: string = this.#id(info);
+            if (index >= 0 && roots[index]?.identity !== identity) {
+                throw new Error('Folder changed during review');
+            }
+            roots[index < 0 ? roots.length : index] = {
+                path,
+                identity,
+                writable: operation !== FolderOperation.Read,
+            };
+        }
+        return this.decode(roots, directory);
+    }
+
+    static #segments(path: string): void {
+        if (
+            process.platform === 'win32' &&
+            (!/^[a-z]:\\/iu.test(path) || path.slice(2).includes(':'))
+        ) {
+            throw new Error('Choose a local path');
+        }
+        for (const segment of path.split(sep)) {
+            if (
+                /^\.nerva-connector/iu.test(segment) ||
+                (process.platform === 'win32' &&
+                    (/[. ]$/u.test(segment) ||
+                        /^(?:aux|con|nul|prn|com\d|lpt\d)(?:\.|$)/iu.test(segment)))
+            ) {
+                throw new Error('Reserved path');
+            }
+        }
+    }
+
+    /** Check both sides of moves, and resolve every existing component before each effect. */
+    public static async authorize(
+        roots: readonly ApprovedFolder[],
+        access: HostWorkspaceAccess,
+    ): Promise<void> {
+        try {
+            const write: boolean = this.#writes.has(access.operation);
+            if (!access.path || (!write && !this.#reads.has(access.operation))) {
+                throw new Error('Not a folder operation');
+            }
+            const root: ApprovedFolder | undefined = roots.find(
+                (entry: ApprovedFolder): boolean =>
+                    access.path === entry.path ||
+                    access.path?.startsWith(entry.path + sep) === true,
+            );
+            if (!root || (write && !root.writable)) {
+                throw new Error('Folder not approved for this operation');
+            }
+            const info: BigIntStats = await lstat(root.path, { bigint: true });
+            if (
+                !info.isDirectory() ||
+                this.#id(info) !== root.identity ||
+                (await realpath(root.path)) !== root.path
+            ) {
+                throw new Error('Folder changed');
+            }
+            for (const path of [access.path, access.destinationPath]) {
+                if (path === null || (!write && path === root.path)) {
+                    continue;
+                }
+                if (!path.startsWith(root.path + sep)) {
+                    throw new Error('Cannot move across folder grants');
+                }
+                this.#segments(path);
+                let next: string = root.path;
+                for (const part of path.slice(root.path.length + 1).split(sep)) {
+                    if (!part || part === '.' || part === '..') {
+                        throw new Error('Invalid path');
+                    }
+                    next = join(next, part);
+                    let entry: BigIntStats;
+                    try {
+                        entry = await lstat(next, { bigint: true });
+                    } catch (error: unknown) {
+                        if (
+                            write &&
+                            error instanceof Error &&
+                            'code' in error &&
+                            error.code === 'ENOENT'
+                        ) {
+                            break;
+                        }
+                        throw error;
+                    }
+                    if (
+                        entry.dev !== info.dev ||
+                        (!entry.isDirectory() && (!entry.isFile() || entry.nlink !== 1n)) ||
+                        (await realpath(next)) !== next
+                    ) {
+                        throw new Error('Linked or special path');
+                    }
+                }
+            }
+        } catch (cause: unknown) {
+            throw new HostOperationError(
+                ConnectorHostErrorCode.AdmissionDenied,
+                'This operation requires an approved local folder and the corresponding file permission.',
+                true,
+                { cause },
+            );
+        }
+    }
+}

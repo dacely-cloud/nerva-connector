@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import {
+    FolderOperation,
+    type FolderChange,
+    type ApprovedFolder,
+} from '../runtime/ConnectorFolderAccess.js';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
 import { ConnectorEnrollmentCodec } from 'nerva-connector-protocol/protocol/ConnectorEnrollmentCodec.js';
 import { ConnectorSetupCodec } from '../runtime/ConnectorSetupCodec.js';
@@ -43,6 +48,14 @@ export interface DesktopStatus {
     readonly pairingFingerprint?: string;
     readonly error: string | null;
     readonly mcp?: DesktopMcpResult;
+    readonly folderAccess?: DesktopFolderAccess;
+}
+export interface DesktopFolderAccess {
+    readonly revision: string;
+    readonly roots: readonly Pick<ApprovedFolder, 'path' | 'writable'>[];
+}
+export interface DesktopFolders extends FolderChange, Omit<DesktopEnable, 'action'> {
+    readonly action: typeof DesktopAction.Folders;
 }
 
 export interface DesktopSnapshot extends DesktopStatus {
@@ -53,6 +66,7 @@ export interface DesktopSnapshot extends DesktopStatus {
 export const DesktopAction = {
     Status: 'status',
     Mcp: 'mcp',
+    Folders: 'folders',
     Setup: 'setup',
     Connect: 'connect',
     Renew: 'renew',
@@ -62,10 +76,13 @@ export const DesktopAction = {
     Logout: 'logout',
 } as const;
 
-interface DesktopControl {
+export interface DesktopControl {
     readonly action: Exclude<
         (typeof DesktopAction)[keyof typeof DesktopAction],
-        typeof DesktopAction.Setup | typeof DesktopAction.Enable | typeof DesktopAction.Mcp
+        | typeof DesktopAction.Folders
+        | typeof DesktopAction.Setup
+        | typeof DesktopAction.Enable
+        | typeof DesktopAction.Mcp
     >;
 }
 export interface DesktopSetup {
@@ -78,7 +95,7 @@ export interface DesktopEnable {
     readonly environmentId: string;
     readonly folder: string;
 }
-export const McpOperation = { List: 'list', Add: 'add', Remove: 'remove' } as const;
+export const McpOperation = { List: 'list', Add: 'add', Remove: 'remove', Check: 'check' } as const;
 export const McpFailure = {
     Access: 'access',
     Invalid: 'invalid',
@@ -109,8 +126,15 @@ export interface DesktopMcpResult {
     readonly revision: string;
     readonly servers: readonly DesktopMcpServer[];
     readonly error: McpFailure | null;
+    readonly running?: readonly string[];
+    readonly check?: DesktopMcpCheck;
 }
-export type DesktopCommand = DesktopControl | DesktopSetup | DesktopEnable | DesktopMcp;
+export interface DesktopMcpCheck {
+    readonly name: string;
+    readonly tools: number | null;
+}
+export type DesktopCommand =
+    DesktopControl | DesktopSetup | DesktopEnable | DesktopMcp | DesktopFolders;
 
 /** Only the local catalog command may carry an MCP import, as one bounded text field. */
 export function desktopCommand(line: string): DesktopCommand {
@@ -118,6 +142,7 @@ export function desktopCommand(line: string): DesktopCommand {
     const value: Readonly<Record<string, unknown>> = Boundary.record(raw, [
         'action',
         'name',
+        'path',
         'folder',
         'environmentId',
         'requestId',
@@ -151,6 +176,7 @@ export function desktopCommand(line: string): DesktopCommand {
         case DesktopAction.Logout:
             Boundary.record(value, ['action']);
             return { action };
+        case DesktopAction.Folders:
         case DesktopAction.Mcp:
         case DesktopAction.Setup:
         case DesktopAction.Enable: {
@@ -160,6 +186,41 @@ export function desktopCommand(line: string): DesktopCommand {
                 ConnectorSetupCodec.tasksDirectory(folder) !== folder
             ) {
                 throw new Error('Invalid task folder');
+            }
+            if (action === DesktopAction.Folders) {
+                Boundary.record(value, [
+                    'action',
+                    'folder',
+                    'environmentId',
+                    'operation',
+                    'path',
+                    'revision',
+                ]);
+                const operation: unknown = value['operation'];
+                const path: unknown = value['path'];
+                const revision: unknown = value['revision'];
+                if (
+                    (operation !== FolderOperation.Start &&
+                        operation !== FolderOperation.Read &&
+                        operation !== FolderOperation.Write &&
+                        operation !== FolderOperation.Remove) ||
+                    typeof path !== 'string' ||
+                    ConnectorSetupCodec.tasksDirectory(path) !== path ||
+                    typeof revision !== 'string' ||
+                    (operation === FolderOperation.Start
+                        ? path !== folder || revision !== ''
+                        : path === folder || !/^[1-9]\d{0,19}$/u.test(revision))
+                ) {
+                    throw new Error('Invalid folder request');
+                }
+                return {
+                    action,
+                    folder,
+                    environmentId: Boundary.id(value['environmentId']),
+                    operation,
+                    path,
+                    revision,
+                };
             }
             if (action === DesktopAction.Mcp) {
                 Boundary.record(value, [
@@ -177,6 +238,7 @@ export function desktopCommand(line: string): DesktopCommand {
                 if (
                     (operation !== McpOperation.List &&
                         operation !== McpOperation.Add &&
+                        operation !== McpOperation.Check &&
                         operation !== McpOperation.Remove) ||
                     typeof revision !== 'string' ||
                     typeof input !== 'string' ||

@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import {
+    ConnectorFolderAccess,
+    FolderOperation,
+    type ApprovedFolder,
+} from '../runtime/ConnectorFolderAccess.js';
 import { dirname, join } from 'node:path';
 import { ProtectedFiles } from '../local/ProtectedFiles.js';
 import type { ConnectorClientIdentity } from '../runtime/ConnectorClientConfiguration.js';
@@ -26,6 +31,8 @@ import {
     type DesktopMcp,
     type DesktopMcpResult,
     type DesktopEnable,
+    type DesktopFolders,
+    type DesktopFolderAccess,
     type DesktopSetup,
 } from './ConnectorDesktopProtocol.js';
 
@@ -35,6 +42,7 @@ interface DesktopEnrollment {
     readonly enrollmentId: string;
     readonly publicKey: string;
     readonly directory: string | null;
+    readonly folderAccess?: DesktopFolderAccess;
 }
 
 /** Preferences are separate from signed grants. Reading an unconfigured machine creates nothing. */
@@ -62,6 +70,9 @@ export class ConnectorDesktopSettings {
         return this.#device?.environmentId ?? null;
     }
 
+    public get folderAccess(): DesktopFolderAccess | undefined {
+        return this.#device?.folderAccess;
+    }
     public get enabled(): boolean {
         return this.#device?.directory != null;
     }
@@ -76,10 +87,7 @@ export class ConnectorDesktopSettings {
                   async (identity: ConnectorClientIdentity): Promise<DesktopEnrollment> => {
                       const grant: ConnectorHostLocalGrant | null =
                           await ConnectorHostGrant.read(identity);
-                      return ConnectorDesktopSettings.#binding(
-                          identity,
-                          grant?.profile.enabled === true ? grant.profile.directory : null,
-                      );
+                      return ConnectorDesktopSettings.#binding(identity, grant);
                   },
               )
             : null;
@@ -122,8 +130,11 @@ export class ConnectorDesktopSettings {
     }
 
     /** Record a verified runtime binding without retaining its key handle. */
-    public connected(identity: ConnectorClientIdentity, folder: string | null): void {
-        this.#device = ConnectorDesktopSettings.#binding(identity, folder);
+    public connected(
+        identity: ConnectorClientIdentity,
+        grant: ConnectorHostLocalGrant | null,
+    ): void {
+        this.#device = ConnectorDesktopSettings.#binding(identity, grant);
     }
 
     /** Resolve the signed grant again for each edit. Never take the workspace path from the view. */
@@ -142,6 +153,7 @@ export class ConnectorDesktopSettings {
         if (
             expected === null ||
             expected.environmentId !== request.environmentId ||
+            expected.folderAccess !== undefined ||
             expected.directory !== request.folder
         ) {
             return denied;
@@ -166,6 +178,7 @@ export class ConnectorDesktopSettings {
                             await ConnectorHostGrant.read(identity);
                         if (
                             grant?.profile.enabled !== true ||
+                            grant.folders !== undefined ||
                             !grant.journalInitialized ||
                             grant.profile.directory !== expected.directory
                         ) {
@@ -195,7 +208,10 @@ export class ConnectorDesktopSettings {
     }
 
     /** Recheck the device after joining the runtime. No preferences or stale IPC can approve another enrollment. */
-    public async access(review: DesktopEnable | null, signal: AbortSignal): Promise<void> {
+    public async access(
+        review: DesktopEnable | DesktopFolders | null,
+        signal: AbortSignal,
+    ): Promise<void> {
         const expected: DesktopEnrollment | null = this.#device;
         if (
             expected === null ||
@@ -215,9 +231,10 @@ export class ConnectorDesktopSettings {
                 );
                 await ConnectorLogout.requireActive(owner.directory);
                 ConnectorDesktopSettings.#requireDevice(identity, expected);
+                const grant: ConnectorHostLocalGrant | null =
+                    await ConnectorHostGrant.read(identity);
+                let updated: ConnectorHostLocalGrant | null = null;
                 if (review === null) {
-                    const grant: ConnectorHostLocalGrant | null =
-                        await ConnectorHostGrant.read(identity);
                     if (grant?.profile.enabled === true) {
                         await ConnectorHostGrant.install(
                             identity,
@@ -242,15 +259,36 @@ export class ConnectorDesktopSettings {
                             signal,
                         );
                     }
-                    await ConnectorHostGrant.install(
+                    let folders: readonly ApprovedFolder[] | undefined;
+                    if (review.action === DesktopAction.Folders) {
+                        if (
+                            review.operation === FolderOperation.Start
+                                ? grant?.profile.enabled
+                                : !grant?.folders ||
+                                  grant.profile.grantRevision.toString() !== review.revision ||
+                                  grant.profile.directory !== review.folder
+                        ) {
+                            throw new Error('Folder approval changed');
+                        }
+                        folders = await ConnectorFolderAccess.change(
+                            review.folder,
+                            this.directory,
+                            grant?.folders,
+                            review,
+                        );
+                    } else if (grant?.profile.enabled) {
+                        throw new Error('Access already approved');
+                    }
+                    updated = await ConnectorHostGrant.install(
                         identity,
                         review.folder,
                         true,
                         signal,
                         review.folder,
+                        folders,
                     );
                 }
-                return ConnectorDesktopSettings.#binding(identity, review?.folder ?? null);
+                return ConnectorDesktopSettings.#binding(identity, updated);
             },
         );
         if (updated === null) {
@@ -268,13 +306,24 @@ export class ConnectorDesktopSettings {
 
     static #binding(
         identity: ConnectorClientIdentity,
-        directory: string | null,
+        grant: ConnectorHostLocalGrant | null,
     ): DesktopEnrollment {
         return {
             environmentId: identity.settings.environmentId,
             enrollmentId: identity.settings.enrollmentId,
             publicKey: identity.publicKey,
-            directory,
+            directory: grant?.profile.enabled === true ? grant.profile.directory : null,
+            ...(grant?.folders
+                ? {
+                      folderAccess: {
+                          revision: grant.profile.grantRevision.toString(),
+                          roots: grant.folders.map(({ path, writable }: ApprovedFolder) => ({
+                              path,
+                              writable,
+                          })),
+                      },
+                  }
+                : {}),
         };
     }
 }

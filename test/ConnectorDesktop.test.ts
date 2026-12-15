@@ -3,7 +3,18 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { lstat, readFile, readdir, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { ConnectorMcpCheck } from '../src/host/ConnectorMcpCheck.js';
+import {
+    mkdir,
+    lstat,
+    readFile,
+    readdir,
+    rename,
+    rm,
+    symlink,
+    unlink,
+    writeFile,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, expect, it, vi, type MockInstance } from 'vitest';
@@ -120,6 +131,8 @@ class DesktopFixture implements AsyncDisposable {
             'requestId',
             'revision',
             'servers',
+            'running',
+            'check',
             'error',
         ]);
         expect(result['requestId']).toBe(requestId);
@@ -166,6 +179,7 @@ class DesktopFixture implements AsyncDisposable {
             'error',
             'activity',
             'mcp',
+            'folderAccess',
         ]);
     }
 
@@ -449,6 +463,22 @@ it('desktop MCP edits the approved catalog, preserves private values and rejects
         { name: 'docs', transport: 'http', enabled: true },
         { name: 'local', transport: 'stdio', enabled: false },
     ]);
+    const probe: MockInstance<typeof ConnectorMcpCheck.run> = vi
+        .spyOn(ConnectorMcpCheck, 'run')
+        .mockResolvedValue({ tools: 4, offered: 5, names: ['sensitive'], checkedAt: 1 });
+    expect((await fixture.mcp('check', added.revision, 'local')).error).toBe('changed');
+    expect(probe).not.toHaveBeenCalled();
+    fixture.send({
+        action: 'mcp',
+        operation: 'check',
+        requestId: 'probe',
+        folder: fixture.folder,
+        environmentId: 'desktop',
+        revision: added.revision,
+        value: 'docs',
+    });
+    expect(await fixture.next()).toMatchObject({ mcp: { check: { name: 'docs', tools: 4 } } });
+    expect(probe).toHaveBeenCalledTimes(1);
     const store: ConnectorMcpCatalog = await ConnectorMcpCatalog.open(
         join(fixture.directory, 'state', 'device.json'),
     );
@@ -819,4 +849,55 @@ it('coalesces blocked activity snapshots without disclosing arguments, paths or 
     expect(next.value).toContain('"id":100,"title":"Reading a file","state":"done"');
     expect(next.value).not.toContain('"id":1,');
     await frames.return();
+});
+
+it('binds folder-only grants to the device, checks edits and preserves revocation offline', async (): Promise<void> => {
+    await using fixture: DesktopFixture = await DesktopFixture.isolated();
+    vi.spyOn(ConnectorPairTransport.prototype, 'exchange').mockImplementation(approve);
+    vi.spyOn(ConnectorClientConnection.prototype, 'run').mockImplementation(connected);
+    await fixture.next();
+    fixture.send({ action: 'setup', name: 'Studio', folder: fixture.folder });
+    await fixture.next();
+    fixture.send({ action: 'connect' });
+    await fixture.online();
+    const extra: string = join(fixture.root, 'shared');
+    await mkdir(extra);
+    const base = { action: 'folders', environmentId: 'desktop', folder: fixture.folder } as const;
+    fixture.send({ ...base, operation: 'start', path: fixture.folder, revision: '' });
+    expect(await fixture.online()).toMatchObject({
+        enabled: true,
+        folderAccess: { revision: '1', roots: [{ path: fixture.folder, writable: true }] },
+    });
+    expect((await fixture.mcp('list')).error).toBe('access');
+    fixture.send({ ...base, operation: 'read', path: extra, revision: '1' });
+    expect(await fixture.online()).toMatchObject({
+        folderAccess: {
+            revision: '2',
+            roots: [{ path: fixture.folder }, { path: extra, writable: false }],
+        },
+    });
+    fixture.send({ ...base, operation: 'write', path: extra, revision: '1' });
+    const stale: Snapshot = await fixture.next();
+    expect(stale['error']).toBeTypeOf('string');
+    expect(stale).toMatchObject({
+        folderAccess: { revision: '2' },
+    });
+    fixture.send({ ...base, operation: 'write', path: extra, revision: '2' });
+    expect(await fixture.online()).toMatchObject({
+        folderAccess: {
+            revision: '3',
+            roots: [{ path: fixture.folder }, { path: extra, writable: true }],
+        },
+    });
+    fixture.send({ action: 'pause' });
+    expect(await fixture.next()).toMatchObject({
+        state: 'paused',
+        folderAccess: { revision: '3' },
+    });
+    fixture.send({ ...base, operation: 'remove', path: extra, revision: '3' });
+    expect(await fixture.next()).toMatchObject({
+        folderAccess: { revision: '4', roots: [{ path: fixture.folder }] },
+    });
+    fixture.send({ action: 'disable' });
+    expect(await fixture.next()).toMatchObject({ state: 'paused', enabled: false, error: null });
 });

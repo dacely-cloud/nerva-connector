@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { FolderOperation } from '../runtime/ConnectorFolderAccess.js';
 import { createHash } from 'node:crypto';
 import type { Readable, Writable } from 'node:stream';
 import { HostMcpWireLines } from '../host/HostMcpWireLines.js';
@@ -31,6 +32,11 @@ import {
     desktopCommand,
     DesktopFrameBytes,
     type DesktopCommand,
+    type DesktopMcp,
+    type DesktopControl,
+    type DesktopEnable,
+    type DesktopFolders,
+    type DesktopSetup,
     type DesktopMcpResult,
     McpFailure,
     type DesktopStatus,
@@ -42,6 +48,9 @@ export class ConnectorDesktop {
     readonly #settings: ConnectorDesktopSettings;
     readonly #display: ConnectorDesktopDisplay;
     readonly #signal: AbortSignal;
+    #client: ConnectorClient | null = null;
+    #check: AbortController | null = null;
+    #checking: Promise<void> | null = null;
     #mcp: DesktopMcpResult | null = null;
     #state: DesktopState = DesktopState.Paused;
     #waiting: ConnectorPairWaiting | null = null;
@@ -94,6 +103,7 @@ export class ConnectorDesktop {
             output.off('close', close);
             if (session !== null) {
                 session.#display[Symbol.dispose]();
+                await session.#checking;
                 await session.#stop();
             }
             output.off('error', close);
@@ -130,24 +140,60 @@ export class ConnectorDesktop {
             this.#display.publish();
             return;
         }
+        if (this.#check) {
+            this.#check.abort();
+            await this.#checking;
+            this.#check = null;
+            this.#checking = null;
+        }
         if (command.action === DesktopAction.Mcp) {
-            this.#mcp =
-                this.#state === DesktopState.Online || this.#state === DesktopState.Paused
-                    ? await this.#settings.mcp(
-                          command,
-                          this.#state === DesktopState.Paused,
-                          this.#signal,
-                      )
-                    : {
-                          requestId: command.requestId,
-                          revision: '',
-                          servers: [],
-                          error: McpFailure.Access,
-                      };
-            this.#display.publish();
+            if (command.operation === 'check') {
+                this.#check = new AbortController();
+                this.#checking = this.#catalog(
+                    command,
+                    AbortSignal.any([this.#signal, this.#check.signal]),
+                );
+            } else {
+                await this.#catalog(command, this.#signal);
+            }
             return;
         }
         this.#mcp = null;
+        await this.#control(command);
+    }
+
+    async #catalog(command: DesktopMcp, signal: AbortSignal): Promise<void> {
+        const result: DesktopMcpResult =
+            this.#state === DesktopState.Online || this.#state === DesktopState.Paused
+                ? await this.#settings.mcp(command, this.#state === DesktopState.Paused, signal)
+                : {
+                      requestId: command.requestId,
+                      revision: '',
+                      servers: [],
+                      error: McpFailure.Access,
+                  };
+        if (signal.aborted) {
+            return;
+        }
+        let running: readonly string[] = [];
+        if (this.#client && !result.error) {
+            try {
+                running = await this.#client.runningServers();
+            } catch {
+                /* A catalog edit can race a refresh. */
+            }
+        }
+        if (signal.aborted) {
+            return;
+        }
+        this.#mcp = running.length ? { ...result, running } : result;
+        this.#display.publish();
+    }
+
+    async #control(
+        command: DesktopControl | DesktopSetup | DesktopEnable | DesktopFolders,
+    ): Promise<void> {
+        const action: DesktopCommand['action'] = command.action;
         this.#error = null;
         try {
             switch (command.action) {
@@ -180,6 +226,21 @@ export class ConnectorDesktop {
                     await this.#stop();
                     this.#start(action);
                     return;
+                case DesktopAction.Folders:
+                    if (
+                        command.environmentId !== this.#settings.environmentId ||
+                        command.folder !== this.#settings.folder ||
+                        (command.operation === FolderOperation.Start
+                            ? this.#settings.enabled || this.#state !== DesktopState.Online
+                            : (this.#state !== DesktopState.Online &&
+                                  this.#state !== DesktopState.Paused) ||
+                              this.#settings.folderAccess?.revision !== command.revision)
+                    ) {
+                        this.#error = 'Review the current device and shared folders again.';
+                        break;
+                    }
+                    await this.#changeAccess(command);
+                    return;
                 case DesktopAction.Enable:
                 case DesktopAction.Disable: {
                     if (
@@ -193,24 +254,19 @@ export class ConnectorDesktop {
                             'Review the current online computer and its task folder before enabling access.';
                         break;
                     }
-                    const resume: boolean = this.#active();
-                    await this.#stop();
-                    await this.#settings.access(
+                    await this.#changeAccess(
                         command.action === DesktopAction.Enable ? command : null,
-                        this.#signal,
                     );
-                    if (resume) {
-                        this.#start(DesktopAction.Connect);
-                        return;
-                    }
-                    break;
+                    return;
                 }
             }
         } catch (caught: unknown) {
             const fallback: string =
                 action === DesktopAction.Setup
                     ? 'Could not save settings. Choose a writable folder outside the Connector installation without symbolic links.'
-                    : 'Could not change computer access. Check the saved device and try again.';
+                    : action === DesktopAction.Folders
+                      ? 'Could not save folder access. Choose distinct local folders outside Connector storage without links. Check the folder still exists, then resume Connector.'
+                      : 'Could not change computer access. Check the saved device and try again.';
             await this.#reload(
                 desktopFailure(
                     caught,
@@ -225,6 +281,16 @@ export class ConnectorDesktop {
         this.#display.publish();
     }
 
+    async #changeAccess(review: DesktopEnable | DesktopFolders | null): Promise<void> {
+        const resume: boolean = this.#active();
+        await this.#stop();
+        await this.#settings.access(review, this.#signal);
+        if (resume) {
+            this.#start(DesktopAction.Connect);
+        } else {
+            this.#display.publish();
+        }
+    }
     #active(): boolean {
         return (
             this.#state === DesktopState.Online ||
@@ -414,8 +480,13 @@ export class ConnectorDesktop {
             null,
             runtime,
         );
-        this.#settings.connected(client.identity, client.hostDirectory);
-        await client.run(signal);
+        this.#settings.connected(client.identity, client.hostGrant);
+        this.#client = client;
+        try {
+            await client.run(signal);
+        } finally {
+            this.#client = null;
+        }
     }
 
     #status(): DesktopStatus {
@@ -425,6 +496,7 @@ export class ConnectorDesktop {
             folder: this.#settings.folder,
             environmentId: this.#settings.environmentId,
             enabled: this.#settings.enabled,
+            ...(this.#settings.folderAccess ? { folderAccess: this.#settings.folderAccess } : {}),
             code: this.#waiting?.code ?? null,
             expiresAtMs: this.#waiting?.expiresAtMs.toString() ?? null,
             ...(this.#state === DesktopState.Pairing && this.#waiting !== null

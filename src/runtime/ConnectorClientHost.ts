@@ -18,6 +18,8 @@ import {
     type ConnectorHostAcknowledgment,
     type ConnectorHostAcknowledged,
 } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
+import { ConnectorFolderAccess } from './ConnectorFolderAccess.js';
+import type { HostWorkspaceAccess } from '../host/HostWorkspaceTypes.js';
 import { HostWorkspace } from '../host/HostWorkspace.js';
 import { HostTerminal } from '../host/HostTerminal.js';
 import { HostMcpProtocol, type HostJsonObject } from '../host/HostMcpProtocol.js';
@@ -170,15 +172,17 @@ export class ConnectorClientHost implements AsyncDisposable {
                     directory: grant.profile.directory,
                     shareMcp: true,
                     authorization: {
-                        authorize: (): Promise<void> =>
+                        authorize: (access: HostWorkspaceAccess): Promise<void> =>
                             host === null
                                 ? Promise.reject(new Error('Host owner unavailable'))
-                                : host.#authorize(),
+                                : host.#authorize(access),
                     },
                     ...(windowsLauncher !== undefined ? { windowsLauncher } : {}),
                     ended: (processId: string): void => activity?.ended(processId),
                 });
-                host.#diagnostics = new ConnectorHostDiagnostics(grant.profile.directory);
+                if (!grant.folders) {
+                    host.#diagnostics = new ConnectorHostDiagnostics(grant.profile.directory);
+                }
                 host.#tools = new HostMcpWorkspaceTools(
                     host.#workspace,
                     host.#stop.signal,
@@ -212,6 +216,11 @@ export class ConnectorClientHost implements AsyncDisposable {
      */
     public async mcpServers(): Promise<readonly McpServerSummary[] | null> {
         return (await this.#diagnostics?.mcpServers()) ?? null;
+    }
+    public async runningServers(): Promise<readonly string[]> {
+        return this.#workspace && this.#diagnostics
+            ? await this.#diagnostics.runningServers(this.#workspace)
+            : [];
     }
     /** Durability or consent failures retire this owner and the connection that published it. */
     public get failed(): boolean {
@@ -689,7 +698,7 @@ export class ConnectorClientHost implements AsyncDisposable {
         }
     }
     /** Every refusal precedes the operation, so each one is a definitive admission denial. */
-    async #authorize(): Promise<void> {
+    async #authorize(access?: HostWorkspaceAccess): Promise<void> {
         try {
             this.#active();
         } catch (cause: unknown) {
@@ -727,6 +736,9 @@ export class ConnectorClientHost implements AsyncDisposable {
                 'Full-computer consent changed or expired before the operation',
                 true,
             );
+        }
+        if (current.folders && access) {
+            await ConnectorFolderAccess.authorize(current.folders, access);
         }
         if (!current.profile.tools.includes(permit.request.toolName)) {
             throw new HostOperationError(

@@ -3,6 +3,7 @@
 
 import type { ConnectorHostLocalGrant } from './ConnectorHostGrantTypes.js';
 
+import { ConnectorFolderAccess, type ApprovedFolder } from './ConnectorFolderAccess.js';
 import { randomBytes } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -58,6 +59,7 @@ export class ConnectorHostGrant {
         enabled: boolean,
         signal: AbortSignal,
         reviewedDirectory?: string,
+        folders?: readonly ApprovedFolder[],
     ): Promise<ConnectorHostLocalGrant> {
         if (
             identity.settings.slot !== 0 ||
@@ -97,6 +99,7 @@ export class ConnectorHostGrant {
         }
         const terminalSupported: boolean =
             enabled &&
+            folders === undefined &&
             (await HostTerminal.available(
                 process.platform === 'win32'
                     ? await HostWindowsBuild.verifiedExecutable()
@@ -113,10 +116,13 @@ export class ConnectorHostGrant {
                       ? ConnectorHostPlatform.MacOs
                       : ConnectorHostPlatform.Linux,
             directory: tasks,
-            tools: Object.values(ConnectorHostTool).filter(
-                (tool: ConnectorHostTool): boolean =>
-                    terminalSupported || !tool.startsWith('terminal_'),
-            ),
+            tools:
+                folders === undefined
+                    ? Object.values(ConnectorHostTool).filter(
+                          (tool: ConnectorHostTool): boolean =>
+                              terminalSupported || !tool.startsWith('terminal_'),
+                      )
+                    : [...ConnectorFolderAccess.tools],
         };
         const unsigned: Omit<ConnectorHostLocalGrant, 'signature'> = {
             authorityId: identity.settings.authorityId,
@@ -125,6 +131,9 @@ export class ConnectorHostGrant {
             journalId: previous?.journalId ?? randomBytes(32).toString('hex'),
             journalInitialized: previous !== null,
             profile,
+            ...(folders === undefined
+                ? {}
+                : { folders: ConnectorFolderAccess.decode(folders, tasks) }),
         };
         const grant: ConnectorHostLocalGrant = {
             ...unsigned,
@@ -169,15 +178,29 @@ export class ConnectorHostGrant {
             'journalId',
             'journalInitialized',
             'profile',
+            'folders',
             'signature',
         ]);
+        const profile: ConnectorHostProfile = ConnectorHostCodec.profile(value['profile']);
+        const folders: readonly ApprovedFolder[] | undefined =
+            value['folders'] === undefined
+                ? undefined
+                : ConnectorFolderAccess.decode(value['folders'], profile.directory);
+        if (
+            folders &&
+            (!profile.enabled ||
+                JSON.stringify(profile.tools) !== JSON.stringify(ConnectorFolderAccess.tools))
+        ) {
+            throw new Error('Invalid folder tool scope');
+        }
         const grant: ConnectorHostLocalGrant = {
             authorityId: Boundary.id(value['authorityId']),
             environmentId: Boundary.id(value['environmentId']),
             enrollmentId: ConnectorEnrollmentCodec.id(value['enrollmentId']),
             journalId: ConnectorEnrollmentCodec.digest(value['journalId']),
             journalInitialized: Boundary.boolean(value['journalInitialized']),
-            profile: ConnectorHostCodec.profile(value['profile']),
+            profile,
+            ...(folders === undefined ? {} : { folders }),
             signature: typeof value['signature'] === 'string' ? value['signature'] : '',
         };
         if (
@@ -209,6 +232,7 @@ export class ConnectorHostGrant {
                 value.journalId,
                 value.journalInitialized,
                 value.profile,
+                ...(value.folders === undefined ? [] : [value.folders]),
             ]),
         );
     }

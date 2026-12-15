@@ -146,6 +146,30 @@ export class ConnectorHostDiagnostics {
         }
     }
 
+    /** Match live retained launches only. A saved definition does not establish a connection. */
+    public async runningServers(workspace: HostWorkspace): Promise<readonly string[]> {
+        if (!this.#started.size) {
+            return [];
+        }
+        const catalog: ConnectorMcpCatalogView = await ConnectorMcpCatalogFacts.read(
+            this.directory,
+        );
+        const names: Set<string> = new Set();
+        for (const [id, started] of this.#started) {
+            if (!workspace.running(id)) {
+                continue;
+            }
+            const name: string | null = this.#server(started, catalog.launches);
+            if (
+                name !== null &&
+                catalog.summaries.some((entry: McpServerSummary): boolean => entry.name === name)
+            ) {
+                names.add(name);
+            }
+        }
+        return [...names];
+    }
+
     /**
      * Notes a successful operation that started or released a retained process.
      *

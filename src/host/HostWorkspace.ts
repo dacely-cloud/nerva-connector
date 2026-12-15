@@ -128,6 +128,11 @@ export class HostWorkspace implements AsyncDisposable {
         return new HostWorkspace(options, directory);
     }
 
+    /** Local diagnostics need only the liveness of a process owned by this workspace. */
+    public running(processId: string): boolean {
+        return this.#processes.get(processId)?.ended === false;
+    }
+
     /** Read-only PATH and variable presence uses this runtime's own environment without a subprocess. */
     public async inspectEnvironment(
         request: HostEnvironmentRequest,

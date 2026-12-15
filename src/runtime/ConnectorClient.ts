@@ -9,6 +9,7 @@ import { ConnectorConnectionLog } from './ConnectorConnectionLog.js';
 import { ConnectorClientState } from './ConnectorClientState.js';
 import { ConnectorRevocation } from './ConnectorRevocation.js';
 import type { ConnectorUnpair } from 'nerva-connector-protocol/protocol/ConnectorUnpair.js';
+import type { ConnectorHostLocalGrant } from './ConnectorHostGrantTypes.js';
 import { ConnectorClientHost } from './ConnectorClientHost.js';
 import {
     ConnectorClientConfiguration,
@@ -47,7 +48,14 @@ export class ConnectorClient implements AsyncDisposable {
     readonly #log: ConnectorConnectionLog | null;
     /** Reports verified local full-computer consent, independently from server scope and online publication. */
     public get hostEnabled(): boolean {
-        return this.hostDirectory !== null;
+        return this.hostDirectory !== null && !this.#host?.grant.folders;
+    }
+    /** Report live saved launches for local desktop inspection only. */
+    public async runningServers(): Promise<readonly string[]> {
+        return (await this.#host?.runningServers()) ?? [];
+    }
+    public get hostGrant(): ConnectorHostLocalGrant | null {
+        return this.#host?.grant ?? null;
     }
     /** The task directory of the verified active approval, independent of saved preferences. */
     public get hostDirectory(): string | null {
