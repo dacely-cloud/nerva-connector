@@ -65,6 +65,8 @@ export interface HostStdioTransport {
 export class HostStdioSocket implements ConnectorHostStdioLink, HostStdioTransport {
     /** Every device frame the lane sent, decoded as the account would decode it. */
     public readonly frames: ConnectorHostStdioDeviceFrame[] = [];
+    /** When the lane sent each frame in {@link HostStdioSocket.frames}, on the monotonic clock. */
+    public readonly sentAtMs: number[] = [];
     /** Bytes the socket reports as still unwritten. */
     public bufferedAmount: number = 0;
     readonly #lane: ConnectorHostStdioLane;
@@ -91,6 +93,7 @@ export class HostStdioSocket implements ConnectorHostStdioLink, HostStdioTranspo
             throw new Error('Host stdio device frame decoded as another kind');
         }
         this.frames.push(decoded.frame);
+        this.sentAtMs.push(performance.now());
     }
 
     /** Encodes one controller frame as the account would, decodes it as the connection does, and hands it over. */

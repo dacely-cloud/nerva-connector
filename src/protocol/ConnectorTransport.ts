@@ -264,6 +264,28 @@ export class ConnectorTransportLimits {
     public static readonly inspectMs: number = 1000;
     /** Fresh proof starts well before the original thirty-second lease expires. */
     public static readonly renewMs: number = 15000;
+    /**
+     * The longest the server can go unheard on a socket that survives: a renewal hello leaves at most
+     * {@link ConnectorTransportLimits.renewMs} after the last proof, and its challenge must arrive within
+     * {@link ConnectorTransportLimits.handshakeMs}.
+     *
+     * @remarks
+     * Frames the server sent during such a stall arrive together when it ends, so each receive budget's burst covers
+     * this long at its rate: a catch-up after any stall the socket survives stays within the budgets.
+     */
+    public static readonly stallMs: number =
+        ConnectorTransportLimits.renewMs + ConnectorTransportLimits.handshakeMs;
+    /** Frames per second the server may send outside the stdio lane, which has its own budget. */
+    public static readonly framesPerSecond: number = 32;
+    /**
+     * The window in which the device sends at most one second's stdio frame budget.
+     *
+     * @remarks
+     * The edge admits device stdio frames from a bucket of {@link ConnectorHostStdioLimits.framesPerSecond} frames
+     * refilled at that rate per second, and a frame over it costs the channel. Sending at most that many in any
+     * 1.25 s leaves a quarter second for network jitter to bunch frames up, as the edge does in the other direction.
+     */
+    public static readonly stdioSendWindowMs: number = 1250;
 }
 
 /** Only a confirmed connection may publish this signed customer-reported metadata. */

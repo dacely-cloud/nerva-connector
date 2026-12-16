@@ -15,6 +15,7 @@ import {
     type ConnectorHostStdioDeviceFrame,
 } from 'nerva-connector-protocol/protocol/ConnectorHostStdio.js';
 import type { ConnectorHostStdioLane } from './ConnectorHostStdioLane.js';
+import { ConnectorFrameBudget } from './ConnectorFrameBudget.js';
 import type { ConnectorHostServerFrame } from '../protocol/ConnectorTransport.js';
 import type { ExecutionDeliveryLink } from '../execution/ExecutionDeliveryLink.js';
 import { SystemInfo } from '../system/SystemInfo.js';
@@ -73,8 +74,6 @@ export class ConnectorClientConnection {
      * for one lease instead of ending the socket.
      */
     static readonly #inventoryDetailMs: number = 3000;
-    /** Frames per second the server may send outside the stdio lane, which has its own budget. */
-    static readonly #framesPerSecond: number = 32;
     #socket: ConnectorSocket | null = null;
     #executionLink: ExecutionDeliveryLink | null = null;
     #leaseId: string | null = null;
@@ -215,10 +214,21 @@ export class ConnectorClientConnection {
                 this.#end(ConnectorDisconnect.Authentication, caught, ConnectorFrameKind.Hello);
             }
         };
-        let frames: number = 0;
-        let general: number = 0;
-        let stdio: number = 0;
-        let window: number = performance.now();
+        const total: ConnectorFrameBudget = new ConnectorFrameBudget(
+            ConnectorTransportLimits.framesPerSecond + ConnectorHostStdioLimits.framesPerSecond,
+            ConnectorTransportLimits.stallMs,
+            performance.now(),
+        );
+        const general: ConnectorFrameBudget = new ConnectorFrameBudget(
+            ConnectorTransportLimits.framesPerSecond,
+            ConnectorTransportLimits.stallMs,
+            performance.now(),
+        );
+        const stdio: ConnectorFrameBudget = new ConnectorFrameBudget(
+            ConnectorHostStdioLimits.framesPerSecond,
+            ConnectorTransportLimits.stallMs,
+            performance.now(),
+        );
         const opened: number = performance.now();
         let closeCode: number = 1006;
         let closeReason: string = '';
@@ -246,12 +256,6 @@ export class ConnectorClientConnection {
             }
             let kind: ConnectorFrameKind | null = null;
             try {
-                if (performance.now() - window >= 1000) {
-                    frames = 0;
-                    general = 0;
-                    stdio = 0;
-                    window = performance.now();
-                }
                 const maximum: number =
                     this.#leaseId !== null && this.host !== null
                         ? ConnectorHostLimits.frameBytes
@@ -260,9 +264,7 @@ export class ConnectorClientConnection {
                           : ConnectorTransportLimits.frameBytes;
                 if (
                     binary ||
-                    ++frames >
-                        ConnectorClientConnection.#framesPerSecond +
-                            ConnectorHostStdioLimits.framesPerSecond ||
+                    !total.take(performance.now()) ||
                     !Buffer.isBuffer(data) ||
                     data.byteLength > maximum
                 ) {
@@ -282,14 +284,14 @@ export class ConnectorClientConnection {
                     if (lane === null || this.#leaseId === null) {
                         throw new Error('Host stdio lane is unavailable');
                     }
-                    if (++stdio > ConnectorHostStdioLimits.framesPerSecond) {
-                        lane.limit(frame.frame);
-                    } else {
+                    if (stdio.take(performance.now())) {
                         lane.receive(frame.frame);
+                    } else {
+                        lane.limit(frame.frame);
                     }
                     return;
                 }
-                if (++general > ConnectorClientConnection.#framesPerSecond) {
+                if (!general.take(performance.now())) {
                     throw new Error('Connector frame rate exceeded');
                 }
                 if (frame.kind === ConnectorFrameKind.Unpaired) {

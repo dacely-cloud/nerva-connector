@@ -96,7 +96,7 @@ function republished(
 }
 
 it.skipIf(process.platform !== 'linux')(
-    'the connection advertises stdio, carries it beside the host lane, holds it across renewal and limits its rate',
+    'the connection advertises stdio, carries it beside the host lane, holds it across renewal, and admits a catch-up burst within budgets that close a channel before they end the socket',
     async (): Promise<void> => {
         vi.spyOn(SystemInfo, 'read').mockResolvedValue(inventory);
         await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
@@ -222,8 +222,9 @@ it.skipIf(process.platform !== 'linux')(
             }
             expect(channel.text(ConnectorHostStdioStream.Stdout)).toMatch(/^(tick\n)+/);
 
-            const burst: readonly ConnectorHostStdioControllerFrame[] = Array.from(
-                { length: ConnectorHostStdioLimits.framesPerSecond + 8 },
+            channel.renew(channel.renewed());
+            const catchUp: readonly ConnectorHostStdioControllerFrame[] = Array.from(
+                { length: 600 },
                 (): ConnectorHostStdioControllerFrame =>
                     channel.sign({
                         kind: ConnectorHostStdioControllerKind.Credit,
@@ -231,18 +232,69 @@ it.skipIf(process.platform !== 'linux')(
                         stderrOffset: 0n,
                     }),
             );
-            await delay(1100);
-            for (const frame of burst) {
+            for (const frame of catchUp) {
                 channel.deliver(frame);
             }
+            channel.input(0n, 'x');
+            await channel.until((frames: readonly ConnectorHostStdioDeviceFrame[]): boolean =>
+                frames.some(
+                    (frame: ConnectorHostStdioDeviceFrame): boolean => frame.stdinOffset === 1n,
+                ),
+            );
+            expect(
+                channel.received.some(
+                    (frame: ConnectorHostStdioDeviceFrame): boolean =>
+                        frame.kind === ConnectorHostStdioDeviceKind.Closed,
+                ),
+            ).toBe(false);
+
+            await delay(2500);
+            channel.renew(channel.renewed());
+            const stray: ConnectorHostStdioControllerFrame = new HostStdioController(
+                fixture,
+                new PeerStdioTransport(peer),
+                HostStdioController.body(
+                    fixture,
+                    grant,
+                    {
+                        jobId: permit.jobId,
+                        sequence: permit.sequence,
+                        requestHash: permit.requestHash,
+                        responseHash: started.responseHash,
+                    },
+                    processId,
+                    second.leaseId,
+                ),
+            ).sign(
+                {
+                    kind: ConnectorHostStdioControllerKind.Credit,
+                    stdoutOffset: 0n,
+                    stderrOffset: 0n,
+                },
+                2n,
+            );
+            const stdioBurst: number =
+                (ConnectorHostStdioLimits.framesPerSecond * ConnectorTransportLimits.stallMs) /
+                1000;
+            for (let sent: number = 0; sent < stdioBurst + 400; sent++) {
+                channel.deliver(stray);
+            }
+            channel.credit();
             expect(await channel.closed()).toBe(ConnectorHostStdioClosedReason.Limit);
             await delay(100);
             expect(peer.ended).toBe(false);
             peer.assertHealthy();
+
+            for (let sent: number = 0; sent < 2000; sent++) {
+                channel.deliver(stray);
+            }
+            await vi.waitFor((): void => {
+                expect(peer.ended).toBe(true);
+            });
         } finally {
             stop.abort();
             await running;
         }
     },
-    30000,
+    60000,
 );

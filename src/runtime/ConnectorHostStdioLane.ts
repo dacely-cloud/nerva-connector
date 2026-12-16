@@ -5,6 +5,7 @@ import {
     ConnectorHostStdioClosedReason,
     ConnectorHostStdioControllerKind,
     ConnectorHostStdioDeviceKind,
+    ConnectorHostStdioLimits,
     type ConnectorHostStdioControllerFrame,
     type ConnectorHostStdioDeviceFrame,
     type ConnectorHostStdioOpen,
@@ -78,10 +79,12 @@ interface ConnectorHostStdioLease {
  * local consent still allows `process_read` and `process_write` under the permit's grant. An open that does not verify
  * gets no answer, since the device signs nothing in reply to unverified input; every other refusal is a signed
  * `closed`. A higher generation supersedes the process's current channel. Device frames leave in order through one
- * queue, which holds them while the lease renews and while the socket already buffers
- * {@link ConnectorTransportLimits.stdioSocketBytes}; the socket's backlog reserves that room beside the durable host frame
- * bound, so durable host results are never refused behind stdio. Logs
- * name opens and closes, never stdio bytes.
+ * queue, which holds them while the lease renews, while the socket already buffers
+ * {@link ConnectorTransportLimits.stdioSocketBytes}, and while {@link ConnectorHostStdioLimits.framesPerSecond} frames
+ * left in the last {@link ConnectorTransportLimits.stdioSendWindowMs}, the pace the edge admits without costing a
+ * channel. Channels waiting for that room coalesce their output meanwhile. The socket's backlog reserves the stdio room
+ * beside the durable host frame bound, so durable host results are never refused behind stdio. Logs name opens and
+ * closes, never stdio bytes.
  */
 export class ConnectorHostStdioLane implements ConnectorHostStdioPort {
     /** Native WebSocket has no drain event, so a lane waiting for socket room rechecks it this often. */
@@ -111,6 +114,11 @@ export class ConnectorHostStdioLane implements ConnectorHostStdioPort {
     #current: ConnectorHostStdioLease | null = null;
     #previous: ConnectorHostStdioLease | null = null;
     #drain: NodeJS.Timeout | null = null;
+    /** When each of the last {@link ConnectorHostStdioLimits.framesPerSecond} device frames left, on the monotonic clock. */
+    readonly #sentAtMs: Float64Array = new Float64Array(
+        ConnectorHostStdioLimits.framesPerSecond,
+    ).fill(Number.NEGATIVE_INFINITY);
+    #sends: number = 0;
 
     /**
      * @param identity - The enrolled device: its key signs device frames and its authority key verifies permits
@@ -247,6 +255,7 @@ export class ConnectorHostStdioLane implements ConnectorHostStdioPort {
 
     public wait(channel: ConnectorHostStdioChannel): void {
         this.#waiting.add(channel);
+        this.#flush();
     }
 
     public room(): boolean {
@@ -254,7 +263,7 @@ export class ConnectorHostStdioLane implements ConnectorHostStdioPort {
             !this.#held &&
             this.#link !== null &&
             this.#outbox.length === 0 &&
-            this.#link.bufferedAmount < ConnectorTransportLimits.stdioSocketBytes
+            this.#delay(this.#link) === 0
         );
     }
 
@@ -469,29 +478,64 @@ export class ConnectorHostStdioLane implements ConnectorHostStdioPort {
         );
     }
 
+    /**
+     * Sends queued frames while there is room, then lets waiting channels produce more; when room runs out with
+     * frames queued or channels waiting, it rechecks once room is due.
+     */
     #flush(): void {
         const link: ConnectorHostStdioLink | null = this.#link;
         if (this.#held || link === null) {
             return;
         }
         while (this.#outbox.length !== 0) {
-            if (link.bufferedAmount >= ConnectorTransportLimits.stdioSocketBytes) {
-                this.#drain ??= setTimeout((): void => {
-                    this.#drain = null;
-                    this.#flush();
-                }, ConnectorHostStdioLane.#drainMs);
+            const delayMs: number = this.#delay(link);
+            if (delayMs !== 0) {
+                this.#recheck(delayMs);
                 return;
             }
             const frame: ConnectorHostStdioDeviceFrame | undefined = this.#outbox.shift();
             if (frame !== undefined) {
+                this.#sentAtMs[this.#sends % this.#sentAtMs.length] = performance.now();
+                this.#sends++;
                 link.send(frame);
             }
         }
-        if (this.room()) {
-            for (const channel of this.#waiting) {
-                channel.schedule();
-            }
-            this.#waiting.clear();
+        if (this.#waiting.size === 0) {
+            return;
         }
+        const delayMs: number = this.#delay(link);
+        if (delayMs !== 0) {
+            this.#recheck(delayMs);
+            return;
+        }
+        for (const channel of this.#waiting) {
+            channel.schedule();
+        }
+        this.#waiting.clear();
+    }
+
+    #recheck(delayMs: number): void {
+        this.#drain ??= setTimeout((): void => {
+            this.#drain = null;
+            this.#flush();
+        }, delayMs);
+    }
+
+    /**
+     * Milliseconds before another device frame may leave: while the socket buffers a full stdio backlog, until it is
+     * rechecked; while a full budget left within the send window, until the oldest of them leaves the window.
+     *
+     * @returns 0 when a frame may leave now
+     */
+    #delay(link: ConnectorHostStdioLink): number {
+        if (link.bufferedAmount >= ConnectorTransportLimits.stdioSocketBytes) {
+            return ConnectorHostStdioLane.#drainMs;
+        }
+        const oldest: number =
+            this.#sentAtMs[this.#sends % this.#sentAtMs.length] ?? Number.NEGATIVE_INFINITY;
+        return Math.max(
+            0,
+            Math.ceil(oldest + ConnectorTransportLimits.stdioSendWindowMs - performance.now()),
+        );
     }
 }

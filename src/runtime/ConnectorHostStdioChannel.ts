@@ -65,7 +65,7 @@ export interface ConnectorHostStdioPort {
     readonly verifier: PurposeVerifier;
     /** Queues one signed device frame for the socket, in order. */
     send(frame: ConnectorHostStdioDeviceFrame): void;
-    /** Whether more output frames may be produced now: not renewing, and room in the socket and the queue. */
+    /** Whether more output frames may be produced now: not renewing, room in the socket and the queue, and within the send pace. */
     room(): boolean;
     /** Schedules the channel's next output pass once there is room again. */
     wait(channel: ConnectorHostStdioChannel): void;

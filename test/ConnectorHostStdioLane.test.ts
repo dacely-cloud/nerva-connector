@@ -17,6 +17,7 @@ import {
     ConnectorHostStdioClosedReason,
     ConnectorHostStdioControllerKind,
     ConnectorHostStdioDeviceKind,
+    ConnectorHostStdioLimits,
     ConnectorHostStdioStream,
     type ConnectorHostStdioControllerFrame,
     type ConnectorHostStdioDeviceFrame,
@@ -27,6 +28,7 @@ import {
 } from 'nerva-connector-protocol/protocol/ConnectorHostStdio.js';
 import { ConnectorHostStdioProof } from 'nerva-connector-protocol/protocol/ConnectorHostStdioProof.js';
 import { SigningKey } from '../src/identity/SigningKey.js';
+import { ConnectorTransportLimits } from '../src/protocol/ConnectorTransport.js';
 import {
     ConnectorActivityState,
     type ConnectorActivityEntry,
@@ -414,6 +416,61 @@ describe.skipIf(process.platform !== 'linux')('host stdio lane', (): void => {
         expect(channel.text(ConnectorHostStdioStream.Stdout)).toBe('a'.repeat(200000));
         channel.close();
         expect(await channel.closed()).toBe(ConnectorHostStdioClosedReason.Requested);
+    });
+
+    it('paces its frames to the edge stdio budget and coalesces output while it waits', async (): Promise<void> => {
+        await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
+        const host: StartedHost = await paired(fixture);
+        const started: StartedProcess = await start(
+            host,
+            "let n = 0; const t = setInterval(() => { process.stdout.write('x'); if (++n === 3000) { clearInterval(t); } }, 0);",
+        );
+        const channel: HostStdioController = controller(host, started);
+        channel.open(0n, { stdout: 0n, stderr: 0n });
+        const frames: readonly ConnectorHostStdioDeviceFrame[] = await channel.until(
+            has(ConnectorHostStdioDeviceKind.Exit),
+            30000,
+        );
+        expect(channel.text(ConnectorHostStdioStream.Stdout)).toBe('x'.repeat(3000));
+        const outputs: number = frames.filter(
+            (frame: ConnectorHostStdioDeviceFrame): boolean =>
+                frame.kind === ConnectorHostStdioDeviceKind.Output,
+        ).length;
+        expect(outputs).toBeLessThan(3000);
+        const sentAtMs: readonly number[] = host.socket.sentAtMs;
+        let most: number = 0;
+        let first: number = 0;
+        for (let last: number = 0; last < sentAtMs.length; last++) {
+            while (
+                (sentAtMs[last] ?? 0) - (sentAtMs[first] ?? 0) >=
+                ConnectorTransportLimits.stdioSendWindowMs
+            ) {
+                first++;
+            }
+            most = Math.max(most, last - first + 1);
+        }
+        expect(most).toBe(ConnectorHostStdioLimits.framesPerSecond);
+    });
+
+    it('resumes output once the socket drains, with no other frame to wake it', async (): Promise<void> => {
+        await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
+        const host: StartedHost = await paired(fixture);
+        const started: StartedProcess = await start(
+            host,
+            "setTimeout(() => process.stdout.write('late\\n'), 300); setInterval(() => undefined, 1000);",
+        );
+        const channel: HostStdioController = controller(host, started);
+        channel.open(0n, { stdout: 0n, stderr: 0n });
+        await channel.until(has(ConnectorHostStdioDeviceKind.Opened));
+        host.socket.bufferedAmount = ConnectorTransportLimits.stdioSocketBytes;
+        const held: number = host.socket.frames.length;
+        await delay(600);
+        expect(host.socket.frames.length).toBe(held);
+        host.socket.bufferedAmount = 0;
+        await channel.until(
+            (): boolean => channel.text(ConnectorHostStdioStream.Stdout) === 'late\n',
+            2000,
+        );
     });
 
     it('ends with lost when the ring moved past the next offset, and on a resume older than it retains', async (): Promise<void> => {
