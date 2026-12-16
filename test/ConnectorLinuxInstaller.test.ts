@@ -3,12 +3,13 @@
 
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { ConnectorLinuxInstaller } from '../script/ConnectorLinuxInstaller.js';
 import { ConnectorPosixArchitecture } from '../script/ConnectorPosixPlatform.js';
+import { LinuxPrivateGroup } from '../src/local/LinuxPrivateGroup.js';
 import { ConnectorLinuxInstallerFixture } from './support/ConnectorLinuxInstallerFixture.js';
 
 describe.skipIf(process.platform !== 'linux')('standalone Linux installer', (): void => {
@@ -192,6 +193,81 @@ describe.skipIf(process.platform !== 'linux')('standalone Linux installer', (): 
             ]),
         ).rejects.toThrow();
         expect(await readFile(join(destination, 'personal.txt'), 'utf8')).toBe('keep this too');
+    });
+
+    it('installs beneath Debian and Ubuntu group-writable ~/.local folders in the account’s private group', async (): Promise<void> => {
+        await using fixture: ConnectorLinuxInstallerFixture =
+            await ConnectorLinuxInstallerFixture.create();
+        const local: string = join(fixture.directory, '.local');
+        await mkdir(join(local, 'share'), { recursive: true, mode: 0o700 });
+        await mkdir(join(local, 'bin'), { mode: 0o700 });
+        for (const folder of [local, join(local, 'share'), join(local, 'bin')]) {
+            await chmod(folder, 0o775);
+        }
+        const owned: boolean = await new LinuxPrivateGroup({
+            passwd: '/etc/passwd',
+            group: '/etc/group',
+        }).owns(BigInt(process.getuid?.() ?? -1), BigInt(process.getgid?.() ?? -1));
+        const install: () => Promise<Awaited<ReturnType<typeof execFile.__promisify__>>> = () =>
+            promisify(execFile)('/bin/sh', [fixture.installer], {
+                env: { ...process.env, HOME: fixture.directory },
+            });
+        if (owned) {
+            await install();
+            expect((await readdir(join(local, 'lib/nerva-connector'))).sort()).toEqual(
+                [...ConnectorLinuxInstaller.files].sort(),
+            );
+            expect(await readdir(join(local, 'bin'))).toEqual(['connector']);
+        } else {
+            await expect(install()).rejects.toThrow('other accounts can change ' + local);
+        }
+        await chmod(local, 0o777);
+        await expect(install()).rejects.toThrow('other accounts can change ' + local);
+    });
+
+    it('accepts --destination=FOLDER, ~/ and relative folders with a trailing slash, and names an unknown option', async (): Promise<void> => {
+        await using fixture: ConnectorLinuxInstallerFixture =
+            await ConnectorLinuxInstallerFixture.create();
+        const options: { readonly env: NodeJS.ProcessEnv; readonly cwd: string } = {
+            env: { ...process.env, HOME: fixture.directory },
+            cwd: fixture.directory,
+        };
+        const install: (...args: readonly string[]) => Promise<unknown> = (...args) =>
+            promisify(execFile)('/bin/sh', [fixture.installer, ...args, '--no-shortcuts'], options);
+        await install('--destination=' + join(fixture.directory, 'one') + '/');
+        await install('--destination', '~/two/');
+        await install('--destination', 'three');
+        await install('--destination', './Programs/four');
+        for (const name of ['one', 'two', 'three', 'Programs/four']) {
+            expect((await readdir(join(fixture.directory, name))).sort()).toEqual(
+                [...ConnectorLinuxInstaller.files].sort(),
+            );
+        }
+        await expect(install('\u2014destination', join(fixture.directory, 'five'))).rejects.toThrow(
+            'Unknown option \u2014destination',
+        );
+        await expect(install('--destination', '')).rejects.toThrow('Use --destination FOLDER');
+    });
+
+    it('names the missing libatomic1 package when the bundled runtime cannot load, and installs nothing', async (): Promise<void> => {
+        await using fixture: ConnectorLinuxInstallerFixture =
+            await ConnectorLinuxInstallerFixture.create();
+        await writeFile(
+            join(fixture.application, 'node'),
+            "#!/bin/sh\necho 'node: error while loading shared libraries: libatomic.so.1: cannot open shared object file' >&2\nexit 127\n",
+            { mode: 0o700 },
+        );
+        await fixture.build();
+        const destination: string = join(fixture.directory, 'program');
+        await expect(
+            promisify(execFile)('/bin/sh', [
+                fixture.installer,
+                '--destination',
+                destination,
+                '--no-shortcuts',
+            ]),
+        ).rejects.toThrow('sudo apt install libatomic1');
+        expect((await readdir(fixture.directory)).sort()).toEqual(['Setup.run', 'app']);
     });
 
     it('refuses symlink ancestry without writing through it', async (): Promise<void> => {

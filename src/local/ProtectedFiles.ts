@@ -4,6 +4,7 @@
 import { constants } from 'node:fs';
 import { open, lstat, mkdir, readdir, type FileHandle } from 'node:fs/promises';
 import { isAbsolute, dirname, resolve, basename } from 'node:path';
+import { LinuxPrivateGroup } from './LinuxPrivateGroup.js';
 import { ProtectedFileLimits } from './ProtectedFileLimits.js';
 import type { BigIntStats } from 'node:fs';
 import { WindowsStateOwner } from '../windows/WindowsStateOwner.js';
@@ -61,11 +62,22 @@ export class ProtectedFiles {
         if (absolute !== path) {
             throw new Error('Canonical connector file references are required');
         }
-        await this.directory(dirname(absolute));
+        await this.directory(dirname(absolute), secret);
         return await ProtectedFiles.read(absolute, maximumBytes, secret);
     }
-    /** Validates an existing canonical directory and all parents without creating or relaxing their permissions. */
-    public static async directory(path: string): Promise<void> {
+    /**
+     * Validates an existing canonical directory and all parents without creating or relaxing their permissions.
+     *
+     * @remarks
+     * Each folder must belong to root or the caller, and only its owner may write to it. Group write
+     * is accepted only through the caller's Linux user private group; see {@link LinuxPrivateGroup}.
+     * A folder that holds secrets is created owner-only, so with `privateLeaf` that folder itself
+     * stays closed to its group and only its ancestors, such as `~/.local/share`, use the exception.
+     *
+     * @param path - Canonical absolute folder to validate together with its parents
+     * @param privateLeaf - Refuse group write on `path` itself even through the private group
+     */
+    public static async directory(path: string, privateLeaf: boolean = false): Promise<void> {
         if (process.platform === 'win32') {
             await WindowsStateOwner.request(WindowsStateOperation.Directory, {
                 path: this.path(path),
@@ -82,8 +94,10 @@ export class ProtectedFiles {
             const status: BigIntStats = await lstat(parent, { bigint: true });
             if (
                 !status.isDirectory() ||
-                (status.mode & 0o022n) !== 0n ||
-                (status.uid !== 0n && status.uid !== BigInt(process.getuid?.() ?? -1))
+                (status.uid !== 0n && status.uid !== BigInt(process.getuid?.() ?? -1)) ||
+                ((status.mode & 0o022n) !== 0n &&
+                    ((privateLeaf && parent === absolute) ||
+                        !(await LinuxPrivateGroup.writable(status))))
             ) {
                 throw new Error('Private connector file ancestry is untrusted');
             }

@@ -82,7 +82,10 @@ Linux installs offline for the current user in `~/.local/lib/nerva-connector`, o
 creates an applications-menu shortcut and a `connector` command in `~/.local/bin` that runs the installed launcher
 with its arguments. Neither is created with `--no-shortcuts`, which automatic updates use, so an update keeps the
 existing shortcut and command. It rejects symlink ancestry, unsafe writable ancestors and existing unrelated files,
-including a `~/.local/bin/connector` that another program installed. Updates replace only recognized program files;
+including a `~/.local/bin/connector` that another program installed. A folder writable only by the user's own
+Linux user private group, as Debian and Ubuntu create `~/.local` and `~/.local/share`, counts as owner-only: the group
+must be the user's primary group, appear once in `/etc/group` under the user's name with no other member and be no
+other local account's primary group. The installers, the connector and the native updater apply the same rule. Updates replace only recognized program files;
 device state stays separately in `~/.local/share/nerva-connector`. Stop the connector before manually running
 another installer.
 

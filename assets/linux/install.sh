@@ -8,16 +8,23 @@ destination=
 shortcuts=1
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --destination) [ "$#" -ge 2 ] || fail 'Use --destination PATH'; destination=$2; shift 2 ;;
+        --destination) [ "$#" -ge 2 ] && [ -n "$2" ] || fail 'Use --destination FOLDER'; destination=$2; shift 2 ;;
+        --destination=?*) destination=${1#--destination=}; shift ;;
         --no-shortcuts) shortcuts=0; shift ;;
-        --help) echo 'Usage: sh Nerva-Connector-Setup.run [--destination /absolute/path] [--no-shortcuts]'; echo 'Adds the applications-menu entry and the connector command in ~/.local/bin unless --no-shortcuts is given.'; exit 0 ;;
-        *) fail 'Use --destination PATH, --no-shortcuts or --help' ;;
+        -h|--help) echo 'Usage: sh Nerva-Connector-Setup.run [--destination FOLDER] [--no-shortcuts]'; echo 'Installs in ~/.local/lib/nerva-connector unless --destination names another folder.'; echo 'Adds the applications-menu entry and the connector command in ~/.local/bin unless --no-shortcuts is given.'; exit 0 ;;
+        *) fail "Unknown option $1. Use --destination FOLDER, --no-shortcuts or --help" ;;
     esac
 done
 [ "$(uname -s)" = Linux ] || fail 'This installer requires Linux'
 case "$(uname -m)" in @NERVA_MACHINE@) ;; *) fail 'This installer targets @NERVA_ARCH@' ;; esac
 [ -n "${HOME:-}" ] || fail 'HOME must select your account directory'
-[ -n "$destination" ] || destination="$HOME/.local/lib/nerva-connector"
+if [ -z "$destination" ]; then
+    destination="$HOME/.local/lib/nerva-connector"
+else
+    case "$destination" in '~') destination=$HOME ;; '~/'*) destination="$HOME/${destination#??}" ;; esac
+    case "$destination" in /*) ;; *) cwd=$(pwd -P); destination="${cwd%/}/${destination#./}" ;; esac
+    while :; do case "$destination" in ?*/) destination=${destination%/} ;; *) break ;; esac; done
+fi
 case "$destination" in *\\*) fail 'Choose a folder without backslash characters; Node cannot load modules from that path' ;; esac
 @NERVA_PATH_CHECKS@
 ancestry "$destination"
@@ -74,7 +81,13 @@ actual=$(sha256sum "$work/payload.tar.gz"); actual=${actual%% *}
 mkdir "$work/next"
 tar -xzf "$work/payload.tar.gz" --no-same-owner --no-same-permissions -C "$work/next"
 chmod 700 "$work/next" "$work/next/node" "$work/next/nerva-connector" "$work/next/nerva-connector-exec" "$work/next/nerva-connector-files" "$work/next/nerva-connector-update"
-NODE_OPTIONS= NODE_PATH= NODE_EXTRA_CA_CERTS= NODE_TLS_REJECT_UNAUTHORIZED=1 "$work/next/node" --input-type=module -e 'if(process.platform!=="linux"||process.arch!=="@NERVA_ARCH@")process.exit(1)' || fail 'The bundled runtime cannot run on this system'
+runtime=$(NODE_OPTIONS= NODE_PATH= NODE_EXTRA_CA_CERTS= NODE_TLS_REJECT_UNAUTHORIZED=1 "$work/next/node" --input-type=module -e 'if(process.platform!=="linux"||process.arch!=="@NERVA_ARCH@")process.exit(1)' 2>&1) || {
+    case "$runtime" in
+        *libatomic.so.1*) fail 'The bundled runtime needs the libatomic1 package. Install it, for example with sudo apt install libatomic1 or sudo dnf install libatomic, then run this installer again' ;;
+    esac
+    [ -z "$runtime" ] || printf '%s\n' "$runtime" >&2
+    fail 'The bundled runtime cannot run on this system'
+}
 if [ -e "$destination" ]; then
     mv -- "$destination" "$work/previous"
     previous=1

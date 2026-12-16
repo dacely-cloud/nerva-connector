@@ -4,10 +4,17 @@
 import { constants, type BigIntStats } from 'node:fs';
 import { lstat, mkdir, open, readdir, type FileHandle } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { LinuxPrivateGroup } from '../local/LinuxPrivateGroup.js';
 
 /** Program publication permits macOS's root-owned administrator directories while keeping updater state owner-private. */
 export class ConnectorUpdatePaths {
-    /** No symlink, traversal, control character or untrusted writable ancestor can select an update destination. */
+    /**
+     * No symlink, traversal, control character or untrusted writable ancestor can select an update destination.
+     *
+     * @remarks
+     * Group write is accepted for macOS's root-owned `admin` folders and for folders in the caller's
+     * Linux user private group; see {@link LinuxPrivateGroup}.
+     */
     public static async directory(path: string, privateOwner: boolean = false): Promise<void> {
         if (
             !isAbsolute(path) ||
@@ -35,7 +42,9 @@ export class ConnectorUpdatePaths {
             if (
                 !status.isDirectory() ||
                 (status.uid !== 0n && status.uid !== BigInt(process.getuid?.() ?? -1)) ||
-                ((status.mode & 0o022n) !== 0n && !administrator)
+                ((status.mode & 0o022n) !== 0n &&
+                    !administrator &&
+                    !(await LinuxPrivateGroup.writable(status)))
             ) {
                 throw new Error('Update directory ancestry is untrusted');
             }

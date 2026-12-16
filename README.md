@@ -72,10 +72,16 @@ It installs for your account without administrator rights, Node, npm or a compil
 the applications menu, or type `connector` in a terminal: the installer adds that command to `~/.local/bin`. If your
 terminal does not find it, `~/.local/bin` is not on your `PATH` yet; most desktops add it when you next log in, or
 add `export PATH="$HOME/.local/bin:$PATH"` to `~/.profile`. A desktop terminal emulator is needed for the menu
-shortcut. To choose another program location, add `--destination "/absolute/path/Nerva Connector"`. Use
+shortcut. To choose another program location, add `--destination "$HOME/Programs/Nerva Connector"`; an absolute path,
+a `~/` path or a path relative to the current folder all work. Use
 `--no-shortcuts` to skip the menu shortcut and the `connector` command, for example on a machine without a desktop;
 then run `~/.local/lib/nerva-connector/nerva-connector` instead. Close the connector before manually running
 another installer. Installed before version 0.1.47? Run the current installer once to add the `connector` command.
+
+Only you may be able to change the folders on the way to the program, `~/.local/bin`, `~/.local/share` and the
+account link. Debian, Ubuntu and their derivatives create `~/.local` and `~/.local/share` as mode 775 in your own
+same-named group, which counts as yours. If the installer names a folder that other accounts can change, remove
+their write access with `chmod go-w` on that folder, or choose another `--destination`.
 
 ## First start
 
