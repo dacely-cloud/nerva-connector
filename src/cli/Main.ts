@@ -203,7 +203,11 @@ try {
                   ? (await ConnectorInstallation.read(selected, stop.signal)).pairingFile
                   : selected;
         await ConnectorLogout.run(pairingFile, stop.signal);
-        process.stdout.write(ConnectorCommandName.run('to get a new pairing code.') + '\n');
+        process.stdout.write(
+            'Machine removed from your account. ' +
+                ConnectorCommandName.run('to get a new pairing code.') +
+                '\n',
+        );
     } else if (
         args.length === 0 ||
         (args.length === 1 && args[0] === ConnectorLocalCommand.Help.valueOf())
