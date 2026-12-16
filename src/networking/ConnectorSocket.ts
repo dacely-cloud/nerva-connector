@@ -20,6 +20,8 @@ export interface ConnectorSocketOptions {
     readonly progress?: ConnectorStartupObserver;
     readonly ca: Buffer | undefined;
     readonly maximumPayload: number;
+    /** Unsent bytes the socket may hold before another send is refused. */
+    readonly backlogBytes: number;
     readonly handshakeMs: number;
 }
 
@@ -52,6 +54,7 @@ export class ConnectorSocket extends EventEmitter<ConnectorSocketEvents> {
     readonly #socket: WebSocket;
     readonly #dispatcher: NativeSocketDispatcher;
     readonly #maximumPayload: number;
+    readonly #backlogBytes: number;
     #opened: boolean = false;
     #closing: NodeJS.Timeout | null = null;
 
@@ -60,6 +63,7 @@ export class ConnectorSocket extends EventEmitter<ConnectorSocketEvents> {
         super();
         ConnectorNodeRuntime.assertCurrent();
         this.#maximumPayload = options.maximumPayload;
+        this.#backlogBytes = options.backlogBytes;
         this.#dispatcher = new NativeSocketDispatcher(
             endpoint,
             options.ca,
@@ -169,7 +173,7 @@ export class ConnectorSocket extends EventEmitter<ConnectorSocketEvents> {
         if (
             !this.isOpen ||
             Buffer.byteLength(value) > this.#maximumPayload ||
-            this.bufferedAmount > this.#maximumPayload
+            this.bufferedAmount > this.#backlogBytes
         ) {
             throw new Error('Native connector socket send budget exceeded');
         }

@@ -19,7 +19,13 @@ import {
     type ConnectorHostAcknowledged,
 } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import { ConnectorFolderAccess } from './ConnectorFolderAccess.js';
-import type { HostWorkspaceAccess } from '../host/HostWorkspaceTypes.js';
+import {
+    HostOperation,
+    type HostStdioProcess,
+    type HostWorkspaceAccess,
+} from '../host/HostWorkspaceTypes.js';
+import type { ConnectorHostStdioPermit } from 'nerva-connector-protocol/protocol/ConnectorHostStdio.js';
+import { ConnectorHostStdioLane } from './ConnectorHostStdioLane.js';
 import { HostWorkspace } from '../host/HostWorkspace.js';
 import { HostTerminal } from '../host/HostTerminal.js';
 import { HostMcpProtocol, type HostJsonObject } from '../host/HostMcpProtocol.js';
@@ -65,6 +71,14 @@ const HostConsentCheck = {
 /** Allowed values derive from the runtime mapping. */
 type HostConsentCheck = (typeof HostConsentCheck)[keyof typeof HostConsentCheck];
 
+/** The consent one admitted operation claims: the grant it was issued under, its expiry and the tools it uses. */
+interface ConnectorHostConsentClaim {
+    readonly grantId: string;
+    readonly grantRevision: bigint;
+    readonly expiresAtMs: bigint;
+    readonly tools: readonly ConnectorHostTool[];
+}
+
 /** One verified delivery of an original host permit, bound to the lease it arrived on. */
 export interface ConnectorHostDelivery {
     /** The canonical permit as delivered. */
@@ -83,6 +97,7 @@ export class ConnectorClientHost implements AsyncDisposable {
     #workspace: HostWorkspace | null = null;
     #tools: HostMcpWorkspaceTools | null = null;
     #diagnostics: ConnectorHostDiagnostics | null = null;
+    #stdio: ConnectorHostStdioLane | null = null;
     #permit: ConnectorHostPermit | null = null;
     #task: Promise<ConnectorHostResponse> | null = null;
     #closed: boolean = false;
@@ -183,6 +198,20 @@ export class ConnectorClientHost implements AsyncDisposable {
                 if (!grant.folders) {
                     host.#diagnostics = new ConnectorHostDiagnostics(grant.profile.directory);
                 }
+                const owner: ConnectorClientHost = host;
+                host.#stdio = new ConnectorHostStdioLane(
+                    identity,
+                    grant,
+                    {
+                        authorize: (permit: ConnectorHostStdioPermit): Promise<void> =>
+                            owner.#authorizeStdio(permit),
+                        active: (): boolean => !owner.#closed && !owner.failed,
+                        process: (processId: string): HostStdioProcess | null =>
+                            owner.#workspace?.stdio(processId) ?? null,
+                    },
+                    activity,
+                    log,
+                );
                 host.#tools = new HostMcpWorkspaceTools(
                     host.#workspace,
                     host.#stop.signal,
@@ -270,6 +299,10 @@ export class ConnectorClientHost implements AsyncDisposable {
             throw new Error('Host observation support is inactive');
         }
         return this.#observations;
+    }
+    /** The streaming stdio lane, present while full computer access is enabled. */
+    public get stdio(): ConnectorHostStdioLane | null {
+        return this.#stdio;
     }
     /** A current transport supplies only its close callback, never account or local authority. */
     public bindLink(close: (() => void) | null): void {
@@ -453,6 +486,7 @@ export class ConnectorClientHost implements AsyncDisposable {
     async #dispose(): Promise<void> {
         this.#closed = true;
         clearInterval(this.#timer);
+        this.#stdio?.revoke();
         this.#stop.abort();
         this.#observations?.stop();
         this.#linkClose = null;
@@ -636,7 +670,43 @@ export class ConnectorClientHost implements AsyncDisposable {
             });
         }
         await this.journal.complete(permit, response);
+        this.#lifecycle(permit, response);
         return response;
+    }
+    /**
+     * Tells the stdio lane what a completed process lifecycle operation did.
+     *
+     * @remarks
+     * A successful `process_start` records the original a channel permit must name, with the hash of the exact
+     * response its completion signs; a successful `process_stop` or `process_release` lets that process's channel
+     * finish with `exit` and close. Called after the response was journaled, so a channel never names an original
+     * this computer could still answer differently.
+     */
+    #lifecycle(permit: ConnectorHostPermit, response: ConnectorHostResponse): void {
+        if (this.#stdio === null || response.outcome !== ConnectorHostOutcome.Succeeded) {
+            return;
+        }
+        if (permit.request.toolName === ConnectorHostTool.ProcessStart) {
+            const processId: string = ConnectorActivityArguments.parse(response.resultJson).text(
+                'processId',
+            );
+            if (processId !== '') {
+                this.#stdio.started(processId, {
+                    jobId: permit.jobId,
+                    sequence: permit.sequence,
+                    requestHash: permit.requestHash,
+                    responseHash: ConnectorHostProof.responseHash(response),
+                });
+            }
+        } else if (permit.request.toolName === ConnectorHostTool.ProcessStop) {
+            this.#stdio.stopped(
+                ConnectorActivityArguments.parse(permit.request.argumentsJson).text('processId'),
+            );
+        } else if (permit.request.toolName === ConnectorHostTool.ProcessRelease) {
+            this.#stdio.released(
+                ConnectorActivityArguments.parse(permit.request.argumentsJson).text('processId'),
+            );
+        }
     }
     /**
      * A started original whose operation is no longer running and left no response is answered as interrupted.
@@ -699,6 +769,55 @@ export class ConnectorClientHost implements AsyncDisposable {
     }
     /** Every refusal precedes the operation, so each one is a definitive admission denial. */
     async #authorize(access?: HostWorkspaceAccess): Promise<void> {
+        const permit: ConnectorHostPermit | null = this.#permit;
+        await this.#consent(
+            permit === null
+                ? null
+                : {
+                      grantId: permit.request.grantId,
+                      grantRevision: permit.request.grantRevision,
+                      expiresAtMs: permit.expiresAtMs,
+                      tools: [permit.request.toolName],
+                  },
+            access === undefined ? [] : [access],
+        );
+    }
+    /**
+     * Admits a stdio channel by the same consent check a durable `process_read` and `process_write` pass.
+     *
+     * @remarks
+     * The permit's grant and revision must match the saved approval, which must allow both tools, and approved-folder
+     * access, which admits no process operation, refuses it like the durable path does.
+     */
+    async #authorizeStdio(permit: ConnectorHostStdioPermit): Promise<void> {
+        const access: Omit<HostWorkspaceAccess, 'operation'> = {
+            path: null,
+            destinationPath: null,
+            processId: permit.processId,
+        };
+        await this.#consent(
+            {
+                grantId: permit.grantId,
+                grantRevision: permit.grantRevision,
+                expiresAtMs: permit.expiresAtMs,
+                tools: [ConnectorHostTool.ProcessRead, ConnectorHostTool.ProcessWrite],
+            },
+            [
+                { ...access, operation: HostOperation.Output },
+                { ...access, operation: HostOperation.Input },
+            ],
+        );
+    }
+    /**
+     * Checks one claim against the saved approval, read again now.
+     *
+     * @param claim - What the admitted operation claims, or null when no operation is admitted
+     * @param accesses - The workspace accesses an approved-folder grant must allow
+     */
+    async #consent(
+        claim: ConnectorHostConsentClaim | null,
+        accesses: readonly HostWorkspaceAccess[],
+    ): Promise<void> {
         try {
             this.#active();
         } catch (cause: unknown) {
@@ -709,7 +828,6 @@ export class ConnectorClientHost implements AsyncDisposable {
                 { cause },
             );
         }
-        const permit: ConnectorHostPermit | null = this.#permit;
         let current: ConnectorHostLocalGrant | null;
         try {
             current = await ConnectorHostGrant.read(this.identity);
@@ -722,14 +840,14 @@ export class ConnectorClientHost implements AsyncDisposable {
             );
         }
         if (
-            permit === null ||
+            claim === null ||
             current === null ||
             !current.profile.enabled ||
             ConnectorHostCodec.encode(current) !== ConnectorHostCodec.encode(this.grant) ||
             current.journalId !== this.grant.journalId ||
-            current.profile.grantId !== permit.request.grantId ||
-            current.profile.grantRevision !== permit.request.grantRevision ||
-            permit.expiresAtMs <= BigInt(Date.now())
+            current.profile.grantId !== claim.grantId ||
+            current.profile.grantRevision !== claim.grantRevision ||
+            claim.expiresAtMs <= BigInt(Date.now())
         ) {
             throw new HostOperationError(
                 ConnectorHostErrorCode.AdmissionDenied,
@@ -737,10 +855,13 @@ export class ConnectorClientHost implements AsyncDisposable {
                 true,
             );
         }
-        if (current.folders && access) {
-            await ConnectorFolderAccess.authorize(current.folders, access);
+        if (current.folders) {
+            for (const access of accesses) {
+                await ConnectorFolderAccess.authorize(current.folders, access);
+            }
         }
-        if (!current.profile.tools.includes(permit.request.toolName)) {
+        const tools: readonly ConnectorHostTool[] = current.profile.tools;
+        if (!claim.tools.every((tool: ConnectorHostTool): boolean => tools.includes(tool))) {
             throw new HostOperationError(
                 ConnectorHostErrorCode.AdmissionDenied,
                 'This operation is not in the full computer approval on this computer. Approve the current tool list in /settings on that computer.',
@@ -787,6 +908,7 @@ export class ConnectorClientHost implements AsyncDisposable {
         this.#failed = true;
         clearInterval(this.#timer);
         this.#stop.abort();
+        this.#stdio?.revoke();
         this.#linkClose?.();
         await this.#workspace?.[Symbol.asyncDispose]();
     }
@@ -796,6 +918,7 @@ export class ConnectorClientHost implements AsyncDisposable {
         } catch {
             this.#failed = true;
             this.#stop.abort();
+            this.#stdio?.revoke();
             this.#linkClose?.();
         } finally {
             if (this.#inspection === task) {

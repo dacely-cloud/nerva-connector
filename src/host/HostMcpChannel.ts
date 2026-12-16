@@ -5,6 +5,8 @@ import { HostByteRing } from './HostByteRing.js';
 import { HostMcpFrames } from './HostMcpFrames.js';
 import type { HostJsonObject } from './HostMcpProtocol.js';
 import { HostReadRevision } from './HostReadRevision.js';
+import { HostStdin } from './HostStdin.js';
+import { HostStdinError, HostStdinFailure } from './HostStdinError.js';
 import { HostTurnQueue } from './HostTurnQueue.js';
 import { HostWorkspaceValidation } from './HostWorkspaceValidation.js';
 import {
@@ -12,6 +14,7 @@ import {
     HostWorkspaceLimits,
     type HostProcessRequest,
     type HostProcessSnapshot,
+    type HostStdioProcess,
 } from './HostWorkspaceTypes.js';
 
 /** One native MCP connection owns these operations for each of its private read/write handles. */
@@ -21,8 +24,14 @@ export interface HostMcpChannelOwner {
     detach(peer: HostMcpChannel): Promise<void>;
 }
 
-/** An independently cancellable handle on a multiplexed MCP stream. Its output contains only its own frames. */
-export class HostMcpChannel implements AsyncDisposable {
+/**
+ * An independently cancellable handle on a multiplexed MCP stream. Its output contains only its own frames.
+ *
+ * @remarks
+ * Its stdin offsets for {@link HostMcpChannel.inputAt} are its own, so each caller sharing one connection counts
+ * only the bytes it sent.
+ */
+export class HostMcpChannel implements AsyncDisposable, HostStdioProcess {
     public readonly changes: HostReadRevision = new HostReadRevision();
     readonly #stdout: HostByteRing = new HostByteRing(HostMcpFrames.maximumBytes + 1);
     readonly #stderr: HostByteRing = new HostByteRing();
@@ -46,6 +55,10 @@ export class HostMcpChannel implements AsyncDisposable {
     }
     #owner: HostMcpChannelOwner | null;
     readonly #writes: HostTurnQueue = new HostTurnQueue();
+    readonly #stdin: HostStdin = new HostStdin(
+        this.#writes,
+        (bytes: Buffer, end: boolean): Promise<void> => this.#stdinWrite(bytes, end),
+    );
     #queuedBytes: number = 0;
 
     /** Move a new caller to a compatible handshake before it has issued a tool request. */
@@ -97,6 +110,36 @@ export class HostMcpChannel implements AsyncDisposable {
         } finally {
             this.#queuedBytes -= bytes.length;
         }
+    }
+
+    /** Every stdin byte before this offset was written by {@link HostMcpChannel.inputAt}; durable writes move no offset. */
+    public get stdinOffset(): bigint {
+        return this.#stdin.offset;
+    }
+
+    /**
+     * Writes this caller's stdin bytes that start at an absolute offset exactly once, in its write turn order.
+     *
+     * @returns The written stdin offset once these bytes and every byte admitted before them were framed
+     * @throws {HostStdinError} Synchronously on a gap, a contradicted end or after a failed write
+     */
+    public inputAt(offset: bigint, bytes: Buffer, end: boolean): Promise<bigint> {
+        if (
+            !Buffer.isBuffer(bytes) ||
+            bytes.length > HostWorkspaceLimits.chunkBytes ||
+            typeof end !== 'boolean'
+        ) {
+            throw new Error('Invalid MCP process input');
+        }
+        return this.#stdin.write(offset, bytes, end);
+    }
+
+    /** Input after this caller ended or detached reports stdin as closed; a frame the router refuses is a failed write. */
+    async #stdinWrite(bytes: Buffer, end: boolean): Promise<void> {
+        if (this.#inputClosed || !this.#running || this.#owner === null) {
+            throw new HostStdinError(HostStdinFailure.Closed, 'MCP input is closed');
+        }
+        await this.#input(bytes, end);
     }
 
     async #input(bytes: Buffer, end: boolean): Promise<void> {

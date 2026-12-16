@@ -8,7 +8,8 @@ import { HostMcpFrames, mcpRecord } from '../src/host/HostMcpFrames.js';
 import type { HostJsonObject } from '../src/host/HostMcpProtocol.js';
 import { HostWindowsBuild } from '../src/host/HostWindowsBuild.js';
 import { HostWorkspace } from '../src/host/HostWorkspace.js';
-import type { HostProcessSnapshot } from '../src/host/HostWorkspaceTypes.js';
+import { HostStdinError, HostStdinFailure } from '../src/host/HostStdinError.js';
+import type { HostProcessSnapshot, HostStdioProcess } from '../src/host/HostWorkspaceTypes.js';
 
 /** An actual server keeps calls open until a client releases them and emits late replies on cancellation. */
 const server: string = `
@@ -66,6 +67,15 @@ class Peer {
             timeoutMs,
         });
         return new Peer(host, state.processId);
+    }
+
+    /** This caller's stdio handle, which writes stdin by its own absolute offsets. */
+    public stdio(): HostStdioProcess {
+        const stdio: HostStdioProcess | null = this.host.stdio(this.id);
+        if (stdio === null) {
+            throw new Error('A started MCP caller has a stdio handle');
+        }
+        return stdio;
     }
 
     public send(frame: HostJsonObject): Promise<void> {
@@ -260,3 +270,61 @@ it('a frame that would overfill the shared pipe backlog waits for it to drain in
     }
     expect(answer).toMatchObject({ id: 3, result: { name: 'large-b', size: data.length } });
 }, 30000);
+
+it('each caller of a shared connection writes stdin exactly once by its own offsets', async (): Promise<void> => {
+    await using host: HostWorkspace = await workspace();
+    const [a, b]: readonly [Peer, Peer] = await Promise.all([Peer.open(host), Peer.open(host)]);
+    const hello: Buffer = HostMcpFrames.bytes({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+            protocolVersion: '2025-11-25',
+            clientInfo: { name: 'nexa', version: '1' },
+            capabilities: {},
+        },
+    });
+    const ready: Buffer = HostMcpFrames.bytes({
+        jsonrpc: '2.0',
+        method: 'notifications/initialized',
+    });
+    const handshake: bigint = BigInt(hello.length + ready.length);
+    for (const peer of [a, b]) {
+        const stdio: HostStdioProcess = peer.stdio();
+        const half: number = Math.floor(hello.length / 2);
+        expect(await stdio.inputAt(0n, hello.subarray(0, half), false)).toBe(BigInt(half));
+        expect(await stdio.inputAt(BigInt(half - 3), hello.subarray(half - 3), false)).toBe(
+            BigInt(hello.length),
+        );
+        expect(await stdio.inputAt(0n, hello, false)).toBe(BigInt(hello.length));
+        expect(await stdio.inputAt(BigInt(hello.length), ready, false)).toBe(handshake);
+        expect(stdio.stdinOffset).toBe(handshake);
+    }
+    const [first, second]: readonly HostJsonObject[] = await Promise.all([a.next(), b.next()]);
+    expect(first).toMatchObject({ id: 1, result: { hellos: 1 } });
+    expect(second).toEqual(first);
+    const call: Buffer = HostMcpFrames.bytes({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'once' },
+    });
+    const after: bigint = handshake + BigInt(call.length);
+    expect(await a.stdio().inputAt(handshake, call, false)).toBe(after);
+    expect(await a.stdio().inputAt(handshake, call, false)).toBe(after);
+    expect(await a.stdio().inputAt(handshake + 1n, call.subarray(1), false)).toBe(after);
+    expect(await a.next()).toMatchObject({ id: 2, result: { name: 'once', ready: 1 } });
+    let refusal: HostStdinFailure | null = null;
+    try {
+        void a.stdio().inputAt(after + 1n, call, false);
+    } catch (caught: unknown) {
+        refusal = caught instanceof HostStdinError ? caught.failure : null;
+    }
+    expect(refusal).toBe(HostStdinFailure.Gap);
+    await a.send({ id: 3, method: 'tools/call', params: { name: 'next' } });
+    expect(await a.next()).toMatchObject({ id: 3, result: { name: 'next' } });
+    expect(a.stdio().stdinOffset).toBe(after);
+    expect(b.stdio().stdinOffset).toBe(handshake);
+    await host.release(a.id);
+    await host.release(b.id);
+});

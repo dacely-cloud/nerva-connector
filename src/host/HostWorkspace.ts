@@ -58,6 +58,7 @@ import {
     type HostFileDigestResult,
     type HostFileMetadata,
     type HostDirectoryPage,
+    type HostStdioProcess,
 } from './HostWorkspaceTypes.js';
 import type { ConnectorHostWriteMode } from 'nerva-connector-protocol/protocol/ConnectorHostArgumentChoices.js';
 
@@ -126,6 +127,20 @@ export class HostWorkspace implements AsyncDisposable {
             HostWorkspaceValidation.directory(options.windowsLauncher);
         }
         return new HostWorkspace(options, directory);
+    }
+
+    /**
+     * The started process handle a stdio channel attaches to.
+     *
+     * @remarks
+     * This runs no workspace operation and checks no authority: the caller authorizes the channel's `process_read` and
+     * `process_write` against its own permit first. Channel writes and reads then act on the handle directly, so a
+     * released handle or a closed workspace ends them through the handle itself.
+     *
+     * @returns The handle, or null when the workspace is closed or the process was released or never started here
+     */
+    public stdio(processId: string): HostStdioProcess | null {
+        return this.#closed ? null : (this.#processes.get(processId) ?? null);
     }
 
     /** Local diagnostics need only the liveness of a process owned by this workspace. */

@@ -27,6 +27,8 @@ export const ConnectorActivityLaneOperation = {
     UploadAbort: 'folder.upload-abort',
     CommandRun: 'command.run',
     CommandStop: 'command.stop',
+    /** One streaming stdio channel to a started program, from its open to its close. */
+    ProcessStdio: 'process.stdio',
 } as const;
 /** Lane operation names derive from their runtime mapping. */
 export type ConnectorActivityLaneOperation =

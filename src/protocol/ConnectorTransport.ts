@@ -11,6 +11,12 @@ import {
     type ConnectorHostAcknowledged,
 } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import { ConnectorHostCodec } from 'nerva-connector-protocol/protocol/ConnectorHostCodec.js';
+import {
+    ConnectorHostStdioLimits,
+    type ConnectorHostStdioControllerFrame,
+    type ConnectorHostStdioDeviceFrame,
+} from 'nerva-connector-protocol/protocol/ConnectorHostStdio.js';
+import { ConnectorHostStdioCodec } from 'nerva-connector-protocol/protocol/ConnectorHostStdioCodec.js';
 
 import {
     ConnectorInteractiveProtocol,
@@ -81,6 +87,8 @@ export enum ConnectorFrameKind {
     HostResult = 'host-result',
     HostAcknowledgment = 'host-acknowledgment',
     HostAcknowledged = 'host-acknowledged',
+    HostStdioControl = 'host-stdio-control',
+    HostStdioDevice = 'host-stdio-device',
     Unpair = 'unpair',
     Unpaired = 'unpaired',
     LinkStart = 'link-start',
@@ -166,8 +174,48 @@ export class ConnectorTransportLimits {
     public static readonly fileFrameBytes: number = 131072;
     /** Two command lanes retain individually bounded signed terminal envelopes. */
     public static readonly executionFrameBytes: number = 131072;
+    /**
+     * Most UTF-8 bytes of one stdio transport frame: the protocol's frame bound plus the wrapper around it.
+     *
+     * @remarks
+     * The wrapper is `{"kind":<kind>,"frame":<frame>}`, so its overhead is measured from the longer of the two stdio
+     * kinds instead of being a second hand-chosen number; it is 38 bytes, for 131110 in all.
+     */
+    public static readonly stdioFrameBytes: number =
+        ConnectorHostStdioLimits.frameBytes +
+        Math.max(
+            ...[ConnectorFrameKind.HostStdioControl, ConnectorFrameKind.HostStdioDevice].map(
+                (kind: ConnectorFrameKind): number =>
+                    Buffer.byteLength('{"kind":' + JSON.stringify(kind) + ',"frame":}'),
+            ),
+        );
+    /**
+     * Unsent socket bytes below which the stdio lane may send another frame: one full output window, so a channel
+     * whose controller credits promptly is never starved by its own backlog.
+     */
+    public static readonly stdioSocketBytes: number = Number(
+        ConnectorHostStdioLimits.outputWindowBytes,
+    );
+    /**
+     * Unsent bytes a host socket may hold before another send is refused.
+     *
+     * @remarks
+     * Stdio sends only while the backlog is below {@link ConnectorTransportLimits.stdioSocketBytes}, so it adds at most
+     * that plus one stdio frame; durable host frames keep their own full {@link ConnectorHostLimits.frameBytes} on top
+     * and are never refused behind stdio output.
+     */
+    public static readonly hostBacklogBytes: number =
+        ConnectorHostLimits.frameBytes +
+        ConnectorTransportLimits.stdioSocketBytes +
+        ConnectorTransportLimits.stdioFrameBytes;
     /** Capability-specific envelopes cannot silently enlarge control or file message admission. */
     public static bytes(kind: ConnectorFrameKind): number {
+        if (
+            kind === ConnectorFrameKind.HostStdioControl ||
+            kind === ConnectorFrameKind.HostStdioDevice
+        ) {
+            return this.stdioFrameBytes;
+        }
         if (
             kind === ConnectorFrameKind.HostProfile ||
             kind === ConnectorFrameKind.HostPermit ||
@@ -269,6 +317,7 @@ export interface ConnectorJointWorkspaceRetryFrame {
 /** Only named control messages are accepted in either direction. */
 export type ConnectorClientFrame =
     | ConnectorHostClientFrame
+    | ConnectorStdioDeviceFrame
     | ConnectorUnpairFrame
     | ConnectorJointWorkspacePublicationFrame
     | ConnectorInventoryFrame
@@ -284,6 +333,7 @@ export type ConnectorClientFrame =
 /** Backend workloads and private controller state are absent from the public protocol. */
 export type ConnectorServerFrame =
     | ConnectorHostServerFrame
+    | ConnectorStdioControlFrame
     | ConnectorUnpairedFrame
     | ConnectorJointWorkspaceRetryFrame
     | ConnectorJointWorkspaceActivatedFrame
@@ -327,6 +377,22 @@ export type ConnectorHostClientFrame =
     ConnectorHostProfileFrame | ConnectorHostResultFrame | ConnectorHostAcknowledgedFrame;
 /** Device admission and local compaction are the only host server messages. */
 export type ConnectorHostServerFrame = ConnectorHostPermitFrame | ConnectorHostAcknowledgmentFrame;
+/**
+ * One controller-signed stdio frame for a started host process, relayed unchanged toward the device.
+ *
+ * @remarks
+ * `frame` is exactly the protocol object; the relay can neither forge nor alter it, and the device verifies it
+ * against the channel permit the controller presented.
+ */
+export interface ConnectorStdioControlFrame {
+    readonly kind: ConnectorFrameKind.HostStdioControl;
+    readonly frame: ConnectorHostStdioControllerFrame;
+}
+/** One device-signed stdio frame toward the controller; it never passes through a durable host lane. */
+export interface ConnectorStdioDeviceFrame {
+    readonly kind: ConnectorFrameKind.HostStdioDevice;
+    readonly frame: ConnectorHostStdioDeviceFrame;
+}
 /** First native Ready is journal-durable; the current lease is only its delivery wrapper. */
 export interface ConnectorExecutionInteractiveReadyFrame {
     readonly kind: ConnectorFrameKind.ExecutionInteractiveReady;
@@ -459,7 +525,15 @@ export class ConnectorTransportCodec {
             'update',
             'receipt',
             'proof',
+            'frame',
         ]);
+        if (value['kind'] === ConnectorFrameKind.HostStdioDevice) {
+            Boundary.record(raw, ['kind', 'frame']);
+            return {
+                kind: ConnectorFrameKind.HostStdioDevice,
+                frame: ConnectorHostStdioCodec.device(value['frame']),
+            };
+        }
         if (value['kind'] === ConnectorFrameKind.HostProfile) {
             Boundary.record(raw, ['kind', 'publication']);
             return {
@@ -627,7 +701,15 @@ export class ConnectorTransportCodec {
             'retryAfterMs',
             'receipt',
             'retry',
+            'frame',
         ]);
+        if (value['kind'] === ConnectorFrameKind.HostStdioControl) {
+            Boundary.record(raw, ['kind', 'frame']);
+            return {
+                kind: ConnectorFrameKind.HostStdioControl,
+                frame: ConnectorHostStdioCodec.controller(value['frame']),
+            };
+        }
         if (value['kind'] === ConnectorFrameKind.HostPermit) {
             Boundary.record(raw, ['kind', 'permit']);
             return {
@@ -777,6 +859,19 @@ export class ConnectorTransportCodec {
 
     /** Exact domain times are serialized only as decimal strings. */
     public static encode(frame: ConnectorClientFrame | ConnectorServerFrame): string {
+        if (
+            frame.kind === ConnectorFrameKind.HostStdioControl ||
+            frame.kind === ConnectorFrameKind.HostStdioDevice
+        ) {
+            Boundary.record(frame, ['kind', 'frame']);
+            return (
+                '{"kind":' +
+                JSON.stringify(frame.kind) +
+                ',"frame":' +
+                ConnectorHostStdioCodec.encode(frame.frame) +
+                '}'
+            );
+        }
         if (
             frame.kind === ConnectorFrameKind.ExecutionInteractiveReady ||
             frame.kind === ConnectorFrameKind.ExecutionInteractiveReadyStored

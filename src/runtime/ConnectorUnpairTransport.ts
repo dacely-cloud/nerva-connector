@@ -68,6 +68,7 @@ export class ConnectorUnpairTransport {
             {
                 ca: configuration.ca,
                 maximumPayload: ConnectorTransportLimits.frameBytes,
+                backlogBytes: ConnectorTransportLimits.frameBytes,
                 handshakeMs: ConnectorTransportLimits.handshakeMs,
             },
         );

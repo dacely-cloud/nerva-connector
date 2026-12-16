@@ -18,6 +18,7 @@ import {
     ConnectorActivityDescription,
     type ConnectorActivityDescribed,
 } from './ConnectorActivityDescription.js';
+import { ConnectorActivityLaneOperation } from './ConnectorActivityLane.js';
 
 /** One request in progress and what its outcome may change in the program list. */
 interface ConnectorActivityRun {
@@ -70,6 +71,7 @@ export class ConnectorActivityFeed implements ConnectorActivitySink, ConnectorAc
         ConnectorHostTool.ProcessWrite,
         ConnectorHostTool.TerminalWrite,
         ConnectorHostTool.TerminalResize,
+        ConnectorActivityLaneOperation.ProcessStdio,
     ]);
     readonly #running: Map<number, ConnectorActivityRun> = new Map<number, ConnectorActivityRun>();
     readonly #recent: (ConnectorActivityEntry | null)[] = new Array<ConnectorActivityEntry | null>(
@@ -214,6 +216,9 @@ export class ConnectorActivityFeed implements ConnectorActivitySink, ConnectorAc
                 title = 'Application launch unconfirmed';
             }
         }
+        if (run.toolName === ConnectorActivityLaneOperation.ProcessStdio) {
+            title = ConnectorActivityFeed.#stdioTitle(ConnectorActivityArguments.parse(resultJson));
+        }
         const entry: ConnectorActivityEntry = Object.freeze({
             ...run.entry,
             state,
@@ -244,6 +249,47 @@ export class ConnectorActivityFeed implements ConnectorActivitySink, ConnectorAc
     }
 
     /** Successful starts add a still-running program; ends, and reads that saw it exit, remove one. */
+    /**
+     * The finished title of a stdio channel: what it carried each way.
+     *
+     * @param counts - Decimal `stdinBytes`, `stdoutBytes` and `stderrBytes` the channel reported when it ended
+     */
+    static #stdioTitle(counts: ConnectorActivityArguments): string {
+        const sent: bigint = ConnectorActivityFeed.#count(counts.text('stdinBytes'));
+        const received: bigint =
+            ConnectorActivityFeed.#count(counts.text('stdoutBytes')) +
+            ConnectorActivityFeed.#count(counts.text('stderrBytes'));
+        return (
+            'Talked to a program: ' +
+            ConnectorActivityFeed.#bytes(sent) +
+            ' in, ' +
+            ConnectorActivityFeed.#bytes(received) +
+            ' out'
+        );
+    }
+
+    static #count(decimal: string): bigint {
+        return /^(?:0|[1-9][0-9]{0,19})$/u.test(decimal) ? BigInt(decimal) : 0n;
+    }
+
+    /** A byte count in the largest whole unit that keeps it readable, such as `512 bytes` or `3.4 MB`. */
+    static #bytes(count: bigint): string {
+        const units: readonly string[] = ['KB', 'MB', 'GB', 'TB'];
+        if (count < 1000n) {
+            return count.toString() + (count === 1n ? ' byte' : ' bytes');
+        }
+        let scaled: number = Number(count);
+        let unit: string = 'bytes';
+        for (const next of units) {
+            if (scaled < 1000) {
+                break;
+            }
+            scaled /= 1000;
+            unit = next;
+        }
+        return (scaled < 10 ? scaled.toFixed(1) : Math.round(scaled).toString()) + ' ' + unit;
+    }
+
     #track(run: ConnectorActivityRun, resultJson: string | null): void {
         const terminal: boolean | undefined = ConnectorActivityFeed.#starts.get(run.toolName);
         if (terminal !== undefined) {

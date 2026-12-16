@@ -414,6 +414,12 @@ export class ConnectorActivityDescription {
                 'Running a program',
                 ConnectorActivityDescription.#program(args),
             ),
+        [ConnectorActivityLaneOperation.ProcessStdio]: (): ConnectorActivityDescribed =>
+            ConnectorActivityDescription.#entry(
+                ConnectorActivityKind.RunCommand,
+                'Talking to a program',
+                '',
+            ),
         [ConnectorActivityLaneOperation.CommandStop]: (
             args: ConnectorActivityArguments,
         ): ConnectorActivityDescribed =>

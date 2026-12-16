@@ -117,6 +117,7 @@ export class SocketFixture implements AsyncDisposable {
             {
                 ca: trusted ? this.certificate : undefined,
                 maximumPayload,
+                backlogBytes: maximumPayload,
                 handshakeMs: 2000,
                 ...(progress === undefined ? {} : { progress }),
             },

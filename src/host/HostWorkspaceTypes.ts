@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { ConnectorHostShell } from 'nerva-connector-protocol/protocol/ConnectorHostArgumentChoices.js';
+import type { HostReadRevision } from './HostReadRevision.js';
 /** Full computer operations run with the connector user's existing OS permissions. */
 export const HostOperation = {
     NetworkResolve: 'network-resolve',
@@ -117,6 +118,30 @@ export interface HostProcessSnapshot {
     readonly failure: HostProcessFailure | null;
     readonly stdout: HostProcessOutput;
     readonly stderr: HostProcessOutput;
+}
+
+/**
+ * What a stdio channel uses of one started process handle: its output rings and offset-exact stdin.
+ *
+ * @remarks
+ * A shared MCP connection gives each caller its own handle, so each caller has its own output and stdin offsets.
+ */
+export interface HostStdioProcess {
+    readonly id: string;
+    /** Advances on every output, exit and tree change, and closes when the handle is released. */
+    readonly changes: HostReadRevision;
+    /** Every stdin byte before this offset was written; see {@link HostStdioProcess.inputAt}. */
+    readonly stdinOffset: bigint;
+    /** Each snapshot carries independent byte cursors for stdout and stderr. */
+    snapshot(stdoutOffset: bigint, stderrOffset: bigint, maximum: number): HostProcessSnapshot;
+    /**
+     * Writes stdin bytes that start at an absolute offset exactly once.
+     *
+     * @returns The written stdin offset once these bytes and every byte admitted before them were written
+     * @throws {HostStdinError} Synchronously when the bytes leave a gap, contradict an admitted end, or follow a
+     * failed write; the returned promise rejects with one when the write itself fails
+     */
+    inputAt(offset: bigint, bytes: Buffer, end: boolean): Promise<bigint>;
 }
 
 /** A captured regular-file generation uses exact metadata preconditions. */

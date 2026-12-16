@@ -12,6 +12,8 @@ import { HostWorkspaceValidation } from './HostWorkspaceValidation.js';
 import { HostProcessStartup } from './HostProcessStartup.js';
 import { HostOperationError } from './HostOperationError.js';
 import { HostTurnQueue } from './HostTurnQueue.js';
+import { HostStdin } from './HostStdin.js';
+import { HostStdinError, HostStdinFailure } from './HostStdinError.js';
 import { ConnectorHostErrorCode } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import type { HostProcessWindowsRejectedFrame } from './HostProcessWindowsProtocol.js';
 import {
@@ -19,10 +21,11 @@ import {
     HostWorkspaceLimits,
     type HostProcessRequest,
     type HostProcessSnapshot,
+    type HostStdioProcess,
 } from './HostWorkspaceTypes.js';
 
 /** One host process owner retains piped I/O and terminates its live POSIX group or Windows job on cleanup. */
-export class HostProcess implements AsyncDisposable {
+export class HostProcess implements AsyncDisposable, HostStdioProcess {
     /** Only this exact native owner advances its local read-side hint revision. */
     public readonly changes: HostReadRevision = new HostReadRevision();
     /** The program and every process it started have exited, or the broker can no longer tell. */
@@ -48,6 +51,10 @@ export class HostProcess implements AsyncDisposable {
     #signal: string | null = null;
     #failure: HostProcessFailure | null = null;
     readonly #inputTurns: HostTurnQueue = new HostTurnQueue();
+    readonly #stdin: HostStdin = new HostStdin(
+        this.#inputTurns,
+        (bytes: Buffer, end: boolean): Promise<void> => this.#stdinWrite(bytes, end),
+    );
     #stopping: boolean = false;
     #stop: Promise<void> | null = null;
 
@@ -359,6 +366,28 @@ export class HostProcess implements AsyncDisposable {
         }, signal);
     }
 
+    /** Every stdin byte before this offset was written by {@link HostProcess.inputAt}; durable writes move no offset. */
+    public get stdinOffset(): bigint {
+        return this.#stdin.offset;
+    }
+
+    /**
+     * Writes stdin bytes that start at an absolute offset exactly once, in the same turn order as {@link HostProcess.input}.
+     *
+     * @returns The written stdin offset once these bytes and every byte admitted before them were written
+     * @throws {HostStdinError} Synchronously on a gap, a contradicted end or after a failed write
+     */
+    public inputAt(offset: bigint, bytes: Buffer, end: boolean): Promise<bigint> {
+        if (
+            !Buffer.isBuffer(bytes) ||
+            bytes.length > HostWorkspaceLimits.chunkBytes ||
+            typeof end !== 'boolean'
+        ) {
+            throw new Error('Invalid host process input');
+        }
+        return this.#stdin.write(offset, bytes, end);
+    }
+
     /** Cancellation is an observation of a potentially effectful command, never an automatic retry signal. */
     public async stop(): Promise<void> {
         this.#failureChanged(
@@ -394,6 +423,21 @@ export class HostProcess implements AsyncDisposable {
             this.#child.stdin.writableEnded
         ) {
             throw new Error('Host process input is closed');
+        }
+    }
+
+    /** A write that fails because the process ended or is being stopped reports stdin as closed, not as broken. */
+    async #stdinWrite(bytes: Buffer, end: boolean): Promise<void> {
+        try {
+            this.#assertInputOpen();
+            await this.#write(bytes, end);
+        } catch (caught: unknown) {
+            if (!this.#running || this.#stopping) {
+                throw new HostStdinError(HostStdinFailure.Closed, 'Host process input is closed', {
+                    cause: caught,
+                });
+            }
+            throw caught;
         }
     }
 

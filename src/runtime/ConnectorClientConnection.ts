@@ -10,6 +10,11 @@ import type { ConnectorClientHost, ConnectorHostDelivery } from './ConnectorClie
 import { ConnectorClientLane, type ConnectorLaneReply } from './ConnectorClientLane.js';
 import { ConnectorHostObservationClient } from './ConnectorHostObservationClient.js';
 import { ConnectorHostLimits } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
+import {
+    ConnectorHostStdioLimits,
+    type ConnectorHostStdioDeviceFrame,
+} from 'nerva-connector-protocol/protocol/ConnectorHostStdio.js';
+import type { ConnectorHostStdioLane } from './ConnectorHostStdioLane.js';
 import type { ConnectorHostServerFrame } from '../protocol/ConnectorTransport.js';
 import type { ExecutionDeliveryLink } from '../execution/ExecutionDeliveryLink.js';
 import { SystemInfo } from '../system/SystemInfo.js';
@@ -68,6 +73,8 @@ export class ConnectorClientConnection {
      * for one lease instead of ending the socket.
      */
     static readonly #inventoryDetailMs: number = 3000;
+    /** Frames per second the server may send outside the stdio lane, which has its own budget. */
+    static readonly #framesPerSecond: number = 32;
     #socket: ConnectorSocket | null = null;
     #executionLink: ExecutionDeliveryLink | null = null;
     #leaseId: string | null = null;
@@ -164,6 +171,10 @@ export class ConnectorClientConnection {
                     this.host === null
                         ? ConnectorTransportLimits.executionFrameBytes
                         : ConnectorHostLimits.frameBytes,
+                backlogBytes:
+                    this.host === null
+                        ? ConnectorTransportLimits.executionFrameBytes
+                        : ConnectorTransportLimits.hostBacklogBytes,
                 handshakeMs: ConnectorTransportLimits.handshakeMs,
                 ...(this.progress === undefined ? {} : { progress: this.progress }),
             },
@@ -183,6 +194,7 @@ export class ConnectorClientConnection {
             try {
                 this.#stopObservation();
                 this.#pendingHandshake = true;
+                this.host?.stdio?.hold();
                 if (this.#executionLink !== null) {
                     this.workspaces?.detach(this.#executionLink);
                 }
@@ -204,6 +216,8 @@ export class ConnectorClientConnection {
             }
         };
         let frames: number = 0;
+        let general: number = 0;
+        let stdio: number = 0;
         let window: number = performance.now();
         const opened: number = performance.now();
         let closeCode: number = 1006;
@@ -234,6 +248,8 @@ export class ConnectorClientConnection {
             try {
                 if (performance.now() - window >= 1000) {
                     frames = 0;
+                    general = 0;
+                    stdio = 0;
                     window = performance.now();
                 }
                 const maximum: number =
@@ -244,7 +260,9 @@ export class ConnectorClientConnection {
                           : ConnectorTransportLimits.frameBytes;
                 if (
                     binary ||
-                    ++frames > 32 ||
+                    ++frames >
+                        ConnectorClientConnection.#framesPerSecond +
+                            ConnectorHostStdioLimits.framesPerSecond ||
                     !Buffer.isBuffer(data) ||
                     data.byteLength > maximum
                 ) {
@@ -258,6 +276,21 @@ export class ConnectorClientConnection {
                 this.#lastReceived = frame.kind;
                 if (data.byteLength > ConnectorTransportLimits.bytes(frame.kind)) {
                     throw new Error('Connector frame budget exceeded');
+                }
+                if (frame.kind === ConnectorFrameKind.HostStdioControl) {
+                    const lane: ConnectorHostStdioLane | null = this.host?.stdio ?? null;
+                    if (lane === null || this.#leaseId === null) {
+                        throw new Error('Host stdio lane is unavailable');
+                    }
+                    if (++stdio > ConnectorHostStdioLimits.framesPerSecond) {
+                        lane.limit(frame.frame);
+                    } else {
+                        lane.receive(frame.frame);
+                    }
+                    return;
+                }
+                if (++general > ConnectorClientConnection.#framesPerSecond) {
+                    throw new Error('Connector frame rate exceeded');
                 }
                 if (frame.kind === ConnectorFrameKind.Unpaired) {
                     this.#revocation = ConnectorRevocation.verify(
@@ -345,6 +378,23 @@ export class ConnectorClientConnection {
                             kind: ConnectorFrameKind.HostProfile,
                             publication: this.host.publication(lease.leaseId),
                         });
+                        this.host.stdio?.lease(
+                            {
+                                send: (device: ConnectorHostStdioDeviceFrame): void => {
+                                    if (socket.isOpen) {
+                                        this.#send({
+                                            kind: ConnectorFrameKind.HostStdioDevice,
+                                            frame: device,
+                                        });
+                                    }
+                                },
+                                get bufferedAmount(): number {
+                                    return socket.bufferedAmount;
+                                },
+                            },
+                            lease.leaseId,
+                            lease.expiresAtMs,
+                        );
                         this.#startObservation(
                             endpoint,
                             lease,
@@ -467,6 +517,7 @@ export class ConnectorClientConnection {
             }
             this.#socket = null;
             this.host?.bindLink(null);
+            this.host?.stdio?.detach();
             this.#leaseId = null;
             this.#pendingHandshake = false;
             closed.abort();
@@ -645,6 +696,7 @@ export class ConnectorClientConnection {
                           hostCapabilities: [
                               ConnectorHostCapability.ProcessOutputWait,
                               ConnectorHostCapability.ProcessOutputWide,
+                              ConnectorHostCapability.ProcessStdioChannel,
                           ],
                           ...(mcpServers === null ? {} : { mcpServers }),
                       }
@@ -726,6 +778,7 @@ export class ConnectorClientConnection {
                 return ConnectorDisconnect.Authentication;
             case ConnectorFrameKind.HostPermit:
             case ConnectorFrameKind.HostAcknowledgment:
+            case ConnectorFrameKind.HostStdioControl:
                 return ConnectorDisconnect.Host;
             case ConnectorFrameKind.FilePermit:
             case ConnectorFrameKind.FileAcknowledgment:
@@ -812,7 +865,7 @@ export class ConnectorClientConnection {
             this.#socket.bufferedAmount >
                 (this.host === null
                     ? ConnectorTransportLimits.executionFrameBytes
-                    : ConnectorHostLimits.frameBytes) ||
+                    : ConnectorTransportLimits.hostBacklogBytes) ||
             Buffer.byteLength(encoded) > ConnectorTransportLimits.bytes(frame.kind)
         ) {
             throw new Error('Connector socket backpressure exceeded');

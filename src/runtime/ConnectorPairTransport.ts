@@ -108,6 +108,7 @@ export class ConnectorPairTransport {
             {
                 ca: this.ca,
                 maximumPayload: ConnectorTransportLimits.frameBytes,
+                backlogBytes: ConnectorTransportLimits.frameBytes,
                 handshakeMs: ConnectorTransportLimits.handshakeMs,
                 ...(this.progress === undefined ? {} : { progress: this.progress }),
             },
