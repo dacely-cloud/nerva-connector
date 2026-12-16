@@ -44,7 +44,13 @@ export class LinuxPrivateGroup {
 
     #decision: LinuxPrivateGroupDecision | null = null;
 
-    public constructor(public readonly files: LinuxAccountFiles) {}
+    /** Account databases this instance reads; release scripts load it directly, so no parameter property. */
+    public readonly files: LinuxAccountFiles;
+
+    /** Reads the given account databases instead of the system's. */
+    public constructor(files: LinuxAccountFiles) {
+        this.files = files;
+    }
 
     /** Whether group write access on this directory reaches only the calling Linux account. */
     public static async writable(status: BigIntStats): Promise<boolean> {

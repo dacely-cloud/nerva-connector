@@ -4,7 +4,7 @@
 import { constants, type BigIntStats } from 'node:fs';
 import { lstat, mkdir, open, readdir, type FileHandle } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { LinuxPrivateGroup } from '../local/LinuxPrivateGroup.js';
+import { LinuxPrivateGroup } from '../local/LinuxPrivateGroup.ts';
 
 /** Program publication permits macOS's root-owned administrator directories while keeping updater state owner-private. */
 export class ConnectorUpdatePaths {

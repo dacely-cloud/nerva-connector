@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { execFile } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
 import { ConnectorPosixUpdateBuild } from '../script/ConnectorPosixUpdateBuild.ts';
 import { ConnectorPosixUpdateFeed } from '../script/ConnectorPosixUpdateFeed.ts';
@@ -81,4 +83,14 @@ it('publishes authenticated native feeds, prunes obsolete installers, and reject
         vi.restoreAllMocks();
         await rm(directory, { recursive: true, force: true });
     }
+});
+
+it('loads the native feed release script directly in Node without a bundler', async (): Promise<void> => {
+    await expect(
+        promisify(execFile)(process.execPath, ['script/release-posix.ts'], {
+            env: { ...process.env, NODE_OPTIONS: '' },
+            timeout: 15000,
+            maxBuffer: 65536,
+        }),
+    ).rejects.toThrow('A private update key and explicit native platform are required');
 });
