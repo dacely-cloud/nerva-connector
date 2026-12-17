@@ -12,6 +12,8 @@ export interface HostMcpWorkspaceBounds {
      * `process-output-wide` accepts; {@link maximumChunkBytes} when absent.
      */
     readonly maximumOutputBytes?: number;
+    /** Larger signed replies are only available for generation-checked file reads. */
+    readonly maximumSnapshotBytes?: number;
     readonly maximumDirectoryEntries: number;
     /** Paired envelopes may use base64 for text whose JSON escaping is larger than the byte representation. */
     readonly compactEncodedBytes?: boolean;

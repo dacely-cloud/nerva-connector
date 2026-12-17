@@ -600,3 +600,52 @@ it('overlapping writes to one process queue in call order instead of being refus
     const result: HostProcessSnapshot = await finished(fixture.host, started.processId);
     expect(result.stdout.bytes.toString()).toBe(parts.join(''));
 });
+
+it('accepts a wide signed file window only with the matching snapshot and preserves byte prefixes', async (): Promise<void> => {
+    await using fixture: HostWorkspaceFixture = await HostWorkspaceFixture.create();
+    const maximumBytes: number = ConnectorHostLimits.resultBytes / 2;
+    const tools: HostMcpWorkspaceTools = new HostMcpWorkspaceTools(
+        fixture.host,
+        new AbortController().signal,
+        {
+            maximumChunkBytes: ConnectorHostLimits.chunkBytes,
+            defaultChunkBytes: ConnectorHostLimits.chunkBytes,
+            maximumSnapshotBytes: maximumBytes,
+            maximumDirectoryEntries: 64,
+            compactEncodedBytes: true,
+        },
+    );
+    const path = 'window.bin';
+    const bytes: Buffer = Buffer.alloc(maximumBytes, 0);
+    bytes.set([0xef, 0xbb, 0xbf]);
+    await writeFile(join(fixture.directory, path), bytes);
+    const metadata: Awaited<ReturnType<HostWorkspace['stat']>> = await fixture.host.stat(path);
+    const snapshot: Record<string, string> = {
+        identity: metadata.identity,
+        size: String(metadata.size),
+        modifiedAtNs: String(metadata.modifiedAtNs),
+    };
+    const result: string = await tools.call(ConnectorHostTool.FileRead, {
+        path,
+        maximumBytes,
+        snapshot,
+    });
+    expect(Buffer.byteLength(result)).toBeLessThan(ConnectorHostLimits.resultBytes);
+    const decoded: unknown = JSON.parse(result);
+    expect(decoded).toMatchObject({
+        data: bytes.toString('base64'),
+        encoding: 'base64',
+        eof: true,
+        nextOffset: String(maximumBytes),
+    });
+    await expect(tools.call(ConnectorHostTool.FileRead, { path, maximumBytes })).rejects.toThrow(
+        /maximumBytes/u,
+    );
+    await expect(
+        tools.call(ConnectorHostTool.FileRead, { path, maximumBytes: maximumBytes + 1, snapshot }),
+    ).rejects.toThrow(/maximumBytes/u);
+    await writeFile(join(fixture.directory, path), 'changed');
+    await expect(
+        tools.call(ConnectorHostTool.FileRead, { path, maximumBytes, snapshot }),
+    ).rejects.toThrow(/snapshot changed/u);
+});

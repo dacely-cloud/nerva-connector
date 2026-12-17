@@ -220,6 +220,8 @@ export class ConnectorClientHost implements AsyncDisposable {
                         defaultChunkBytes: ConnectorHostLimits.chunkBytes,
                         waitedOutputChunkBytes: 2 * ConnectorHostLimits.chunkBytes,
                         maximumOutputBytes: ConnectorHostLimits.outputBytes,
+                        // Leave room for base64 and the signed range metadata.
+                        maximumSnapshotBytes: ConnectorHostLimits.resultBytes / 2,
                         maximumDirectoryEntries: ConnectorHostLimits.directoryEntries,
                         compactEncodedBytes: true,
                     },

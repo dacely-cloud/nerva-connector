@@ -3,6 +3,7 @@
 
 import {
     ConnectorHostErrorCode,
+    ConnectorHostLimits,
     ConnectorHostTool,
 } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import type { ConnectorHostArgumentBounds } from 'nerva-connector-protocol/protocol/ConnectorHostArgumentContract.js';
@@ -58,6 +59,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
     public readonly tools: readonly HostMcpTool[];
     readonly #bounds: HostMcpWorkspaceBounds;
     readonly #argumentBounds: ConnectorHostArgumentBounds;
+    readonly #snapshotBounds: ConnectorHostArgumentBounds;
 
     /** The caller retains ownership of the host runtime and abort authority. */
     public constructor(
@@ -85,6 +87,11 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                 (!Number.isSafeInteger(bounds.maximumOutputBytes) ||
                     bounds.maximumOutputBytes < bounds.maximumChunkBytes ||
                     bounds.maximumOutputBytes > HostWorkspaceLimits.chunkBytes)) ||
+            (bounds.maximumSnapshotBytes !== undefined &&
+                (bounds.compactEncodedBytes !== true ||
+                    !Number.isSafeInteger(bounds.maximumSnapshotBytes) ||
+                    bounds.maximumSnapshotBytes < bounds.maximumChunkBytes ||
+                    bounds.maximumSnapshotBytes > ConnectorHostLimits.resultBytes / 2)) ||
             !Number.isSafeInteger(bounds.maximumDirectoryEntries) ||
             bounds.maximumDirectoryEntries < 1 ||
             bounds.maximumDirectoryEntries > 1000
@@ -93,6 +100,13 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
         }
         this.#bounds = Object.freeze({ ...bounds });
         this.#argumentBounds = Object.freeze(HostMcpWorkspaceCatalog.argumentBounds(bounds));
+        this.#snapshotBounds =
+            bounds.maximumSnapshotBytes === undefined
+                ? this.#argumentBounds
+                : Object.freeze({
+                      ...this.#argumentBounds,
+                      chunkBytes: bounds.maximumSnapshotBytes,
+                  });
         this.tools = HostMcpWorkspaceCatalog.tools(bounds).filter(
             (tool: HostMcpTool): boolean => terminalSupported || !tool.name.startsWith('terminal_'),
         );
@@ -140,7 +154,9 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
         const check: ConnectorHostArgumentCheck = ConnectorHostArgumentValidation.check(
             known,
             argumentsValue,
-            this.#argumentBounds,
+            known === ConnectorHostTool.FileRead && Object.hasOwn(argumentsValue, 'snapshot')
+                ? this.#snapshotBounds
+                : this.#argumentBounds,
         );
         if (!check.valid) {
             throw new HostOperationError(
@@ -493,7 +509,9 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
 
     #bytes(bytes: Buffer): HostJsonObject {
         try {
-            const data: string = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+            const data: string = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+                bytes,
+            );
             if (
                 this.#bounds.compactEncodedBytes === true &&
                 Buffer.byteLength(JSON.stringify(data)) > Math.ceil(bytes.byteLength / 3) * 4 + 2
