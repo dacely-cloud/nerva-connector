@@ -124,8 +124,8 @@ it('classifies from typed evidence: pairing events, local error classes, system 
         ],
         [
             context({ error: new DOMException('late', 'TimeoutError'), codeShown: true }),
-            ConnectorFailureKind.CodeExpired,
-            ConnectorFailureRecovery.NewCode,
+            ConnectorFailureKind.TimedOut,
+            ConnectorFailureRecovery.Automatic,
         ],
         [
             context({ stage: ConnectorStartupStage.Tls }),

@@ -321,7 +321,7 @@ export class ConnectorLinkStep {
         const expires: bigint | null = this.#expiresAtMs;
         const left: bigint = expires === null ? 0n : expires - BigInt(Date.now());
         if (left <= 0n) {
-            return 'expired';
+            return 'checking approval…';
         }
         const seconds: number = Number(left > 600000n ? 600n : left / 1000n);
         return (

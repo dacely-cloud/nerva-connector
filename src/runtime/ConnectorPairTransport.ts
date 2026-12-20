@@ -59,7 +59,10 @@ export class ConnectorPairTransport {
         ) {
             throw new Error('Pairing transport requires a linking operation');
         }
-        const deadline: AbortSignal = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
+        const deadline: AbortSignal = AbortSignal.any([
+            signal,
+            AbortSignal.timeout(ConnectorLinkLimits.proofAgeMs),
+        ]);
         for (let attempt: number = 0; attempt < this.endpoints.length; attempt++) {
             deadline.throwIfAborted();
             const endpoint: string | undefined = this.endpoints[this.#next];
@@ -114,7 +117,7 @@ export class ConnectorPairTransport {
             },
         );
         const abort: () => void = (): void => socket.terminate();
-        const timer: NodeJS.Timeout = setTimeout(abort, ConnectorTransportLimits.handshakeMs);
+        let timer: NodeJS.Timeout | undefined;
         signal.addEventListener('abort', abort, { once: true });
         socket.on('error', (): void => {
             done.reject(new ConnectorPairDisconnected());
@@ -131,6 +134,9 @@ export class ConnectorPairTransport {
                             ? ConnectorStartupStage.PairingRequest
                             : ConnectorStartupStage.PairingStatus,
                 });
+                /** ConnectorSocket bounds the upgrade separately. The signed reply has its own
+                 * deadline inside the original exchange and cancellation budget. */
+                timer = setTimeout(abort, ConnectorTransportLimits.handshakeMs);
                 socket.send(payload);
             }
         });

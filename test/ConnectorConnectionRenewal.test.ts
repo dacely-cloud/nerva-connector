@@ -310,6 +310,58 @@ async function hostPublication(
     return peer.lease;
 }
 
+it.skipIf(process.platform !== 'linux').each([10500, 15000])(
+    'a renewal delayed by %i ms is bounded by the original signed lease',
+    async (delayMs: number): Promise<void> => {
+        await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
+        await fixture.grant();
+        const host: ConnectorClientHost = await fixture.open();
+        await using tls: SocketFixture = await SocketFixture.create(
+            ConnectorTransportLimits.protocol,
+        );
+        const pending: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        try {
+            const run: RenewalRun = await start(
+                fixture,
+                host,
+                tls,
+                (): readonly ConnectorServerFrame[] => {
+                    run.peer.socket.cork();
+                    pending.resolve(undefined);
+                    return [];
+                },
+                [30000n],
+            );
+            try {
+                const lease: ConnectorDeviceLease = await hostPublication(run.peer, []);
+                await vi.advanceTimersByTimeAsync(15000);
+                await pending.promise;
+                await vi.advanceTimersByTimeAsync(delayMs);
+                run.peer.socket.uncork();
+                if (delayMs === 15000) {
+                    expect(await run.running).toBe(ConnectorDisconnect.LeaseExpired);
+                    expect(run.peer.leases).toBe(1);
+                    return;
+                }
+                const renewed: ConnectorDeviceLease = await hostPublication(run.peer, [
+                    lease.leaseId,
+                ]);
+                expect(renewed.leaseId).not.toBe(lease.leaseId);
+                expect(run.peer.leases).toBe(2);
+                expect(run.peer.ended).toBe(false);
+                run.peer.assertHealthy();
+            } finally {
+                run.stop.abort();
+                await run.running;
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    },
+    10000,
+);
+
 /** Counts the device frames of one kind received so far. */
 function count(peer: ConnectorRenewalPeer, kind: ConnectorFrameKind): number {
     return peer.frames.filter((frame: ConnectorClientFrame): boolean => frame.kind === kind).length;

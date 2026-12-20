@@ -41,10 +41,12 @@ import { ConnectorClientConnection } from '../src/runtime/ConnectorClientConnect
 import { ConnectorEnrollmentPhase } from 'nerva-connector-protocol/protocol/ConnectorEnrollment.js';
 import {
     ConnectorLinkFailure,
+    ConnectorLinkLimits,
     ConnectorLinkPhase,
 } from 'nerva-connector-protocol/protocol/ConnectorLink.js';
 import {
     ConnectorFrameKind,
+    type ConnectorLinkIssuedFrame,
     type ConnectorLinkPollFrame,
     type ConnectorLinkStartFrame,
     type ConnectorLinkStatusFrame,
@@ -901,3 +903,66 @@ it('binds folder-only grants to the device, checks edits and preserves revocatio
     fixture.send({ action: 'disable' });
     expect(await fixture.next()).toMatchObject({ state: 'paused', enabled: false, error: null });
 });
+
+it('keeps polling a late-issued code after the original setup deadline', async (): Promise<void> => {
+    await using fixture: DesktopFixture = await DesktopFixture.isolated();
+    await fixture.next();
+    fixture.send({ action: 'setup', name: 'Studio', folder: fixture.folder });
+    await fixture.next();
+    const setup: AbortController = new AbortController();
+    const timeout: typeof AbortSignal.timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number): AbortSignal =>
+        ms === ConnectorLinkLimits.lifetimeMs ? setup.signal : timeout(ms),
+    );
+    let original: string | null = null;
+    const exchange: MockInstance<typeof ConnectorPairTransport.prototype.exchange> = vi
+        .spyOn(ConnectorPairTransport.prototype, 'exchange')
+        .mockImplementation(
+            async (
+                frame: ConnectorLinkPollFrame | ConnectorLinkStartFrame,
+            ): Promise<ConnectorLinkStatusFrame | ConnectorLinkIssuedFrame> => {
+                if (frame.kind === ConnectorFrameKind.LinkStart) {
+                    expect(frame.request.requestId).toBe(original);
+                    const now: bigint = BigInt(Date.now());
+                    return {
+                        kind: ConnectorFrameKind.LinkIssued,
+                        issued: {
+                            code: 'ABCD-EFGH',
+                            linkId: createHash('sha256')
+                                .update(Buffer.from(frame.request.requestId, 'base64url'))
+                                .digest('hex'),
+                            expiresAtMs: now + BigInt(ConnectorLinkLimits.lifetimeMs),
+                            pollIntervalMs: ConnectorLinkLimits.pollMs,
+                        },
+                        receipt: {
+                            authorityId: frame.request.authorityId,
+                            issuedAtMs: now,
+                            expiresAtMs: now + 60000n,
+                            signature: 'fixture',
+                        },
+                    };
+                }
+                const response: ConnectorLinkStatusFrame = await approve(frame);
+                if (original !== null) {
+                    expect(frame.proof.requestId).toBe(original);
+                    return response;
+                }
+                original = frame.proof.requestId;
+                return {
+                    ...response,
+                    status: {
+                        ...response.status,
+                        phase: ConnectorLinkPhase.Unregistered,
+                        enrollment: null,
+                        expiresAtMs: 0n,
+                    },
+                };
+            },
+        );
+    vi.spyOn(ConnectorClientConnection.prototype, 'run').mockImplementation(connected);
+    fixture.send({ action: 'connect' });
+    expect(await fixture.settled()).toMatchObject({ state: 'pairing', code: 'ABCD-EFGH' });
+    setup.abort(new DOMException('setup deadline', 'TimeoutError'));
+    await fixture.online();
+    expect(exchange).toHaveBeenCalledTimes(3);
+}, 12000);

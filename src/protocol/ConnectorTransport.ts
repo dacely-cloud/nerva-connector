@@ -64,10 +64,11 @@ import {
 } from 'nerva-connector-protocol/protocol/ConnectorUnpair.js';
 import { ConnectorDeviceCodec } from 'nerva-connector-protocol/protocol/ConnectorDeviceCodec.js';
 import { ConnectorEnrollmentCodec } from 'nerva-connector-protocol/protocol/ConnectorEnrollmentCodec.js';
-import type {
-    ConnectorDeviceChallenge,
-    ConnectorDeviceHello,
-    ConnectorDeviceLease,
+import {
+    ConnectorDeviceLimits,
+    type ConnectorDeviceChallenge,
+    type ConnectorDeviceHello,
+    type ConnectorDeviceLease,
 } from 'nerva-connector-protocol/protocol/ConnectorDevice.js';
 import { ConnectorLinkCodec } from 'nerva-connector-protocol/protocol/ConnectorLinkCodec.js';
 import {
@@ -265,16 +266,14 @@ export class ConnectorTransportLimits {
     /** Fresh proof starts well before the original thirty-second lease expires. */
     public static readonly renewMs: number = 15000;
     /**
-     * The longest the server can go unheard on a socket that survives: a renewal hello leaves at most
-     * {@link ConnectorTransportLimits.renewMs} after the last proof, and its challenge must arrive within
-     * {@link ConnectorTransportLimits.handshakeMs}.
+     * The renewal challenge must arrive before the current lease timer fires. Even a device
+     * whose clock is behind the server caps this timer at the signed lease duration.
      *
      * @remarks
      * Frames the server sent during such a stall arrive together when it ends, so each receive budget's burst covers
      * this long at its rate: a catch-up after any stall the socket survives stays within the budgets.
      */
-    public static readonly stallMs: number =
-        ConnectorTransportLimits.renewMs + ConnectorTransportLimits.handshakeMs;
+    public static readonly stallMs: number = ConnectorDeviceLimits.lifetimeMs;
     /** Frames per second the server may send outside the stdio lane, which has its own budget. */
     public static readonly framesPerSecond: number = 32;
     /**

@@ -163,7 +163,7 @@ export class ConnectorPairClient {
             configuration.authority,
             progress,
         );
-        const deadline: AbortSignal = AbortSignal.any([
+        let deadline: AbortSignal = AbortSignal.any([
             signal,
             AbortSignal.timeout(ConnectorLinkLimits.lifetimeMs),
         ]);
@@ -293,6 +293,22 @@ export class ConnectorPairClient {
                 throw new Error('Connector pairing code unavailable');
             }
             if (!shown) {
+                /** Setup retries can consume most of the initial budget before a code exists.
+                 * Allow one final status exchange to recover a committed approval. Only the
+                 * authority can expire a code or confirm the original account binding. */
+                const remainingMs: number = Math.max(
+                    0,
+                    Math.min(
+                        ConnectorLinkLimits.lifetimeMs,
+                        Number(issued.expiresAtMs - BigInt(Date.now())),
+                    ),
+                );
+                deadline = AbortSignal.any([
+                    signal,
+                    AbortSignal.timeout(
+                        remainingMs + ConnectorLinkLimits.pollMs + ConnectorLinkLimits.proofAgeMs,
+                    ),
+                ]);
                 observe({
                     state: ConnectorPairEventKind.Waiting,
                     linkId: issued.linkId,

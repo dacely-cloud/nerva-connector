@@ -166,9 +166,10 @@ export class ConnectorFailure {
             return this.#reason(ConnectorFailureKind.Offline);
         }
         if (this.#named(error, 'TimeoutError')) {
+            const timeout: ConnectorFailureReason = this.#reason(ConnectorFailureKind.TimedOut);
             return context.codeShown
-                ? this.#reason(ConnectorFailureKind.CodeExpired)
-                : this.#reason(ConnectorFailureKind.TimedOut);
+                ? { ...timeout, detail: 'Retrying the same pairing request to check for approval.' }
+                : timeout;
         }
         const stage: ConnectorStartupStage | null = context.stage;
         if (stage === ConnectorStartupStage.Rejected) {

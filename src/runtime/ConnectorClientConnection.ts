@@ -205,11 +205,15 @@ export class ConnectorClientConnection {
                     hello: session.begin(BigInt(Date.now())),
                 });
                 this.#helloSentAt = performance.now();
-                clearTimeout(deadline);
-                deadline = setTimeout(
-                    (): void => this.#end(ConnectorDisconnect.HandshakeTimeout),
-                    ConnectorTransportLimits.handshakeMs,
-                );
+                /** Renewal keeps the running lease timer while the edge obtains a challenge.
+                 * Only the first hello needs a new unauthenticated deadline. */
+                if (this.#leaseId === null) {
+                    clearTimeout(deadline);
+                    deadline = setTimeout(
+                        (): void => this.#end(ConnectorDisconnect.HandshakeTimeout),
+                        ConnectorTransportLimits.handshakeMs,
+                    );
+                }
             } catch (caught: unknown) {
                 this.#end(ConnectorDisconnect.Authentication, caught, ConnectorFrameKind.Hello);
             }
