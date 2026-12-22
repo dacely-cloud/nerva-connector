@@ -21,18 +21,18 @@ export interface ConnectorPosixNodeFiles {
 /** Downloads a finite official runtime archive and extracts only Node and its license, never npm or dependencies. */
 export class ConnectorPosixNodeRuntime {
     /** Kept at the same reviewed release as the Windows setup runtime. */
-    public static readonly version: string = '26.12.1';
+    public static readonly version: string = '26.15.1';
     static readonly #maximumBytes: number = 268435456;
     static readonly #digests: Readonly<
         Record<ConnectorPosixPlatform, Readonly<Record<ConnectorPosixArchitecture, string>>>
     > = {
         linux: {
-            x64: '0fd1eb7770598f52a21995edf6ed35fc690400fa437c2386af329519e9143132',
-            arm64: 'a6c01af459dd8972ab3fb08ee5da81244d26ba8c4944a62d5bbba8c597ae154f',
+            x64: '1866b4e5a0116e006cdffd40c32980429760613406df18fa5e8900efd0a662cd',
+            arm64: '445cbe20f8dd106dabd470c81bcb0f7758684dac81dc2b68dffcb8af6de927b5',
         },
         darwin: {
-            x64: 'b85c2ea4420ad0bc4abf2dc6cf1f55130ed681f1cabf60cf3f526e4c9e2712ff',
-            arm64: '1901d539912c02afa10d1cc126943a8855a7eedebe830119463470db5e6c59e8',
+            x64: 'e03baed9ebdf74d98987bff133984d3546458ace517fe6669c6e995ff0c61a32',
+            arm64: '61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515',
         },
     };
 

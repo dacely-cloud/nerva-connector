@@ -57,7 +57,7 @@ without `assets/windows/updates.json` never checks for updates.
 
 ## macOS and Linux desktop installers
 
-The desktop installers bundle their own checksum-pinned Node.js 26.12.1 runtime, connector, native helpers and
+The desktop installers bundle their own checksum-pinned Node.js 26.15.1 runtime, connector, native helpers and
 licenses. They never include npm, `node_modules` or Cargo caches. Build on the target operating system and
 processor; Linux helpers cannot be included in a Mac app, and Intel and ARM64 downloads are separate.
 

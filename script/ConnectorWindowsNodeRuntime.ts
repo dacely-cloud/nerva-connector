@@ -39,13 +39,13 @@ interface PinnedDownload {
  */
 export class ConnectorWindowsNodeRuntime {
     /** The bundled Node.js version; it must satisfy package.json engines. */
-    public static readonly version: string = '26.12.1';
+    public static readonly version: string = '26.15.1';
     static readonly #node: Readonly<Record<ConnectorWindowsArchitecture, string>> = {
-        x64: '1c63f1417e2e26d83ca9a9ec1d548524ab1305bc7209d90ebca56257ff0d84ed',
-        arm64: '7384299eeb99f419acaa4142771689fbca72e1c942f8da02b7928ffe1744e3ff',
+        x64: 'b1ace379282a421fdd144e7b4b6870bec23daba268f8919e3405b307d7c5500e',
+        arm64: '149eaec8839d431e279706dd85edb1d3405571a1f70b40cea217ee6500929ba4',
     };
     static readonly #license: string =
-        '8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c';
+        '1566d3e45ef9276ddbf693d9eb7e4fa60d25261c13f9feebb800158294d88cc8';
     static readonly #maximumBytes: number = 268435456;
 
     /**

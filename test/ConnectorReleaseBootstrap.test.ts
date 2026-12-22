@@ -464,6 +464,7 @@ it('only Node releases whose built-in WebSocket enforces the fragment budget can
         ['26.3.1', '8.5.0'],
         ['26.5.1', '8.9.0'],
         ['26.12.1', '8.12.2'],
+        ['26.15.1', '8.14.1'],
     ] as const) {
         ConnectorNodeRuntime.validate(node, parser);
     }
