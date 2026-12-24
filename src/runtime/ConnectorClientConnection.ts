@@ -119,6 +119,7 @@ export class ConnectorClientConnection {
         public readonly log: ConnectorConnectionLog | null = null,
         public readonly revoke: ((receipt: ConnectorUnpair) => Promise<void>) | null = null,
         public readonly latency: ConnectorConnectionLatency | null = null,
+        public readonly update: (() => void) | null = null,
     ) {}
     /** Termination cannot cancel a started read or discard its retained result. */
     public terminate(): void {
@@ -298,7 +299,12 @@ export class ConnectorClientConnection {
                 if (!general.take(performance.now())) {
                     throw new Error('Connector frame rate exceeded');
                 }
-                if (frame.kind === ConnectorFrameKind.Unpaired) {
+                if (frame.kind === ConnectorFrameKind.UpdateCheck) {
+                    if (this.update === null || this.#leaseId === null) {
+                        throw new Error('Connector update request is unavailable');
+                    }
+                    this.update();
+                } else if (frame.kind === ConnectorFrameKind.Unpaired) {
                     this.#revocation = ConnectorRevocation.verify(
                         this.identity.authority,
                         this.identity.publicKey,
@@ -703,6 +709,9 @@ export class ConnectorClientConnection {
                               ConnectorHostCapability.ProcessOutputWait,
                               ConnectorHostCapability.ProcessOutputWide,
                               ConnectorHostCapability.ProcessStdioChannel,
+                              ...(this.update === null
+                                  ? []
+                                  : [ConnectorHostCapability.UpdateCheck]),
                           ],
                           ...(mcpServers === null ? {} : { mcpServers }),
                       }

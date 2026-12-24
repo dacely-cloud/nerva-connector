@@ -44,6 +44,8 @@ export interface ConnectorConsoleConnectionOptions {
     readonly activity: ConnectorActivitySink;
     /** Records why each connection ended, for `/log` and for matching against the Nerva server journal. */
     readonly log: ConnectorConnectionLog;
+    /** Passes on the server's request to look for an update; `null` without an installed updater. */
+    readonly update: () => (() => void) | null;
     readonly view: () => ConnectorConsole | null;
     /** Whether a slash command is running; automatic retries wait for it. */
     readonly busy: () => boolean;
@@ -223,6 +225,8 @@ export class ConnectorConsoleConnection implements AsyncDisposable {
                 signal,
                 this.#options.activity,
                 this.#options.log,
+                undefined,
+                this.#options.update(),
             );
             model.files = client.identity.settings.files !== null;
             model.execution = client.identity.settings.execution !== null;

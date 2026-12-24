@@ -84,6 +84,10 @@ export class ConnectorConsoleApp {
             stop: this.#stop.signal,
             activity: this.#activity,
             log: this.#log,
+            update: (): (() => void) | null => {
+                const updates: ConnectorUpdateChannel | null = this.#updates;
+                return updates?.available === true ? (): void => updates.requests.request() : null;
+            },
             view: (): ConnectorConsole | null => this.#view,
             busy: (): boolean => this.#action !== null,
             quit: (): void => this.#close(),

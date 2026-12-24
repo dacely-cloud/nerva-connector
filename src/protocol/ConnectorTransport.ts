@@ -90,6 +90,7 @@ export enum ConnectorFrameKind {
     HostAcknowledged = 'host-acknowledged',
     HostStdioControl = 'host-stdio-control',
     HostStdioDevice = 'host-stdio-device',
+    UpdateCheck = 'update-check',
     Unpair = 'unpair',
     Unpaired = 'unpaired',
     LinkStart = 'link-start',
@@ -351,8 +352,13 @@ export type ConnectorClientFrame =
     | ConnectorFileProfileFrame
     | ConnectorFileResultFrame
     | ConnectorFileAcknowledgedFrame;
+/** Asks the connector's installed updater to look for a release now; it names no version and no address. */
+export interface ConnectorUpdateCheckFrame {
+    readonly kind: ConnectorFrameKind.UpdateCheck;
+}
 /** Backend workloads and private controller state are absent from the public protocol. */
 export type ConnectorServerFrame =
+    | ConnectorUpdateCheckFrame
     | ConnectorHostServerFrame
     | ConnectorStdioControlFrame
     | ConnectorUnpairedFrame
@@ -724,6 +730,10 @@ export class ConnectorTransportCodec {
             'retry',
             'frame',
         ]);
+        if (value['kind'] === ConnectorFrameKind.UpdateCheck) {
+            Boundary.record(raw, ['kind']);
+            return { kind: ConnectorFrameKind.UpdateCheck };
+        }
         if (value['kind'] === ConnectorFrameKind.HostStdioControl) {
             Boundary.record(raw, ['kind', 'frame']);
             return {

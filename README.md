@@ -271,6 +271,9 @@ Expand `~` and environment variables to absolute paths in JSON. Enter each argum
   version and starts again, keeping this computer's link and settings. Right-click its icon and choose **Check for
   updates**, or type `/update`, to check now. The result appears where you requested it. If an older installer has
   a TLS error in `supervisor.log`, run the current setup file once to repair the updater.
+- **On request:** Nerva can ask an installed connector to run this same check now, for example when the server needs a
+  newer connector. The request names no version and no address. One request an hour counts, and none in the first hour
+  after the connector started. You see it only when it installs an update.
 - **macOS and Linux:** current desktop installers check after one minute and every hour while the connector
   is open. Use `/update` to check now. They verify the publisher's signature, download in the background, then
   restart the connector on the newer version. Custom installation locations are preserved. A failed installation

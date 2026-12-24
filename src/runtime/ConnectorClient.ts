@@ -74,6 +74,7 @@ export class ConnectorClient implements AsyncDisposable {
         capabilities: AsyncDisposableStack,
         log: ConnectorConnectionLog | null,
         public readonly progress?: ConnectorStartupObserver,
+        public readonly update: (() => void) | null = null,
     ) {
         this.#log = log;
         this.#files = files;
@@ -92,6 +93,7 @@ export class ConnectorClient implements AsyncDisposable {
      * @param log - Records each connection, why it ended and each retry; `null` records nothing
      * @param desktop - For the desktop shell only, bind the verified device and open only its user-controlled
      * host grant. Separate file, execution and workspace policies stay with their standalone CLI owners.
+     * @param update - Asks the installed updater for its usual check when the server requests one; `null` without one
      */
     public static async load(
         path: string,
@@ -101,6 +103,7 @@ export class ConnectorClient implements AsyncDisposable {
         activity: ConnectorActivitySink | null = null,
         log: ConnectorConnectionLog | null = null,
         desktop?: ConnectorPairCompleted,
+        update: (() => void) | null = null,
     ): Promise<ConnectorClient> {
         signal.throwIfAborted();
         progress?.({ stage: ConnectorStartupStage.Identity });
@@ -180,6 +183,7 @@ export class ConnectorClient implements AsyncDisposable {
             capabilities,
             log,
             progress,
+            update,
         );
         return client;
     }
@@ -239,6 +243,7 @@ export class ConnectorClient implements AsyncDisposable {
                         }
                     },
                     this.#latency,
+                    this.update,
                 );
                 this.#connection = connection;
                 const disconnect: ConnectorDisconnect = await connection.run(endpoint, stopped);
