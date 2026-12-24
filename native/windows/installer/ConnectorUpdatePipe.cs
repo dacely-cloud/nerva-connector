@@ -179,7 +179,10 @@ internal sealed class NexaConnectorUpdatePipe : IDisposable
             {
                 server.WaitForConnection();
                 int client;
-                if (GetNamedPipeClientProcessId(server.SafePipeHandle, out client) && accepts(client))
+                if (
+                    GetNamedPipeClientProcessId(server.SafePipeHandle, out client)
+                    && accepts(client)
+                )
                 {
                     lock (gate)
                     {

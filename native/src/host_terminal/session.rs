@@ -3,10 +3,11 @@
 
 use super::io::{close_on_exec, nonblocking};
 use super::protocol::{Launch, invalid};
+use super::usage::{Program, Use};
 use std::ffi::CString;
 #[cfg(target_os = "linux")]
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,6 +22,10 @@ pub struct Session {
     pub master: Arc<OwnedFd>,
     pid: libc::pid_t,
     reaped: bool,
+    /// The program that was started, to notice a shell that replaced itself.
+    program: Option<Program>,
+    /// What the program had used at the last question.
+    used: Option<Use>,
 }
 
 impl Session {
@@ -29,6 +34,7 @@ impl Session {
         let mut arguments: Vec<*const libc::c_char> =
             strings.iter().map(|value| value.as_ptr()).collect();
         arguments.push(std::ptr::null());
+        let (started, starting) = std::io::pipe()?;
         let mut master = -1;
         let mut size = libc::winsize {
             ws_row: launch.rows,
@@ -77,11 +83,18 @@ impl Session {
             master: Arc::new(descriptor),
             pid,
             reaped: false,
+            program: None,
+            used: None,
         };
         if let Err(error) = nonblocking(master).and_then(|()| close_on_exec(master)) {
             let _ = session.stop();
             return Err(error);
         }
+        // The child's copy closes when it executes the program, or when that fails and it exits.
+        drop(starting);
+        let mut started = started;
+        let _ = started.read(&mut [0]);
+        session.program = Program::read(pid).ok();
         Ok(session)
     }
 
@@ -155,9 +168,17 @@ impl Session {
         self.root_exit()?.ok_or_else(invalid)
     }
 
-    /// Whether the terminal's first program is the only live member of its session.
-    pub fn alone(&self) -> io::Result<bool> {
-        Ok(self.root_exit()?.is_none() && self.members(false)? == 1)
+    /// Whether only the terminal's first program runs, unchanged, and used neither CPU nor I/O since the last call.
+    /// The first call has nothing to compare with; a value that cannot be read says no.
+    pub fn unused(&mut self) -> bool {
+        let before = self.used.take();
+        self.used = Use::read(self.pid).ok();
+        self.used.is_some()
+            && before == self.used
+            && self.program.is_some()
+            && self.program == Program::read(self.pid).ok()
+            && matches!(self.root_exit(), Ok(None))
+            && matches!(self.members(false), Ok(1))
     }
 
     /// Counts the live members of this terminal's session, killing each one when asked to.

@@ -6,6 +6,7 @@
 mod io;
 mod protocol;
 mod session;
+mod usage;
 
 use protocol::{Control, Launch, MAXIMUM_CONTROL, MAXIMUM_LAUNCH, Report, invalid};
 use session::{RootExit, Session};
@@ -228,7 +229,7 @@ impl Runtime {
                         attempted_stop = true;
                     }
                     Control::Idle { id, .. } => {
-                        let ok = !self.stopped && self.session.alone().unwrap_or(false);
+                        let ok = !self.stopped && self.session.unused();
                         self.channel.send(&Report::Control {
                             token: &self.launch.token,
                             id: &id,

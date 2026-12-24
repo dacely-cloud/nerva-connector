@@ -5,8 +5,8 @@ import { existsSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, expect, it, vi, type Mock } from 'vitest';
-import { ConnectorHostShell } from 'nerva-connector-protocol/protocol/ConnectorHostArgumentChoices.js';
 import { McpStdioLaunch } from 'nerva-connector-protocol/protocol/McpStdioLaunch.js';
 import { ConnectorUpdateChannel } from '../src/cli/ConnectorUpdateChannel.js';
 import { ConnectorUpdateWait } from '../src/cli/ConnectorUpdateWait.js';
@@ -15,6 +15,7 @@ import { HostMcpFrames } from '../src/host/HostMcpFrames.js';
 import { HostShellPrompt } from '../src/host/HostShellPrompt.js';
 import { HostWindowsBuild } from '../src/host/HostWindowsBuild.js';
 import { HostWorkspace } from '../src/host/HostWorkspace.js';
+import { HostTerminal } from '../src/host/HostTerminal.js';
 import type { HostTerminalRequest, HostTerminalSnapshot } from '../src/host/HostTerminalTypes.js';
 import type { HostProcessRequest, HostProcessSnapshot } from '../src/host/HostWorkspaceTypes.js';
 import type { ConnectorUpdateLinkObserver } from '../src/update/ConnectorUpdateLink.js';
@@ -119,32 +120,41 @@ it('an MCP server holds the update only while a request waits for its answer', a
     }, 10000);
 }, 40000);
 
-it.skipIf(!native)(
-    'an open shell does not hold the update; a program started from it or in place of it does',
-    async (): Promise<void> => {
+it.skipIf(!native).each([
+    { name: 'an empty prompt', line: '', idle: true },
+    { name: 'a program started from it', line: 'sleep 60 &\n', idle: false },
+    { name: 'a program that took its place', line: 'exec sleep 60\n', idle: false },
+    { name: 'a loop inside the shell itself', line: 'while :; do :; done\n', idle: false },
+    {
+        name: 'a loop that writes without a program',
+        line: 'while read -r line; do echo "$line" > copy; done < /dev/zero\n',
+        idle: false,
+    },
+])(
+    'a shell with $name lets the update install: $idle',
+    async (row): Promise<void> => {
         await using fixture: HostWorkspaceFixture = await HostWorkspaceFixture.create();
         const take: Mock<() => boolean> = vi.fn<() => boolean>((): boolean => true);
         const shell: HostTerminalSnapshot = await fixture.host.terminals.start(prompt);
         await vi.waitFor(async (): Promise<void> => {
-            expect(await fixture.host.whenIdle(take)).toBe(true);
+            const seen: HostTerminalSnapshot = await fixture.host.terminals.output(
+                shell.processId,
+                0n,
+                4096,
+            );
+            expect(seen.output.bytes.toString()).toContain('ready> ');
         }, 10000);
-        await fixture.host.terminals.input(shell.processId, Buffer.from('sleep 2 &\n'));
-        await vi.waitFor(async (): Promise<void> => {
-            expect(await fixture.host.whenIdle(take)).toBe(false);
-        }, 1900);
-        await vi.waitFor(async (): Promise<void> => {
-            expect(await fixture.host.whenIdle(take)).toBe(true);
-        }, 10000);
-        await fixture.host.terminals.start({
-            ...prompt,
-            executable: null,
-            arguments: [],
-            shell: ConnectorHostShell.Sh,
-            command: 'exec sleep 30',
-        });
+        if (row.line !== '') {
+            await fixture.host.terminals.input(shell.processId, Buffer.from(row.line));
+        }
+        await delay(1000);
         expect(await fixture.host.whenIdle(take)).toBe(false);
+        await delay(HostTerminal.quietMs - 2000);
+        expect(await fixture.host.whenIdle(take)).toBe(false);
+        await delay(2500);
+        expect(await fixture.host.whenIdle(take)).toBe(row.idle);
     },
-    40000,
+    60000,
 );
 
 it('a job that starts while the terminals are asked keeps the update waiting', async (): Promise<void> => {

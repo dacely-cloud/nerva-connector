@@ -97,6 +97,19 @@ internal sealed partial class NexaConnectorHostJob : IDisposable
         internal uint TerminatedProcesses;
     }
 
+    /// <summary>The job's process counts, CPU times and I/O counters; equal values mean nothing in it did anything.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobUse
+    {
+        internal JobAccounting Processes;
+        internal ulong Reads;
+        internal ulong Writes;
+        internal ulong Others;
+        internal ulong ReadBytes;
+        internal ulong WrittenBytes;
+        internal ulong OtherBytes;
+    }
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateJobObjectW(IntPtr attributes, string name);
 
@@ -115,6 +128,16 @@ internal sealed partial class NexaConnectorHostJob : IDisposable
         SafeFileHandle job,
         int kind,
         out JobAccounting result,
+        uint bytes,
+        out uint returned
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryInformationJobObject(
+        SafeFileHandle job,
+        int kind,
+        out JobUse result,
         uint bytes,
         out uint returned
     );

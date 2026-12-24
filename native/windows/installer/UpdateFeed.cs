@@ -16,6 +16,9 @@ internal sealed class NexaConnectorUpdate
     internal string Name;
     internal long Size;
     internal string Sha256;
+
+    /// <summary>Where the downloaded setup program lies.</summary>
+    internal string Path;
 }
 
 /// <summary>
@@ -128,15 +131,49 @@ internal static class NexaConnectorUpdateFeed
         return 0;
     }
 
-    /// <summary>Whether a downloaded file has exactly the signed size and SHA-256.</summary>
+    /// <summary>Whether a file is the setup program the signed feed names, by its size and SHA-256.</summary>
     internal static bool Matches(string path, NexaConnectorUpdate update)
     {
-        FileInfo info = new FileInfo(path);
-        if (!info.Exists || info.Length != update.Size)
+        if (!File.Exists(path))
         {
             return false;
         }
-        using (FileStream stream = info.OpenRead())
+        using (FileStream stream = Read(path))
+        {
+            return Matches(stream, update);
+        }
+    }
+
+    /// <summary>
+    /// Checks a downloaded setup program again, since it may have waited for days, and runs <paramref name="start"/>
+    /// while nothing can write to it.
+    /// </summary>
+    /// <exception cref="InvalidDataException">It is no longer the signed program; it was deleted.</exception>
+    internal static void Launch(NexaConnectorUpdate update, Action start)
+    {
+        using (FileStream stream = Read(update.Path))
+        {
+            if (Matches(stream, update))
+            {
+                start();
+                return;
+            }
+        }
+        File.Delete(update.Path);
+        throw new InvalidDataException("update verify stage=launch code=SIZE_OR_HASH_MISMATCH");
+    }
+
+    private static FileStream Read(string path)
+    {
+        return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+    }
+
+    private static bool Matches(FileStream stream, NexaConnectorUpdate update)
+    {
+        if (stream.Length != update.Size)
+        {
+            return false;
+        }
         using (SHA256 hash = SHA256.Create())
         {
             return BitConverter

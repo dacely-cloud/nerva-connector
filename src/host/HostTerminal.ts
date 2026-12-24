@@ -36,6 +36,8 @@ interface HostTerminalInputWaiter {
 
 /** An explicitly authorized terminal owns native startup, binary I/O, retained output and independently joined cleanup. */
 export class HostTerminal implements AsyncDisposable {
+    /** An open shell counts as idle after doing nothing for this long. */
+    public static readonly quietMs: number = 10_000;
     /** This revision belongs to the actual retained terminal and carries no stream bytes or completion assertion. */
     public readonly changes: HostReadRevision = new HostReadRevision();
     /** The terminal's program and every process it started have exited, or the backend can no longer tell. */
@@ -60,6 +62,8 @@ export class HostTerminal implements AsyncDisposable {
     #stopping: boolean = false;
     #stoppedProof: boolean = false;
     readonly #inputTurns: HostTurnQueue = new HostTurnQueue();
+    /** When input, output or use by the program was last seen, on the monotonic clock. */
+    #usedAtMs: number = performance.now();
     #submitted: bigint = 0n;
     #accepted: bigint = 0n;
     #inputWaiter: HostTerminalInputWaiter | null = null;
@@ -86,6 +90,7 @@ export class HostTerminal implements AsyncDisposable {
                 try {
                     this.#output.append(bytes);
                     if (bytes.length !== 0) {
+                        this.#usedAtMs = performance.now();
                         this.changes.advance();
                     }
                     if (
@@ -227,10 +232,13 @@ export class HostTerminal implements AsyncDisposable {
     }
 
     /**
-     * Whether nothing runs here: the terminal has ended, or it shows a shell with no program started from it.
+     * Whether nothing runs here: the terminal has ended, or it is a shell that did nothing for a while.
      *
      * @remarks
-     * An answer that cannot be obtained counts as running.
+     * Commands such as `Copy-Item` or a loop run inside the shell itself, so it must also have used no CPU and no I/O
+     * and carried no input or output for {@link HostTerminal.quietMs}. The native side compares its counters with
+     * those of the question before, so the first question about a terminal is always answered with false. An answer
+     * that cannot be obtained counts as running.
      */
     public async idle(): Promise<boolean> {
         if (this.ended) {
@@ -240,9 +248,11 @@ export class HostTerminal implements AsyncDisposable {
             return false;
         }
         try {
+            const askedMs: number = performance.now();
             await this.#backend.control(HostTerminalControlKind.Idle);
-            return true;
+            return askedMs - this.#usedAtMs >= HostTerminal.quietMs;
         } catch {
+            this.#usedAtMs = performance.now();
             return false;
         }
     }
@@ -354,6 +364,7 @@ export class HostTerminal implements AsyncDisposable {
         try {
             for (let offset: number = 0; offset < bytes.length; offset += 32768) {
                 const chunk: Buffer = bytes.subarray(offset, offset + 32768);
+                this.#usedAtMs = performance.now();
                 this.#submitted += BigInt(chunk.length);
                 if (this.#submitted > 9223372036854775807n) {
                     throw new Error('Terminal input exceeds its exact counter bound');

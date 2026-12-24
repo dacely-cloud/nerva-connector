@@ -367,14 +367,52 @@ internal sealed partial class NexaConnectorHostJob : IDisposable
         }
     }
 
-    /// <summary>Whether the created root still runs and started nothing that is left in its job.</summary>
-    internal bool Alone
+    /// <summary>What the job had used at the last <see cref="Unused"/>; null before the first.</summary>
+    private JobUse? lastUse;
+
+    /// <summary>
+    /// Whether only the created root runs, and it used neither CPU nor I/O since the last call. The first call has
+    /// nothing to compare with and says no.
+    /// </summary>
+    internal bool Unused()
     {
-        get
+        uint ignored;
+        if (closed || TryRootExit(out ignored))
         {
-            uint ignored;
-            return !closed && !TryRootExit(out ignored) && ActiveProcesses() == 1;
+            return false;
         }
+        JobUse use;
+        uint bytes;
+        if (
+            !QueryInformationJobObject(
+                job,
+                8,
+                out use,
+                (uint)Marshal.SizeOf(typeof(JobUse)),
+                out bytes
+            )
+            || bytes != Marshal.SizeOf(typeof(JobUse))
+        )
+        {
+            lastUse = null;
+            return false;
+        }
+        bool same = lastUse.HasValue && Same(lastUse.Value, use);
+        lastUse = use;
+        return same && use.Processes.ActiveProcesses == 1;
+    }
+
+    private static bool Same(JobUse before, JobUse now)
+    {
+        return before.Processes.UserTime == now.Processes.UserTime
+            && before.Processes.KernelTime == now.Processes.KernelTime
+            && before.Processes.TotalProcesses == now.Processes.TotalProcesses
+            && before.Reads == now.Reads
+            && before.Writes == now.Writes
+            && before.Others == now.Others
+            && before.ReadBytes == now.ReadBytes
+            && before.WrittenBytes == now.WrittenBytes
+            && before.OtherBytes == now.OtherBytes;
     }
 
     /// <summary>Cancellation terminates the owned job and joins an actual zero count; failure retains this owner for explicit recovery.</summary>

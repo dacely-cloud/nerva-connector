@@ -67,6 +67,7 @@ async function check(
     trusted: ReleaseKey,
     architecture: string,
     installed: string,
+    setup: readonly [string] | readonly [] = [],
 ): Promise<string> {
     const keyFile: string = join(output, 'key.xml');
     await writeFile(keyFile, ConnectorWindowsUpdateFeed.publicKeyXml(trusted.publicKey));
@@ -79,6 +80,7 @@ async function check(
             keyFile,
             architecture,
             installed,
+            ...setup,
         ],
         { timeout: 60000 },
     );
@@ -110,6 +112,13 @@ it.skipIf(!mono)(
         expect(await check(reader, newer, release, 'x64', '1.3.9')).toMatch(
             /^1\.4\.0 Nerva-Connector-Setup-1\.4\.0-x64\.exe 14 [0-9a-f]{64}$/u,
         );
+        const setup: string = join(directory, 'Nerva-Connector-Setup-1.4.0-x64.exe');
+        expect(await check(reader, newer, release, 'x64', '1.3.9', [setup])).toBe('launched');
+        const altered: Buffer = await readFile(setup);
+        altered[3] = 0;
+        await writeFile(setup, altered);
+        expect(await check(reader, newer, release, 'x64', '1.3.9', [setup])).toBe('refused');
+        expect(existsSync(setup)).toBe(false);
         expect(await check(reader, newer, release, 'x64', '1.4.0')).toBe('current');
         expect(await check(reader, newer, release, 'x64', '1.10.0')).toBe('current');
         expect(await check(reader, newer, release, 'arm64', '1.0.0')).toBe('current');

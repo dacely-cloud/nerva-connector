@@ -58,7 +58,7 @@ pub enum Control {
         token: String,
         id: String,
     },
-    /// Asks whether nothing but the terminal's own first program is left in its session.
+    /// Asks whether only the terminal's own first program runs and used nothing since the last such question.
     Idle {
         token: String,
         id: String,

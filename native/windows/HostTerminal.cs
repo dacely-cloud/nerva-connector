@@ -219,7 +219,7 @@ public static class NexaConnectorHostTerminal
                         }
                         else if (control.Idle)
                         {
-                            Reply(control.Id, job.Alone);
+                            Reply(control.Id, job.Unused());
                         }
                         else
                         {

@@ -40,7 +40,7 @@ internal static class NexaConnectorSupervisorUpdates
     }
 
     /// <summary>Downloads and verifies a newer setup program; native signature checks retain installation authority.</summary>
-    internal static string Download(string directory, NexaConnectorSupervisorLog log)
+    internal static NexaConnectorUpdate Download(string directory, NexaConnectorSupervisorLog log)
     {
         Uri feed = new Uri(NexaConnectorUpdateSettings.FeedUrl);
         string updates = Path.Combine(
@@ -82,8 +82,9 @@ internal static class NexaConnectorSupervisorUpdates
                 return null;
             log.Write("update " + update.Version + " found");
             string destination = Path.Combine(updates, update.Name);
+            update.Path = destination;
             if (NexaConnectorUpdateFeed.Matches(destination, update))
-                return destination;
+                return update;
             string partial = Path.Combine(check, update.Name + ".partial");
             try
             {
@@ -103,7 +104,7 @@ internal static class NexaConnectorSupervisorUpdates
                 if (File.Exists(destination))
                     File.Delete(destination);
                 File.Move(partial, destination);
-                return destination;
+                return update;
             }
             finally
             {

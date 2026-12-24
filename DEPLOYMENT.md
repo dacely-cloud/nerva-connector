@@ -106,8 +106,10 @@ commands such as `--help` do not check the network.
 The supervisor authenticates the RSA-signed feed before parsing it, bounds installer size, verifies the exact
 SHA-256 and native architecture, and prepares the new program while the old console stays usable. It waits
 until the console reports that no work runs, or the person types `/update`; while it waits it holds the
-installation lock, so a manual installer run reports another installation. It drains the console before a native atomic directory exchange, checks the installed version and launcher, then
-restarts. Failed checks restore the previous complete program. Device keys, grants and history stay outside
+installation lock, so a manual installer run reports another installation. No further check runs during the
+wait, so a release published meanwhile is seen only after this one is installed. It drains the console before a
+native atomic directory exchange, checks the installed version and launcher, then restarts. Failed checks restore
+the previous complete program. Device keys, grants and history stay outside
 the installation. Updater diagnostics are in `updater.log` beside `connection.log`.
 
 `assets/posix/updates.json` pins the public authority and separate HTTPS Linux/Mac feeds. The private key stays

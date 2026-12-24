@@ -32,12 +32,12 @@ internal sealed partial class NexaConnectorSupervisor : ApplicationContext
     private IntPtr window = IntPtr.Zero;
     private bool showWhenFound;
     private bool quitting;
-    private string pendingUpdate;
+    private NexaConnectorUpdate pendingUpdate;
     private bool checking;
     private bool notifyUpdateCheck;
 
     /// <summary>A verified setup program that waits until the connector runs nothing.</summary>
-    private string waitingUpdate;
+    private NexaConnectorUpdate waitingUpdate;
     private readonly NexaConnectorUpdatePipe updatePipe;
     private int failures;
     private DateTime started;
@@ -272,7 +272,7 @@ internal sealed partial class NexaConnectorSupervisor : ApplicationContext
                 log.Write(
                     "checking for updates (installed " + NexaConnectorUpdateSettings.Version + ")"
                 );
-                string downloaded = null;
+                NexaConnectorUpdate downloaded = null;
                 bool failed = false;
                 try
                 {
@@ -308,7 +308,7 @@ internal sealed partial class NexaConnectorSupervisor : ApplicationContext
         );
     }
 
-    private void Checked(string downloaded, bool failed)
+    private void Checked(NexaConnectorUpdate downloaded, bool failed)
     {
         checking = false;
         bool notify = notifyUpdateCheck;
@@ -340,6 +340,10 @@ internal sealed partial class NexaConnectorSupervisor : ApplicationContext
         }
         if (notify || process == IntPtr.Zero || !updatePipe.Connected)
         {
+            if (process != IntPtr.Zero && !updatePipe.Connected)
+            {
+                log.Write("the connector's update pipe is not connected; not waiting for its work");
+            }
             Update(downloaded);
             return;
         }
@@ -349,19 +353,19 @@ internal sealed partial class NexaConnectorSupervisor : ApplicationContext
     }
 
     /// <summary>Stops the connector for a verified setup program; the install starts when it has stopped.</summary>
-    private void Update(string setup)
+    private void Update(NexaConnectorUpdate update)
     {
         if (quitting || pendingUpdate != null)
         {
             return;
         }
-        log.Write("installing update " + Path.GetFileName(setup));
-        pendingUpdate = setup;
+        log.Write("installing update " + update.Name);
+        pendingUpdate = update;
         waitingUpdate = null;
         updatePipe.Send(NexaConnectorUpdateStatus.Installing);
         if (process == IntPtr.Zero)
         {
-            Install(setup);
+            Install(update);
         }
         else
         {
@@ -370,14 +374,20 @@ internal sealed partial class NexaConnectorSupervisor : ApplicationContext
     }
 
     /// <summary>Hands over to setup, which installs silently and starts the new version in the background, then exits.</summary>
-    private void Install(string setup)
+    private void Install(NexaConnectorUpdate update)
     {
         try
         {
-            ProcessStartInfo start = new ProcessStartInfo(setup, "/S /restart");
+            ProcessStartInfo start = new ProcessStartInfo(update.Path, "/S /restart");
             start.UseShellExecute = false;
-            start.WorkingDirectory = Path.GetDirectoryName(setup);
-            Process.Start(start).Dispose();
+            start.WorkingDirectory = Path.GetDirectoryName(update.Path);
+            NexaConnectorUpdateFeed.Launch(
+                update,
+                delegate
+                {
+                    Process.Start(start).Dispose();
+                }
+            );
         }
         catch (Exception failure)
         {
