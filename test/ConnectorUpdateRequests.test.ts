@@ -175,82 +175,120 @@ it('refuses a request that names a version or an address', (): void => {
     }
 });
 
-it.skipIf(process.platform !== 'linux').each([
-    { installed: 'an installed updater', update: { waiting: true, request: vi.fn<() => void>() } },
-    { installed: 'no updater', update: null },
-])(
-    'a connection with $installed reports whether it can be asked, and passes a request on only then',
-    async (row: { readonly update: ConnectorUpdateOwner | null }): Promise<void> => {
-        vi.spyOn(SystemInfo, 'read').mockResolvedValue({
-            observedAtMs: '1',
-            platform: SystemPlatform.Linux,
-            architecture: 'x64',
-            osRelease: 'fixture',
-            cpuModel: 'fixture',
-            logicalCpuCount: 1,
-            totalMemoryBytes: '1',
-            availableMemoryBytes: '1',
-            gpuState: GpuInventoryState.Unavailable,
-            gpus: [],
+/** What a server saw of one connection it asked to look for an update. */
+interface AskedConnection {
+    readonly capabilities: readonly string[];
+    readonly ended: boolean;
+}
+
+/** Opens one connection that reports the update owner, and sends it the server's request. */
+async function ask(
+    update: ConnectorUpdateOwner | null,
+    received: (ended: boolean) => void,
+): Promise<AskedConnection> {
+    vi.spyOn(SystemInfo, 'read').mockResolvedValue({
+        observedAtMs: '1',
+        platform: SystemPlatform.Linux,
+        architecture: 'x64',
+        osRelease: 'fixture',
+        cpuModel: 'fixture',
+        logicalCpuCount: 1,
+        totalMemoryBytes: '1',
+        availableMemoryBytes: '1',
+        gpuState: GpuInventoryState.Unavailable,
+        gpus: [],
+    });
+    await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
+    await fixture.grant();
+    await using tls: SocketFixture = await SocketFixture.create(ConnectorTransportLimits.protocol);
+    const connection: ConnectorClientConnection = new ConnectorClientConnection(
+        { ...fixture.identity, ca: tls.certificate },
+        null,
+        null,
+        (): void => undefined,
+        undefined,
+        null,
+        await fixture.open(),
+        null,
+        null,
+        null,
+        update,
+    );
+    const stop: AbortController = new AbortController();
+    const running: Promise<ConnectorDisconnect> = connection.run(
+        'wss://localhost:' + (tls.server.address() as AddressInfo).port.toString(),
+        stop.signal,
+    );
+    try {
+        const socket: Duplex = await tls.upgraded.promise;
+        const peer: ConnectorRenewalPeer = new ConnectorRenewalPeer(
+            socket,
+            fixture.peer,
+            [30000n],
+            (): readonly [] => [],
+        );
+        const inventory: ConnectorInventoryFrame = await peer.next(
+            (frame: ConnectorClientFrame): frame is ConnectorInventoryFrame =>
+                frame.kind === ConnectorFrameKind.Inventory,
+        );
+        peer.send({ kind: ConnectorFrameKind.UpdateCheck });
+        await vi.waitFor((): void => {
+            received(peer.ended);
         });
-        await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
-        await fixture.grant();
-        await using tls: SocketFixture = await SocketFixture.create(
-            ConnectorTransportLimits.protocol,
-        );
-        const connection: ConnectorClientConnection = new ConnectorClientConnection(
-            { ...fixture.identity, ca: tls.certificate },
-            null,
-            null,
-            (): void => undefined,
-            undefined,
-            null,
-            await fixture.open(),
-            null,
-            null,
-            null,
-            row.update,
-        );
-        const stop: AbortController = new AbortController();
-        const running: Promise<ConnectorDisconnect> = connection.run(
-            'wss://localhost:' + (tls.server.address() as AddressInfo).port.toString(),
-            stop.signal,
-        );
-        try {
-            const socket: Duplex = await tls.upgraded.promise;
-            const peer: ConnectorRenewalPeer = new ConnectorRenewalPeer(
-                socket,
-                fixture.peer,
-                [30000n],
-                (): readonly [] => [],
-            );
-            const inventory: ConnectorInventoryFrame = await peer.next(
-                (frame: ConnectorClientFrame): frame is ConnectorInventoryFrame =>
-                    frame.kind === ConnectorFrameKind.Inventory,
-            );
-            expect(
-                inventory.publication.specification.hostCapabilities?.includes(
-                    ConnectorHostCapability.UpdateCheck,
-                ),
-            ).toBe(row.update !== null);
-            expect(
-                inventory.publication.specification.hostCapabilities?.includes(
-                    ConnectorHostCapability.UpdateWaiting,
-                ),
-            ).toBe(row.update !== null);
-            peer.send({ kind: ConnectorFrameKind.UpdateCheck });
-            await vi.waitFor((): void => {
-                if (row.update === null) {
-                    expect(peer.ended).toBe(true);
-                } else {
-                    expect(row.update.request).toHaveBeenCalledOnce();
-                    expect(peer.ended).toBe(false);
-                }
+        return {
+            capabilities: inventory.publication.specification.hostCapabilities ?? [],
+            ended: peer.ended,
+        };
+    } finally {
+        stop.abort();
+        await running;
+    }
+}
+
+it.skipIf(process.platform !== 'linux')(
+    'a connection with an installed updater reports that it can be asked, and passes a request on',
+    async (): Promise<void> => {
+        const request: Mock<() => void> = vi.fn<() => void>();
+        const asked: AskedConnection = await ask({ waiting: true, request }, (): void => {
+            expect(request).toHaveBeenCalledOnce();
+        });
+        expect(asked.capabilities).toContain(ConnectorHostCapability.UpdateCheck);
+        expect(asked.capabilities).toContain(ConnectorHostCapability.UpdateWaiting);
+        expect(asked.ended).toBe(false);
+    },
+    30000,
+);
+
+it.skipIf(process.platform !== 'linux')(
+    'a connection without an updater does not report that it can be asked, and ends on a request',
+    async (): Promise<void> => {
+        const asked: AskedConnection = await ask(null, (ended: boolean): void => {
+            expect(ended).toBe(true);
+        });
+        expect(asked.capabilities).not.toContain(ConnectorHostCapability.UpdateCheck);
+        expect(asked.capabilities).not.toContain(ConnectorHostCapability.UpdateWaiting);
+    },
+    30000,
+);
+
+it.skipIf(process.platform !== 'linux')(
+    'a server that asks again on every new connection does not make the connector look again within the hour',
+    async (): Promise<void> => {
+        using rig: ChannelRig = new ChannelRig();
+        rig.now = ConnectorUpdateRequests.intervalMs;
+        const request: MockInstance<() => void> = vi.spyOn(rig.channel.requests, 'request');
+        for (let connections: number = 1; connections <= 3; connections++) {
+            await ask(rig.channel, (): void => {
+                expect(request).toHaveBeenCalledTimes(connections);
             });
-        } finally {
-            stop.abort();
-            await running;
+            rig.answer(ConnectorUpdateStatus.Current);
+            expect(rig.send).toHaveBeenCalledOnce();
         }
+        rig.now += ConnectorUpdateRequests.intervalMs;
+        await ask(rig.channel, (): void => {
+            expect(request).toHaveBeenCalledTimes(4);
+        });
+        expect(rig.send).toHaveBeenCalledTimes(2);
     },
     30000,
 );
