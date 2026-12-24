@@ -55,9 +55,9 @@ export class ConnectorUpdateChannel implements ConnectorUpdateOwner, Disposable 
      */
     public constructor(
         options: ConnectorUpdateChannelOptions,
-        open: (
+        open: (observer: ConnectorUpdateLinkObserver) => ConnectorUpdateLink | null = (
             observer: ConnectorUpdateLinkObserver,
-        ) => ConnectorUpdateLink | null = ConnectorUpdateChannel.#open,
+        ): ConnectorUpdateLink | null => ConnectorUpdateChannel.#open(observer),
     ) {
         this.#options = options;
         this.requests = new ConnectorUpdateRequests((): void => {
