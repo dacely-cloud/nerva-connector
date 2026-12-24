@@ -14,18 +14,21 @@ const deadline: NodeJS.Timeout = setTimeout((): void => {
     process.disconnect?.();
     completed.resolve(undefined);
 }, 5000);
-using channel: ConnectorUpdateChannel = new ConnectorUpdateChannel(
-    (rows: readonly string[]): void => {
+using channel: ConnectorUpdateChannel = new ConnectorUpdateChannel({
+    report: (rows: readonly string[]): void => {
         if (rows.includes('Nerva Connector is up to date.')) {
             const probe: ConnectorUpdateProbe = { rows };
             process.send?.(probe, (): void => process.disconnect?.());
         }
     },
-    (): void => {
+    waiting: (): void => undefined,
+    release: (): void => undefined,
+    resume: (): void => undefined,
+    closed: (): void => {
         clearTimeout(deadline);
         process.stdout.write('channel-closed\n');
         completed.resolve(undefined);
     },
-);
-channel.check(new AbortController().signal);
+});
+channel.check();
 await completed.promise;

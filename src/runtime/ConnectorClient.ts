@@ -54,6 +54,23 @@ export class ConnectorClient implements AsyncDisposable {
     public async runningServers(): Promise<readonly string[]> {
         return (await this.#host?.runningServers()) ?? [];
     }
+    /** Whether a file operation, a command or host work runs; terminals are asked separately. */
+    public get busy(): boolean {
+        return this.#lanesBusy || this.#host?.busy === true;
+    }
+    /**
+     * Calls `take` in the same step in which nothing runs on this computer, terminals included.
+     *
+     * @param take - Ends the admission of new work, or refuses
+     * @returns What `take` returned, or false while something runs
+     */
+    public async whenIdle(take: () => boolean): Promise<boolean> {
+        const idle: () => boolean = (): boolean => !this.#lanesBusy && take();
+        return this.#host === null ? idle() : await this.#host.whenIdle(idle);
+    }
+    get #lanesBusy(): boolean {
+        return this.#files?.busy === true || this.#execution?.busy === true;
+    }
     public get hostGrant(): ConnectorHostLocalGrant | null {
         return this.#host?.grant ?? null;
     }
@@ -74,7 +91,7 @@ export class ConnectorClient implements AsyncDisposable {
         capabilities: AsyncDisposableStack,
         log: ConnectorConnectionLog | null,
         public readonly progress?: ConnectorStartupObserver,
-        public readonly update: (() => void) | null = null,
+        public readonly update: ConnectorUpdateOwner | null = null,
     ) {
         this.#log = log;
         this.#files = files;
@@ -93,7 +110,7 @@ export class ConnectorClient implements AsyncDisposable {
      * @param log - Records each connection, why it ended and each retry; `null` records nothing
      * @param desktop - For the desktop shell only, bind the verified device and open only its user-controlled
      * host grant. Separate file, execution and workspace policies stay with their standalone CLI owners.
-     * @param update - Asks the installed updater for its usual check when the server requests one; `null` without one
+     * @param update - The installed updater, for the server's request and the inventory; `null` without one
      */
     public static async load(
         path: string,
@@ -103,7 +120,7 @@ export class ConnectorClient implements AsyncDisposable {
         activity: ConnectorActivitySink | null = null,
         log: ConnectorConnectionLog | null = null,
         desktop?: ConnectorPairCompleted,
-        update: (() => void) | null = null,
+        update: ConnectorUpdateOwner | null = null,
     ): Promise<ConnectorClient> {
         signal.throwIfAborted();
         progress?.({ stage: ConnectorStartupStage.Identity });
@@ -320,3 +337,4 @@ export class ConnectorClient implements AsyncDisposable {
     }
 }
 import { ConnectorLogout } from './ConnectorLogout.js';
+import type { ConnectorUpdateOwner } from '../update/ConnectorUpdateOwner.js';

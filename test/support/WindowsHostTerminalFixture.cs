@@ -158,6 +158,11 @@ public static class WindowsHostTerminalFixture
         );
         string stop = "{\"token\":\"" + Token + "\",\"operation\":\"stop\",\"id\":\"1\"}";
         Check(NexaConnectorHostTerminalProtocol.ParseControl(stop, Token).Stop);
+        Check(
+            NexaConnectorHostTerminalProtocol
+                .ParseControl(stop.Replace("\"stop\"", "\"idle\""), Token)
+                .Idle
+        );
         NexaConnectorHostTerminalProtocol.ValidateStart(
             "{\"token\":\"" + Token + "\",\"operation\":\"start\"}",
             Token

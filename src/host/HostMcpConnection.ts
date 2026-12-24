@@ -288,6 +288,10 @@ export class HostMcpConnection implements HostMcpChannelOwner {
         );
     }
 
+    public pending(peer: HostMcpChannel): boolean {
+        return !this.#ended && !this.#failed && this.#router.pending(peer);
+    }
+
     /** Graceful EOF drains that caller's accepted requests; the final caller also closes native stdin. */
     public async end(peer: HostMcpChannel): Promise<void> {
         if (!this.#peers.has(peer) || this.#closing) {

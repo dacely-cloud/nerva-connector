@@ -180,6 +180,11 @@ export class ExecutionClient implements AsyncDisposable {
         return this.#active === 0 && this.#journal.pending === null;
     }
 
+    /** Whether a command, its cancellation or its input is being handled. */
+    public get busy(): boolean {
+        return this.#active > 0;
+    }
+
     /** The enclosing installation shares exactly one current metadata verifier across both fixed lanes. */
     public bindJointAdmission(owner: ConnectorJointAdmission): void {
         this.#requireAvailable();

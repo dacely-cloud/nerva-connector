@@ -17,6 +17,7 @@ import {
     type ConnectorLockupLine,
     type ConnectorStyledRow,
 } from './ConnectorLogo.js';
+import { ConnectorUpdateMessage, ConnectorUpdateStatus } from '../update/ConnectorUpdateMessage.js';
 import { ConnectorTerminalText } from './ConnectorTerminalText.js';
 import { ConnectorTheme } from './ConnectorTheme.js';
 import type { ConnectorScreenFrame } from './ConnectorScreenPainter.js';
@@ -188,6 +189,15 @@ export class ConnectorConsoleScreen {
         if (model.retryAt === null && model.activity !== '') {
             for (const row of ConnectorTerminalText.wrap(model.activity, width, 3)) {
                 lines.push(ConnectorLogo.line([{ text: row, color: ConnectorTheme.dim }], width));
+            }
+        }
+        if (model.updateReady) {
+            for (const text of ConnectorUpdateMessage.rows(ConnectorUpdateStatus.Waiting)) {
+                for (const row of ConnectorTerminalText.wrap(text, width, 3)) {
+                    lines.push(
+                        ConnectorLogo.line([{ text: row, color: ConnectorTheme.accent }], width),
+                    );
+                }
             }
         }
         if (model.phase === ConnectorConsolePhase.Connected) {

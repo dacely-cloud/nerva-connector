@@ -167,6 +167,12 @@ export class ConnectorClientExecution implements AsyncDisposable {
         }
         lane.receive(frame, link);
     }
+    /** Whether either lane handles a command. */
+    public get busy(): boolean {
+        return Array.from(this.#lanes.values()).some(
+            (lane: ExecutionDelivery): boolean => lane.client.busy,
+        );
+    }
     /** All native descendants and durable result work finish before the installation lock and device key can be released. */
     public async [Symbol.asyncDispose](): Promise<void> {
         this.#closed = true;

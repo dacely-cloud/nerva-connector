@@ -44,6 +44,8 @@ import { WindowsStateError } from '../windows/WindowsStateProtocol.js';
 import { ConnectorStorageAdvice } from './ConnectorStorageAdvice.js';
 import { WindowsBackgroundStartup } from '../windows/WindowsBackgroundStartup.js';
 import { ConnectorUpdateChannel } from './ConnectorUpdateChannel.js';
+import { ConnectorUpdateWait } from './ConnectorUpdateWait.js';
+import type { ConnectorUpdateOwner } from '../update/ConnectorUpdateOwner.js';
 import { ConnectorConsoleView } from './ConnectorConsoleScreen.js';
 import { ConnectorMcpWizard } from './ConnectorMcpWizard.js';
 import { ConnectorMcpCatalog } from '../runtime/ConnectorMcpCatalog.js';
@@ -66,6 +68,7 @@ export class ConnectorConsoleApp {
     #view: ConnectorConsole | null = null;
     #action: Promise<void> | null = null;
     #updates: ConnectorUpdateChannel | null = null;
+    #wait: ConnectorUpdateWait | null = null;
     #startupComplete: boolean = false;
 
     /** The installer chooses the private pairing file; the terminal never asks users to author it. */
@@ -84,10 +87,8 @@ export class ConnectorConsoleApp {
             stop: this.#stop.signal,
             activity: this.#activity,
             log: this.#log,
-            update: (): (() => void) | null => {
-                const updates: ConnectorUpdateChannel | null = this.#updates;
-                return updates?.available === true ? (): void => updates.requests.request() : null;
-            },
+            update: (): ConnectorUpdateOwner | null =>
+                this.#updates?.available === true ? this.#updates : null,
             view: (): ConnectorConsole | null => this.#view,
             busy: (): boolean => this.#action !== null,
             quit: (): void => this.#close(),
@@ -120,13 +121,18 @@ export class ConnectorConsoleApp {
                 this.#activity,
             );
             this.#view = view;
-            using updates: ConnectorUpdateChannel = new ConnectorUpdateChannel(
-                (rows: readonly string[]): void => {
+            using updates: ConnectorUpdateChannel = new ConnectorUpdateChannel({
+                report: (rows: readonly string[]): void => {
                     this.#model.details = rows;
                     this.#view?.draw();
                 },
-                (): void => this.#close(),
-            );
+                waiting: (waiting: boolean): void => this.#updateReady(waiting),
+                release: (): void => this.#connection.release(),
+                resume: (): void => {
+                    void this.#resume();
+                },
+                closed: (): void => this.#close(),
+            });
             this.#updates = updates;
             this.#model.updates = updates.available;
             if (this.#startup !== null) {
@@ -151,6 +157,7 @@ export class ConnectorConsoleApp {
             await this.#quit.promise;
         } finally {
             this.#stop.abort();
+            this.#wait?.[Symbol.dispose]();
             await this.#connection[Symbol.asyncDispose]();
             if (this.#action !== null) {
                 await Promise.allSettled([this.#action]);
@@ -234,6 +241,30 @@ export class ConnectorConsoleApp {
         }
     }
 
+    /** Shows a ready update and lets it install once nothing runs, or ends that wait. */
+    #updateReady(waiting: boolean): void {
+        this.#model.updateReady = waiting;
+        this.#wait?.[Symbol.dispose]();
+        this.#wait = waiting
+            ? new ConnectorUpdateWait({
+                  activity: this.#activity,
+                  busy: (): boolean => this.#connection.busy,
+                  whenIdle: (take: () => boolean): Promise<boolean> =>
+                      this.#connection.whenIdle(take),
+                  install: (): void => this.#updates?.install(),
+              })
+            : null;
+        this.#view?.draw();
+    }
+
+    /** Connects again after an installation that did not happen, and keeps its message on the screen. */
+    async #resume(): Promise<void> {
+        const details: readonly string[] = this.#model.details;
+        await this.#connection.restart(null);
+        this.#model.details = details;
+        this.#view?.draw();
+    }
+
     /** Retry local startup before attempting to reconnect an initialized console. */
     async #reconnect(): Promise<void> {
         if (!this.#startupComplete && this.#view !== null) {
@@ -303,7 +334,7 @@ export class ConnectorConsoleApp {
                 await this.#toggleStartup();
             } else if (command === ConnectorConsoleCommand.Update) {
                 this.#view?.show(ConnectorConsoleView.Home);
-                this.#updates?.check(this.#stop.signal);
+                this.#updates?.check();
             } else {
                 this.#model.details = [];
             }

@@ -83,6 +83,8 @@ export class HostWorkspace implements AsyncDisposable {
     readonly #http: HostHttpPool = new HostHttpPool();
     readonly #observations: HostReadObservation = new HostReadObservation();
     readonly #pending: Set<Promise<void>> = new Set();
+    /** Operations admitted so far, so a check that waited can tell that something started meanwhile. */
+    #operations: bigint = 0n;
     readonly #lateCleanupFailures: Map<HostWorkspaceProcess, Error> = new Map();
     readonly #options: HostWorkspaceOptions;
     #desktop: HostDesktop | null = null;
@@ -141,6 +143,31 @@ export class HostWorkspace implements AsyncDisposable {
      */
     public stdio(processId: string): HostStdioProcess | null {
         return this.#closed ? null : (this.#processes.get(processId) ?? null);
+    }
+
+    /** Whether an operation, a program, a web request or a call to an MCP server runs; terminals are asked separately. */
+    public get busy(): boolean {
+        return (
+            this.#pending.size > 0 ||
+            this.#http.busy ||
+            Array.from(this.#processes.values()).some(
+                (process: HostWorkspaceProcess): boolean => process.busy,
+            )
+        );
+    }
+
+    /**
+     * Calls `take` in the same step in which nothing is found running.
+     *
+     * @param take - Ends the admission of new work, or refuses because something runs elsewhere
+     * @returns What `take` returned, or false while something runs here
+     */
+    public async whenIdle(take: () => boolean): Promise<boolean> {
+        const before: bigint = this.#operations;
+        if (this.busy || !(await this.terminals.idle())) {
+            return false;
+        }
+        return before === this.#operations && !this.busy && take();
     }
 
     /** Local diagnostics need only the liveness of a process owned by this workspace. */
@@ -905,6 +932,7 @@ export class HostWorkspace implements AsyncDisposable {
         }
         const pending: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
         this.#pending.add(pending.promise);
+        this.#operations++;
         try {
             await this.#options.authorization.authorize(access);
             if (this.#closed) {

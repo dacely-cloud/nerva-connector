@@ -140,7 +140,7 @@ impl Session {
     pub fn stop(&mut self) -> io::Result<RootExit> {
         let deadline = Instant::now();
         loop {
-            let active = self.signal_session()?;
+            let active = self.members(true)?;
             if active == 0 && self.root_exit()?.is_some() {
                 break;
             }
@@ -155,8 +155,14 @@ impl Session {
         self.root_exit()?.ok_or_else(invalid)
     }
 
+    /// Whether the terminal's first program is the only live member of its session.
+    pub fn alone(&self) -> io::Result<bool> {
+        Ok(self.root_exit()?.is_none() && self.members(false)? == 1)
+    }
+
+    /// Counts the live members of this terminal's session, killing each one when asked to.
     #[cfg(target_os = "linux")]
-    fn signal_session(&self) -> io::Result<usize> {
+    fn members(&self, kill: bool) -> io::Result<usize> {
         let mut active = 0;
         for (index, entry) in fs::read_dir("/proc")?.enumerate() {
             if index >= 1_048_576 {
@@ -172,6 +178,10 @@ impl Session {
                 continue;
             };
             if !in_session(pid, self.pid)? {
+                continue;
+            }
+            if !kill {
+                active += 1;
                 continue;
             }
             // SAFETY: pidfd_open takes a numeric PID and zero flags; the returned descriptor pins signal identity.
@@ -210,7 +220,7 @@ impl Session {
     /// macOS has no `/proc` or pidfd: libproc lists processes, `getsid` selects this session, and
     /// zombies are skipped so the unreaped session leader does not count as running.
     #[cfg(target_os = "macos")]
-    fn signal_session(&self) -> io::Result<usize> {
+    fn members(&self, kill: bool) -> io::Result<usize> {
         // SAFETY: a null buffer with zero size asks libproc only for the current process count.
         let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
         if count < 0 {
@@ -238,7 +248,7 @@ impl Session {
                 continue;
             }
             // SAFETY: the process was just confirmed to be a live member of this terminal session.
-            if unsafe { libc::kill(pid, libc::SIGKILL) } < 0 {
+            if kill && unsafe { libc::kill(pid, libc::SIGKILL) } < 0 {
                 let error = io::Error::last_os_error();
                 if error.raw_os_error() == Some(libc::ESRCH) {
                     continue;
@@ -273,7 +283,7 @@ fn live(pid: libc::pid_t) -> io::Result<bool> {
 impl Drop for Session {
     fn drop(&mut self) {
         if !self.reaped {
-            let _ = self.signal_session();
+            let _ = self.members(true);
             // SAFETY: this is still our unreaped direct child, so its numeric PID cannot identify another process.
             unsafe {
                 libc::kill(self.pid, libc::SIGKILL);

@@ -53,6 +53,16 @@ export class HostPtyPool implements AsyncDisposable {
         return this.#entries.size;
     }
 
+    /** Whether no terminal runs a program; an open shell without one does not count. */
+    public async idle(): Promise<boolean> {
+        const answers: readonly boolean[] = await Promise.all(
+            Array.from(this.#entries.values(), (terminal: HostTerminal): Promise<boolean> =>
+                terminal.idle(),
+            ),
+        );
+        return answers.every((idle: boolean): boolean => idle);
+    }
+
     /** Tool discovery uses only completed native capability evidence. */
     public get supported(): boolean {
         return this.#supported && !this.#closed;

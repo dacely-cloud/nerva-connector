@@ -33,6 +33,11 @@ export class HostHttpPool implements AsyncDisposable {
     /** Application-owned extra TLS trust never appears in a remote request or replaces hostname verification. */
     public constructor(public readonly trust?: HostHttpTrust) {}
 
+    /** Whether a request waits for its answer or an open answer has not been read and closed. */
+    public get busy(): boolean {
+        return this.#transfers.size > 0 || this.#pending.size > 0;
+    }
+
     /** Uses the actual host's DNS servers; cancellation joins both address-family queries. */
     public async resolve(hostname: string, signal: AbortSignal): Promise<readonly string[]> {
         HostHttpValidation.hostname(hostname);

@@ -22,6 +22,8 @@ export interface HostMcpChannelOwner {
     input(peer: HostMcpChannel, frame: HostJsonObject): Promise<void>;
     end(peer: HostMcpChannel): Promise<void>;
     detach(peer: HostMcpChannel): Promise<void>;
+    /** Whether a request of this caller waits for its answer. */
+    pending(peer: HostMcpChannel): boolean;
 }
 
 /**
@@ -60,6 +62,7 @@ export class HostMcpChannel implements AsyncDisposable, HostStdioProcess {
         (bytes: Buffer, end: boolean): Promise<void> => this.#stdinWrite(bytes, end),
     );
     #queuedBytes: number = 0;
+    #inputs: number = 0;
 
     /** Move a new caller to a compatible handshake before it has issued a tool request. */
     public transfer(previous: HostMcpChannelOwner, next: HostMcpChannelOwner): void {
@@ -91,6 +94,10 @@ export class HostMcpChannel implements AsyncDisposable, HostStdioProcess {
 
     public get ended(): boolean {
         return !this.#running && this.#tree !== true;
+    }
+    /** A server that only waits for the next request is not running work; one with an unanswered request is. */
+    public get busy(): boolean {
+        return !this.ended && (this.#inputs > 0 || this.#owner?.pending(this) === true);
     }
     /** This caller's writes keep their order; a write whose signal aborts while it waits is never framed. */
     public async input(bytes: Buffer, end: boolean, signal?: AbortSignal): Promise<void> {
@@ -146,12 +153,17 @@ export class HostMcpChannel implements AsyncDisposable, HostStdioProcess {
         if (this.#inputClosed || !this.#running || this.#owner === null) {
             throw new Error('MCP input is closed');
         }
-        for (const frame of this.#frames.read(bytes)) {
-            await this.#owner.input(this, frame);
-        }
-        if (end && !this.#inputClosed) {
-            this.#inputClosed = true;
-            await this.#owner.end(this);
+        this.#inputs++;
+        try {
+            for (const frame of this.#frames.read(bytes)) {
+                await this.#owner.input(this, frame);
+            }
+            if (end && !this.#inputClosed) {
+                this.#inputClosed = true;
+                await this.#owner.end(this);
+            }
+        } finally {
+            this.#inputs--;
         }
     }
 

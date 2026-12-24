@@ -257,6 +257,20 @@ export class ConnectorClientHost implements AsyncDisposable {
     public get failed(): boolean {
         return this.#failed || this.journal.failed;
     }
+    /** Whether a request or anything it started and that still works runs on this computer. */
+    public get busy(): boolean {
+        return this.#task !== null || this.#workspace?.busy === true;
+    }
+    /**
+     * Calls `take` in the same step in which this owner is found idle, terminals included.
+     *
+     * @param take - Ends the admission of new work, or refuses because another lane runs something
+     * @returns What `take` returned, or false while something runs here
+     */
+    public async whenIdle(take: () => boolean): Promise<boolean> {
+        const idle: () => boolean = (): boolean => this.#task === null && take();
+        return this.#workspace === null ? idle() : await this.#workspace.whenIdle(idle);
+    }
     /** Default construction advertises no observation support; only trusted current-cohort activation enables this local lane. */
     public get observationEnabled(): boolean {
         return this.#observations?.enabled ?? false;

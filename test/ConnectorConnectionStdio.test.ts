@@ -35,6 +35,7 @@ import {
     type ConnectorHostProfileFrame,
     type ConnectorInventoryFrame,
 } from '../src/protocol/ConnectorTransport.js';
+import { ConnectorFrameBudget } from '../src/runtime/ConnectorFrameBudget.js';
 import { ConnectorClientConnection } from '../src/runtime/ConnectorClientConnection.js';
 import type { ConnectorClientHost } from '../src/runtime/ConnectorClientHost.js';
 import type { ConnectorClientIdentity } from '../src/runtime/ConnectorClientConfiguration.js';
@@ -93,6 +94,18 @@ function republished(
 ): (frame: ConnectorClientFrame) => frame is ConnectorHostProfileFrame {
     return (frame: ConnectorClientFrame): frame is ConnectorHostProfileFrame =>
         frame.kind === ConnectorFrameKind.HostProfile && frame.publication.leaseId !== leaseId;
+}
+
+/** From here on frame budgets refill no further, so a burst counts the same however long a busy machine takes over it. */
+function hold(): void {
+    const heldAtMs: number = performance.now();
+    const take: ConnectorFrameBudget['take'] = Reflect.get(ConnectorFrameBudget.prototype, 'take');
+    vi.spyOn(ConnectorFrameBudget.prototype, 'take').mockImplementation(function (
+        this: ConnectorFrameBudget,
+        nowMs: number,
+    ): boolean {
+        return Reflect.apply(take, this, [Math.min(nowMs, heldAtMs)]);
+    });
 }
 
 it.skipIf(process.platform !== 'linux')(
@@ -248,6 +261,7 @@ it.skipIf(process.platform !== 'linux')(
                 ),
             ).toBe(false);
 
+            channel.renew(channel.renewed());
             await delay(2500);
             channel.renew(channel.renewed());
             const stray: ConnectorHostStdioControllerFrame = new HostStdioController(
@@ -276,6 +290,7 @@ it.skipIf(process.platform !== 'linux')(
             const stdioBurst: number =
                 (ConnectorHostStdioLimits.framesPerSecond * ConnectorTransportLimits.stallMs) /
                 1000;
+            hold();
             for (let sent: number = 0; sent < stdioBurst + 400; sent++) {
                 channel.deliver(stray);
             }

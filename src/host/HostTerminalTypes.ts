@@ -29,8 +29,13 @@ export interface HostTerminalSnapshot {
     readonly output: HostProcessOutput;
 }
 
-/** Only these private controls may alter an already owned terminal. */
-export const HostTerminalControlKind = { Resize: 'resize', Stop: 'stop' } as const;
+/** Only these private controls may alter or inspect an already owned terminal. */
+export const HostTerminalControlKind = {
+    Resize: 'resize',
+    Stop: 'stop',
+    /** Acknowledged only when the terminal's first program is alone in it. */
+    Idle: 'idle',
+} as const;
 /** Control values derive from the runtime mapping. */
 export type HostTerminalControlKind =
     (typeof HostTerminalControlKind)[keyof typeof HostTerminalControlKind];

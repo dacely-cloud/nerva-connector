@@ -3,7 +3,6 @@
 
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
-import { setImmediate } from 'node:timers/promises';
 import { afterEach, expect, it, vi, type Mock, type MockInstance } from 'vitest';
 import { ConnectorHostCapability } from 'nerva-connector-protocol/system/ConnectorHostCapability.js';
 import {
@@ -27,7 +26,7 @@ import {
     ConnectorUpdateStatus,
 } from '../src/update/ConnectorUpdateMessage.js';
 import { ConnectorUpdateRequests } from '../src/update/ConnectorUpdateRequests.js';
-import { WindowsBackgroundUpdate } from '../src/windows/WindowsBackgroundUpdate.js';
+import type { ConnectorUpdateOwner } from '../src/update/ConnectorUpdateOwner.js';
 import { ConnectorHostFixture } from './support/ConnectorHostFixture.js';
 import { ConnectorRenewalPeer } from './support/ConnectorRenewalPeer.js';
 import { SocketFixture } from './support/SocketFixture.js';
@@ -36,7 +35,7 @@ afterEach((): void => {
     vi.restoreAllMocks();
 });
 
-/** The rows a person sees while the supervisor or the Windows updater answers. */
+/** The rows a person sees while the supervisor answers. */
 const checking: string = 'Checking for updates…';
 const current: string = 'Nerva Connector is up to date.';
 const installing: string = 'Installing an update. Nerva Connector will restart automatically.';
@@ -47,7 +46,7 @@ class ChannelRig implements Disposable {
     public now: number = 0;
     /** Every status the person was shown. */
     public readonly shown: string[] = [];
-    /** Requests the supervisor received; empty on Windows. */
+    /** Requests the supervisor received. */
     public readonly send: Mock<
         (packet: unknown, done: (failure: Error | null) => void) => boolean
     > = vi.fn<(packet: unknown, done: (failure: Error | null) => void) => boolean>(
@@ -63,8 +62,8 @@ class ChannelRig implements Disposable {
     readonly #listener: (message: unknown) => void;
     readonly #properties: readonly (readonly [string, PropertyDescriptor | undefined])[];
 
-    /** @param windows - The Windows updater, or `null` for the private channel of a Linux or Mac launcher */
-    public constructor(windows: WindowsBackgroundUpdate | null) {
+    /** Stands in for the private channel of a Linux or Mac launcher. */
+    public constructor() {
         this.#properties = ['send', 'connected'].map(
             (name: string): readonly [string, PropertyDescriptor | undefined] => [
                 name,
@@ -73,15 +72,17 @@ class ChannelRig implements Disposable {
         );
         Object.defineProperty(process, 'send', { configurable: true, value: this.send });
         Object.defineProperty(process, 'connected', { configurable: true, value: true });
-        vi.spyOn(WindowsBackgroundUpdate, 'find').mockReturnValue(windows);
         const on: MockInstance<typeof process.on> = vi.spyOn(process, 'on');
-        this.channel = new ConnectorUpdateChannel(
-            (rows: readonly string[]): void => {
+        this.channel = new ConnectorUpdateChannel({
+            report: (rows: readonly string[]): void => {
                 this.shown.push(...rows);
             },
-            (): void => undefined,
-            (): number => this.now,
-        );
+            waiting: (): void => undefined,
+            release: (): void => undefined,
+            resume: (): void => undefined,
+            closed: (): void => undefined,
+            now: (): number => this.now,
+        });
         this.#listener = on.mock.calls.find(
             (call: Parameters<typeof process.on>): boolean => call[0] === 'message',
         )?.[1] as (message: unknown) => void;
@@ -113,7 +114,7 @@ class ChannelRig implements Disposable {
 }
 
 it('counts one request an hour, whatever its check ends with, and none in the first hour of a process', (): void => {
-    using rig: ChannelRig = new ChannelRig(null);
+    using rig: ChannelRig = new ChannelRig();
     const minute: number = 60_000;
     for (rig.now = 0; rig.now < ConnectorUpdateRequests.intervalMs; rig.now += minute) {
         rig.channel.requests.request();
@@ -138,7 +139,7 @@ it('counts one request an hour, whatever its check ends with, and none in the fi
 });
 
 it('shows nothing of a check the server asked for, unless it installs or the person asks as well', (): void => {
-    using rig: ChannelRig = new ChannelRig(null);
+    using rig: ChannelRig = new ChannelRig();
     rig.ask();
     rig.answer(ConnectorUpdateStatus.Checking);
     rig.answer(ConnectorUpdateStatus.Current);
@@ -151,7 +152,7 @@ it('shows nothing of a check the server asked for, unless it installs or the per
     expect(rig.shown).toEqual([]);
     rig.ask();
     rig.answer(ConnectorUpdateStatus.Checking);
-    rig.channel.check(new AbortController().signal);
+    rig.channel.check();
     rig.answer(ConnectorUpdateStatus.Current);
     expect(rig.shown.splice(0)).toEqual([checking, current]);
     rig.ask();
@@ -162,56 +163,6 @@ it('shows nothing of a check the server asked for, unless it installs or the per
         installing,
         ...ConnectorUpdateMessage.rows(ConnectorUpdateStatus.Failed),
     ]);
-});
-
-it('keeps the same limit and silence with the Windows updater', async (): Promise<void> => {
-    const windows: WindowsBackgroundUpdate | null = WindowsBackgroundUpdate.find(
-        'win32',
-        {
-            NERVA_CONNECTOR_SUPERVISOR:
-                'C:\\Users\\fixture\\Programs\\Nerva Connector\\Nerva Connector.exe',
-            NERVA_CONNECTOR_UPDATE_EVENT: 'Local\\NervaConnector.Update.' + 'a'.repeat(32),
-        },
-        (): boolean => true,
-    );
-    if (windows === null) {
-        throw new Error('Expected installed fixture updater');
-    }
-    let result: PromiseWithResolvers<ConnectorUpdateStatus> =
-        Promise.withResolvers<ConnectorUpdateStatus>();
-    const check: MockInstance<typeof windows.check> = vi
-        .spyOn(windows, 'check')
-        .mockImplementation((): Promise<ConnectorUpdateStatus> => {
-            result = Promise.withResolvers<ConnectorUpdateStatus>();
-            return result.promise;
-        });
-    using rig: ChannelRig = new ChannelRig(windows);
-    rig.channel.requests.request();
-    expect(check).not.toHaveBeenCalled();
-    rig.ask();
-    result.resolve(ConnectorUpdateStatus.Current);
-    await setImmediate();
-    rig.channel.requests.request();
-    expect(check).toHaveBeenCalledTimes(1);
-    rig.ask();
-    result.resolve(ConnectorUpdateStatus.Failed);
-    await setImmediate();
-    rig.ask();
-    result.reject(new Error('The updater is gone'));
-    await setImmediate();
-    expect(check).toHaveBeenCalledTimes(3);
-    expect(rig.shown).toEqual([]);
-    rig.ask();
-    rig.channel.check(new AbortController().signal);
-    result.resolve(ConnectorUpdateStatus.Current);
-    await setImmediate();
-    expect(check).toHaveBeenCalledTimes(4);
-    expect(rig.shown.splice(0)).toEqual([checking, current]);
-    rig.ask();
-    result.resolve(ConnectorUpdateStatus.Installing);
-    await setImmediate();
-    expect(rig.shown).toEqual([installing]);
-    expect(rig.send).not.toHaveBeenCalled();
 });
 
 it('refuses a request that names a version or an address', (): void => {
@@ -225,11 +176,11 @@ it('refuses a request that names a version or an address', (): void => {
 });
 
 it.skipIf(process.platform !== 'linux').each([
-    { installed: 'an installed updater', update: vi.fn<() => void>() },
+    { installed: 'an installed updater', update: { waiting: true, request: vi.fn<() => void>() } },
     { installed: 'no updater', update: null },
 ])(
     'a connection with $installed reports whether it can be asked, and passes a request on only then',
-    async (row: { readonly update: Mock<() => void> | null }): Promise<void> => {
+    async (row: { readonly update: ConnectorUpdateOwner | null }): Promise<void> => {
         vi.spyOn(SystemInfo, 'read').mockResolvedValue({
             observedAtMs: '1',
             platform: SystemPlatform.Linux,
@@ -282,12 +233,17 @@ it.skipIf(process.platform !== 'linux').each([
                     ConnectorHostCapability.UpdateCheck,
                 ),
             ).toBe(row.update !== null);
+            expect(
+                inventory.publication.specification.hostCapabilities?.includes(
+                    ConnectorHostCapability.UpdateWaiting,
+                ),
+            ).toBe(row.update !== null);
             peer.send({ kind: ConnectorFrameKind.UpdateCheck });
             await vi.waitFor((): void => {
                 if (row.update === null) {
                     expect(peer.ended).toBe(true);
                 } else {
-                    expect(row.update).toHaveBeenCalledOnce();
+                    expect(row.update.request).toHaveBeenCalledOnce();
                     expect(peer.ended).toBe(false);
                 }
             });

@@ -6,6 +6,10 @@ export const ConnectorUpdateStatus = {
     Check: 'check',
     Checking: 'checking',
     Current: 'current',
+    /** The supervisor holds a verified update until the console answers `free`. */
+    Waiting: 'waiting',
+    /** The console runs nothing and admits nothing new; the update may install. */
+    Free: 'free',
     Installing: 'installing',
     Failed: 'failed',
 } as const;
@@ -61,7 +65,12 @@ export class ConnectorUpdateMessage {
                 return [
                     "Couldn't update Nerva Connector. Your current version is still available; another check will run automatically.",
                 ];
+            case ConnectorUpdateStatus.Waiting:
+                return [
+                    'Update ready. It installs when the running work is done. Type /update to install it now.',
+                ];
             case ConnectorUpdateStatus.Check:
+            case ConnectorUpdateStatus.Free:
                 return [];
         }
     }

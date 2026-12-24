@@ -22,6 +22,7 @@ internal static class NexaConnectorHostTerminalProtocol
     {
         internal string Id;
         internal bool Stop;
+        internal bool Idle;
         internal short Cols;
         internal short Rows;
     }
@@ -79,11 +80,12 @@ internal static class NexaConnectorHostTerminalProtocol
     {
         Dictionary<string, object> value = new Reader(json).Record();
         string operation = Text(value, "operation");
-        if (operation == "stop")
+        bool sized = operation == "resize";
+        if (operation == "stop" || operation == "idle")
         {
             Fields(value, "token", "operation", "id");
         }
-        else if (operation == "resize")
+        else if (sized)
         {
             Fields(value, "token", "operation", "id", "cols", "rows");
         }
@@ -111,8 +113,9 @@ internal static class NexaConnectorHostTerminalProtocol
         {
             Id = id,
             Stop = operation == "stop",
-            Cols = operation == "stop" ? (short)0 : Dimension(value, "cols", 2, 500),
-            Rows = operation == "stop" ? (short)0 : Dimension(value, "rows", 1, 200),
+            Idle = operation == "idle",
+            Cols = sized ? Dimension(value, "cols", 2, 500) : (short)0,
+            Rows = sized ? Dimension(value, "rows", 1, 200) : (short)0,
         };
     }
 

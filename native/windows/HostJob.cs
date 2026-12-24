@@ -367,6 +367,16 @@ internal sealed partial class NexaConnectorHostJob : IDisposable
         }
     }
 
+    /// <summary>Whether the created root still runs and started nothing that is left in its job.</summary>
+    internal bool Alone
+    {
+        get
+        {
+            uint ignored;
+            return !closed && !TryRootExit(out ignored) && ActiveProcesses() == 1;
+        }
+    }
+
     /// <summary>Cancellation terminates the owned job and joins an actual zero count; failure retains this owner for explicit recovery.</summary>
     internal void StopAndJoin()
     {

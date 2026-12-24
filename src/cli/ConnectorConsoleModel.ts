@@ -64,6 +64,8 @@ export class ConnectorConsoleModel {
     public startup: boolean | null = null;
     /** Installed Windows, Mac and Linux launchers expose their private signed-update request channel. */
     public updates: boolean = false;
+    /** A ready update waits until the running work is done. */
+    public updateReady: boolean = false;
     /** `performance.now()` time of the next automatic retry, for the visible countdown. */
     public retryAt: number | null = null;
     #everConnected: boolean = false;

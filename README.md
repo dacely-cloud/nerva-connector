@@ -274,6 +274,10 @@ Expand `~` and environment variables to absolute paths in JSON. Enter each argum
 - **On request:** Nerva can ask an installed connector to run this same check now, for example when the server needs a
   newer connector. The request names no version and no address. One request an hour counts, and none in the first hour
   after the connector started. You see it only when it installs an update.
+- **While work runs:** an update that is ready waits until nothing runs on this computer: no program, file
+  operation, web request or call to an MCP server. An open terminal counts only while a program runs in it. The
+  connector shows that the update is ready; type `/update` to install it at once, which stops the running work.
+  Work that never ends keeps the update waiting until you do, or until the connector starts again.
 - **macOS and Linux:** current desktop installers check after one minute and every hour while the connector
   is open. Use `/update` to check now. They verify the publisher's signature, download in the background, then
   restart the connector on the newer version. Custom installation locations are preserved. A failed installation

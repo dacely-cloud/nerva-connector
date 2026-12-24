@@ -3,6 +3,7 @@
 
 import { HostByteRing } from './HostByteRing.js';
 import { HostReadRevision } from './HostReadRevision.js';
+import { HostShellPrompt } from './HostShellPrompt.js';
 import { HostProcessLaunch, type HostProcessLaunchOptions } from './HostProcessLaunch.js';
 import {
     HostProcessFailure,
@@ -41,6 +42,8 @@ export class HostTerminal implements AsyncDisposable {
     public get ended(): boolean {
         return !(this.#state?.running ?? !this.#backend.ended) && this.#state?.treeRunning !== true;
     }
+    /** Opened on a shell that waits for commands. */
+    readonly #prompt: boolean;
     readonly #backend: HostTerminalBackend;
     readonly #output: HostByteRing = new HostByteRing();
     readonly #ready: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
@@ -67,8 +70,10 @@ export class HostTerminal implements AsyncDisposable {
     private constructor(
         public readonly id: string,
         request: HostTerminalRequest,
+        prompt: boolean,
         expired: (terminal: HostTerminal) => void,
     ) {
+        this.#prompt = prompt;
         this.#cols = request.cols;
         this.#rows = request.rows;
         this.#timeoutMs = request.timeoutMs;
@@ -138,7 +143,12 @@ export class HostTerminal implements AsyncDisposable {
                 ),
             };
         }
-        const owner: HostTerminal = new HostTerminal(id, request, expired);
+        const owner: HostTerminal = new HostTerminal(
+            id,
+            request,
+            HostShellPrompt.opened(launch),
+            expired,
+        );
         const ready: Promise<void> = HostTerminalDeadline.wait(
             owner.#ready.promise,
             HostTerminalLimits.readyMs,
@@ -214,6 +224,27 @@ export class HostTerminal implements AsyncDisposable {
             this.#assertInputOpen();
             await this.#deliver(bytes);
         }, signal);
+    }
+
+    /**
+     * Whether nothing runs here: the terminal has ended, or it shows a shell with no program started from it.
+     *
+     * @remarks
+     * An answer that cannot be obtained counts as running.
+     */
+    public async idle(): Promise<boolean> {
+        if (this.ended) {
+            return true;
+        }
+        if (!this.#prompt || !this.#readySeen || this.#stopping) {
+            return false;
+        }
+        try {
+            await this.#backend.control(HostTerminalControlKind.Idle);
+            return true;
+        } catch {
+            return false;
+        }
     }
 
     /** A resize is effective only after the matching native acknowledgment. */

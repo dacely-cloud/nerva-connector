@@ -180,6 +180,15 @@ if (process.argv.includes('--help')) {
     process.on('SIGTERM', () => { record('stop'); process.exit(0); });
     process.on('disconnect', () => process.exit(0));
     process.on('message', (message) => {
+        if (message.nervaConnectorUpdate === 'waiting') {
+            const end = process.env['NERVA_UPDATE_TEST_END'];
+            record('waiting');
+            if (end !== undefined) process.exit(Number(end));
+            setTimeout(() => {
+                record('free');
+                process.send({ nervaConnectorUpdate: 'free' });
+            }, 500);
+        }
         if (version === '1.1.0' && message.nervaConnectorUpdate === 'current') {
             record('current');
             process.exit(0);

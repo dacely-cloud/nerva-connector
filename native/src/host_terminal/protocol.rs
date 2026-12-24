@@ -58,6 +58,11 @@ pub enum Control {
         token: String,
         id: String,
     },
+    /// Asks whether nothing but the terminal's own first program is left in its session.
+    Idle {
+        token: String,
+        id: String,
+    },
 }
 
 impl Control {
@@ -72,7 +77,7 @@ impl Control {
                 geometry(*cols, *rows)?;
                 (token, id)
             }
-            Self::Stop { token, id } => (token, id),
+            Self::Stop { token, id } | Self::Idle { token, id } => (token, id),
         };
         if supplied != expected || id.is_empty() || id.len() > 19 || id.starts_with('0') {
             return Err(invalid());

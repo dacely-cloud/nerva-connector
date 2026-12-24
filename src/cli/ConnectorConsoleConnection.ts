@@ -30,6 +30,7 @@ import type { ConnectorConsole } from './ConnectorConsole.js';
 import { ConnectorAccessSetup } from './ConnectorAccessSetup.js';
 import { ConnectorPermissionPrompt } from './ConnectorPermissionPrompt.js';
 import type { ConnectorActivitySink } from '../runtime/ConnectorActivity.js';
+import type { ConnectorUpdateOwner } from '../update/ConnectorUpdateOwner.js';
 import type { ConnectorConnectionLog } from '../runtime/ConnectorConnectionLog.js';
 
 /** What the connection supervisor borrows from the console application. */
@@ -44,8 +45,8 @@ export interface ConnectorConsoleConnectionOptions {
     readonly activity: ConnectorActivitySink;
     /** Records why each connection ended, for `/log` and for matching against the Nerva server journal. */
     readonly log: ConnectorConnectionLog;
-    /** Passes on the server's request to look for an update; `null` without an installed updater. */
-    readonly update: () => (() => void) | null;
+    /** The installed updater, or `null` without one. */
+    readonly update: () => ConnectorUpdateOwner | null;
     readonly view: () => ConnectorConsole | null;
     /** Whether a slash command is running; automatic retries wait for it. */
     readonly busy: () => boolean;
@@ -60,6 +61,7 @@ export interface ConnectorConsoleConnectionOptions {
 export class ConnectorConsoleConnection implements AsyncDisposable {
     readonly #options: ConnectorConsoleConnectionOptions;
     #session: AbortController | null = null;
+    #client: ConnectorClient | null = null;
     #running: Promise<void> | null = null;
     #configurationFile: string | null = null;
     #retry: NodeJS.Timeout | null = null;
@@ -170,6 +172,27 @@ export class ConnectorConsoleConnection implements AsyncDisposable {
         this.#configurationFile = null;
     }
 
+    /** Whether something runs on this computer for Nexa; terminals are asked separately. */
+    public get busy(): boolean {
+        return this.#client?.busy === true;
+    }
+
+    /**
+     * Calls `take` in the same step in which nothing runs on this computer, terminals included.
+     *
+     * @param take - Ends the admission of new work, or refuses
+     * @returns What `take` returned, or false while something runs
+     */
+    public async whenIdle(take: () => boolean): Promise<boolean> {
+        return this.#client === null ? take() : await this.#client.whenIdle(take);
+    }
+
+    /** Ends the connection in this step; what the server still sends is delivered after the next connection. */
+    public release(): void {
+        this.cancelRetry();
+        this.#session?.abort();
+    }
+
     /** Cancels a scheduled automatic retry. */
     public cancelRetry(): void {
         if (this.#retry !== null) {
@@ -232,7 +255,12 @@ export class ConnectorConsoleConnection implements AsyncDisposable {
             model.execution = client.identity.settings.execution !== null;
             model.host = client.hostEnabled;
             this.#options.view()?.draw();
-            await client.run(signal);
+            this.#client = client;
+            try {
+                await client.run(signal);
+            } finally {
+                this.#client = null;
+            }
         } catch (caught: unknown) {
             this.#fail(caught, signal);
         }

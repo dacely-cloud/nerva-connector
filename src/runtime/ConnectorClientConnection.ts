@@ -20,6 +20,7 @@ import type { ConnectorHostServerFrame } from '../protocol/ConnectorTransport.js
 import type { ExecutionDeliveryLink } from '../execution/ExecutionDeliveryLink.js';
 import { SystemInfo } from '../system/SystemInfo.js';
 import type { SystemSpecification } from 'nerva-connector-protocol/system/SystemSpecification.js';
+import type { ConnectorUpdateOwner } from '../update/ConnectorUpdateOwner.js';
 import { ConnectorHostCapability } from 'nerva-connector-protocol/system/ConnectorHostCapability.js';
 import type { McpServerSummary } from 'nerva-connector-protocol/system/McpServerSummary.js';
 import { ConnectorClientSession } from './ConnectorClientSession.js';
@@ -119,7 +120,7 @@ export class ConnectorClientConnection {
         public readonly log: ConnectorConnectionLog | null = null,
         public readonly revoke: ((receipt: ConnectorUnpair) => Promise<void>) | null = null,
         public readonly latency: ConnectorConnectionLatency | null = null,
-        public readonly update: (() => void) | null = null,
+        public readonly update: ConnectorUpdateOwner | null = null,
     ) {}
     /** Termination cannot cancel a started read or discard its retained result. */
     public terminate(): void {
@@ -303,7 +304,7 @@ export class ConnectorClientConnection {
                     if (this.update === null || this.#leaseId === null) {
                         throw new Error('Connector update request is unavailable');
                     }
-                    this.update();
+                    this.update.request();
                 } else if (frame.kind === ConnectorFrameKind.Unpaired) {
                     this.#revocation = ConnectorRevocation.verify(
                         this.identity.authority,
@@ -712,6 +713,9 @@ export class ConnectorClientConnection {
                               ...(this.update === null
                                   ? []
                                   : [ConnectorHostCapability.UpdateCheck]),
+                              ...(this.update?.waiting === true
+                                  ? [ConnectorHostCapability.UpdateWaiting]
+                                  : []),
                           ],
                           ...(mcpServers === null ? {} : { mcpServers }),
                       }

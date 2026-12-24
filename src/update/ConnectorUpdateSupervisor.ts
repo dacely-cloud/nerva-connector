@@ -14,11 +14,18 @@ import {
     type ConnectorUpdatePacket,
 } from './ConnectorUpdateMessage.js';
 
-/** One owner keeps the console responsive while checking signed releases, then drains it before swapping programs. */
+/**
+ * One owner keeps the console responsive while checking signed releases, then drains it before swapping programs.
+ *
+ * @remarks
+ * A verified update waits, without a time limit, until the console answers that nothing runs any more. Meanwhile no
+ * further check runs and the prepared update keeps its installation lock.
+ */
 export class ConnectorUpdateSupervisor {
     #child: ChildProcess | null = null;
     #ended: PromiseWithResolvers<number> = Promise.withResolvers<number>();
     #wake: (() => void) | null = null;
+    #free: (() => void) | null = null;
     #pending: boolean = false;
     #closed: boolean = false;
 
@@ -80,9 +87,12 @@ export class ConnectorUpdateSupervisor {
             this.#ended.resolve(code ?? 1);
         });
         child.on('message', (message: unknown): void => {
-            if (ConnectorUpdateMessage.read(message) === ConnectorUpdateStatus.Check) {
+            const status: ConnectorUpdateStatus | null = ConnectorUpdateMessage.read(message);
+            if (status === ConnectorUpdateStatus.Check) {
                 this.#pending = true;
                 this.#wake?.();
+            } else if (status === ConnectorUpdateStatus.Free) {
+                this.#free?.();
             }
         });
     }
@@ -120,6 +130,7 @@ export class ConnectorUpdateSupervisor {
         const child: ChildProcess | null = this.#child;
         child?.once('close', stopped);
         const checking: AbortSignal = AbortSignal.any([signal, interrupted.signal]);
+        let ready: boolean = false;
         try {
             this.#report(ConnectorUpdateStatus.Checking);
             const release: ConnectorUpdateRelease | null = await ConnectorUpdateDownload.check(
@@ -133,6 +144,11 @@ export class ConnectorUpdateSupervisor {
             this.log.record('update-found', { version: release.version });
             await this.transaction.prepare(release, checking);
             checking.throwIfAborted();
+            ready = await this.#released(signal);
+            if (!ready) {
+                await this.transaction[Symbol.asyncDispose]();
+                return false;
+            }
             child?.removeListener('close', stopped);
             this.#report(ConnectorUpdateStatus.Installing);
             if (!(await this.#stopChild(15000))) {
@@ -148,13 +164,40 @@ export class ConnectorUpdateSupervisor {
                 reason: ConnectorConnectionLog.error(caught),
             });
             await this.transaction[Symbol.asyncDispose]();
-            if (this.#closed && !signal.aborted && !interrupted.signal.aborted) {
+            if (this.#closed && !signal.aborted && (ready || !interrupted.signal.aborted)) {
                 this.#start();
             }
             this.#report(ConnectorUpdateStatus.Failed);
             return false;
         } finally {
             child?.removeListener('close', stopped);
+        }
+    }
+
+    /**
+     * Waits until the console has nothing running.
+     *
+     * @returns False when the person closed the Connector meanwhile; one that failed is installed over and restarted
+     */
+    async #released(signal: AbortSignal): Promise<boolean> {
+        const child: ChildProcess | null = this.#child;
+        const settled: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
+        const settle: () => void = (): void => settled.resolve(undefined);
+        child?.once('close', settle);
+        signal.addEventListener('abort', settle, { once: true });
+        this.#free = settle;
+        try {
+            if (!this.#closed && !signal.aborted) {
+                this.log.record('update-waiting');
+                this.#report(ConnectorUpdateStatus.Waiting);
+                await settled.promise;
+            }
+            return !signal.aborted && (!this.#closed || (await this.#ended.promise) !== 0);
+        } finally {
+            this.#free = null;
+            this.#pending = false;
+            child?.removeListener('close', settle);
+            signal.removeEventListener('abort', settle);
         }
     }
 

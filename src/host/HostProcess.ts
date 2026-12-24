@@ -32,6 +32,10 @@ export class HostProcess implements AsyncDisposable, HostStdioProcess {
     public get ended(): boolean {
         return !this.#running && this.#treeRunning !== true;
     }
+    /** A started program counts as running work until it has ended. */
+    public get busy(): boolean {
+        return !this.ended;
+    }
     readonly #child: ChildProcessWithoutNullStreams;
     readonly #output: HostProcessOutputState = new HostProcessOutputState(this.changes);
     readonly #targetClosed: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();

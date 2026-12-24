@@ -35,10 +35,10 @@ internal sealed partial class NexaConnectorSupervisor : ApplicationContext
     private string pendingUpdate;
     private bool checking;
     private bool notifyUpdateCheck;
-    private bool replyToUpdateCheck;
-    private readonly string updateEvent =
-        NexaConnectorUpdateCommand.EventPrefix + Guid.NewGuid().ToString("N");
-    private readonly NexaConnectorUpdateCommand.Replies updateReplies;
+
+    /// <summary>A verified setup program that waits until the connector runs nothing.</summary>
+    private string waitingUpdate;
+    private readonly NexaConnectorUpdatePipe updatePipe;
     private int failures;
     private DateTime started;
     private int findAttempts;
@@ -151,14 +151,7 @@ internal sealed partial class NexaConnectorSupervisor : ApplicationContext
         Listen(NexaConnectorSupervisorProgram.QuitEventName, Quit);
         if (NexaConnectorSupervisorUpdates.Configured)
         {
-            updateReplies = new NexaConnectorUpdateCommand.Replies(updateEvent);
-            Listen(
-                updateEvent,
-                delegate
-                {
-                    Check(false, true);
-                }
-            );
+            updatePipe = new NexaConnectorUpdatePipe(Started, Received);
         }
         showWhenFound = open;
         Start();
@@ -192,7 +185,7 @@ internal sealed partial class NexaConnectorSupervisor : ApplicationContext
             if (checks != null)
             {
                 checks.Dispose();
-                updateReplies.Dispose();
+                updatePipe.Dispose();
             }
             hider.Dispose();
             finder.Dispose();
@@ -214,28 +207,65 @@ internal sealed partial class NexaConnectorSupervisor : ApplicationContext
         startAtSignIn.Checked = enabled;
     }
 
-    /// <summary>Coalesces tray, console and automatic checks while the update worker runs.</summary>
-    private void Check(bool notify, bool reply = false)
+    /// <summary>Whether a process is the connector this supervisor started; asked from the pipe's thread.</summary>
+    private bool Started(int client)
+    {
+        return (bool)
+            ui.Invoke(
+                new Func<bool>(
+                    delegate
+                    {
+                        return process != IntPtr.Zero && client == processId;
+                    }
+                )
+            );
+    }
+
+    /// <summary>The connector asks for a check, or says that it runs nothing and a waiting update may install.</summary>
+    private void Received(NexaConnectorUpdateStatus status)
+    {
+        ui.BeginInvoke(
+            new Action(
+                delegate
+                {
+                    if (status == NexaConnectorUpdateStatus.Check)
+                    {
+                        Check(false);
+                    }
+                    else if (status == NexaConnectorUpdateStatus.Free && waitingUpdate != null)
+                    {
+                        Update(waitingUpdate);
+                    }
+                }
+            )
+        );
+    }
+
+    /// <summary>
+    /// Coalesces tray, console and automatic checks while the update worker runs. While an update waits for the running
+    /// work no further check runs, and the tray's own request installs it at once.
+    /// </summary>
+    private void Check(bool notify)
     {
         if (quitting || pendingUpdate != null)
         {
-            if (reply)
+            return;
+        }
+        if (waitingUpdate != null)
+        {
+            if (notify)
             {
-                updateReplies.Send(
-                    pendingUpdate != null
-                        ? NexaConnectorUpdateCommand.Result.Installing
-                        : NexaConnectorUpdateCommand.Result.Failed
-                );
+                Update(waitingUpdate);
             }
             return;
         }
         notifyUpdateCheck |= notify;
-        replyToUpdateCheck |= reply;
         if (checking)
         {
             return;
         }
         checking = true;
+        updatePipe.Send(NexaConnectorUpdateStatus.Checking);
         ThreadPool.QueueUserWorkItem(
             delegate
             {
@@ -282,19 +312,15 @@ internal sealed partial class NexaConnectorSupervisor : ApplicationContext
     {
         checking = false;
         bool notify = notifyUpdateCheck;
-        bool reply = replyToUpdateCheck;
         notifyUpdateCheck = false;
-        replyToUpdateCheck = false;
         if (quitting)
         {
             return;
         }
-        if (reply)
+        if (downloaded == null)
         {
-            updateReplies.Send(
-                failed ? NexaConnectorUpdateCommand.Result.Failed
-                : downloaded == null ? NexaConnectorUpdateCommand.Result.Current
-                : NexaConnectorUpdateCommand.Result.Installing
+            updatePipe.Send(
+                failed ? NexaConnectorUpdateStatus.Failed : NexaConnectorUpdateStatus.Current
             );
         }
         if (notify && downloaded == null)
@@ -308,10 +334,18 @@ internal sealed partial class NexaConnectorSupervisor : ApplicationContext
                 failed ? ToolTipIcon.Warning : ToolTipIcon.Info
             );
         }
-        if (downloaded != null)
+        if (downloaded == null)
+        {
+            return;
+        }
+        if (notify || process == IntPtr.Zero || !updatePipe.Connected)
         {
             Update(downloaded);
+            return;
         }
+        log.Write("update ready; waiting until the connector runs nothing");
+        waitingUpdate = downloaded;
+        updatePipe.Send(NexaConnectorUpdateStatus.Waiting);
     }
 
     /// <summary>Stops the connector for a verified setup program; the install starts when it has stopped.</summary>
@@ -323,6 +357,8 @@ internal sealed partial class NexaConnectorSupervisor : ApplicationContext
         }
         log.Write("installing update " + Path.GetFileName(setup));
         pendingUpdate = setup;
+        waitingUpdate = null;
+        updatePipe.Send(NexaConnectorUpdateStatus.Installing);
         if (process == IntPtr.Zero)
         {
             Install(setup);

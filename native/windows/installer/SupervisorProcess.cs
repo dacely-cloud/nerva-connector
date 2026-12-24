@@ -44,8 +44,8 @@ internal sealed partial class NexaConnectorSupervisor : ApplicationContext
         Environment.SetEnvironmentVariable("NODE_PATH", null);
         Environment.SetEnvironmentVariable("NERVA_CONNECTOR_SUPERVISOR", self);
         Environment.SetEnvironmentVariable(
-            "NERVA_CONNECTOR_UPDATE_EVENT",
-            NexaConnectorSupervisorUpdates.Configured ? updateEvent : null
+            "NERVA_CONNECTOR_UPDATE_PIPE",
+            updatePipe == null ? null : updatePipe.Token
         );
         // New connector processes must receive Ctrl+C even if the supervisor stopped an earlier one.
         NexaConnectorSupervisorNative.SetConsoleCtrlHandler(IntPtr.Zero, false);
@@ -250,6 +250,11 @@ internal sealed partial class NexaConnectorSupervisor : ApplicationContext
         if (quitting || code == 0)
         {
             ExitThread();
+            return;
+        }
+        if (waitingUpdate != null)
+        {
+            Update(waitingUpdate);
             return;
         }
         Restart();

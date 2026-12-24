@@ -342,6 +342,10 @@ export class ConnectorClientFiles implements AsyncDisposable {
             ),
         };
     }
+    /** Whether a file operation runs. */
+    public get busy(): boolean {
+        return this.#task !== null;
+    }
     /** Join the native operation and atomic retained-result write before releasing process/file capabilities. */
     public async [Symbol.asyncDispose](): Promise<void> {
         this.#closed = true;

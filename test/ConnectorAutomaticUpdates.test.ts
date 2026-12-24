@@ -74,7 +74,9 @@ describe.skipIf(!native)('native automatic updates', (): void => {
                 log,
             ).run(AbortSignal.timeout(30000)),
         ).toBe(true);
-        expect(await readFile(receipt, 'utf8')).toBe('1.0.0:start\n1.0.0:stop\n');
+        expect(await readFile(receipt, 'utf8')).toBe(
+            '1.0.0:start\n1.0.0:waiting\n1.0.0:free\n1.0.0:stop\n',
+        );
         transaction.retainForRestart();
         await using next: ConnectorUpdateTransaction = new ConnectorUpdateTransaction(
             fixture.current,
@@ -90,10 +92,59 @@ describe.skipIf(!native)('native automatic updates', (): void => {
             ).run(AbortSignal.timeout(10000)),
         ).toBe(false);
         expect(await readFile(receipt, 'utf8')).toBe(
-            '1.0.0:start\n1.0.0:stop\n1.1.0:start\n1.1.0:current\n',
+            '1.0.0:start\n1.0.0:waiting\n1.0.0:free\n1.0.0:stop\n1.1.0:start\n1.1.0:current\n',
         );
         await log.flush();
     }, 60000);
+
+    it.each([
+        { end: '3', installed: true, version: '1.1.0' },
+        { end: '0', installed: false, version: '1.0.0' },
+    ])(
+        'a console that ends with code $end while the update waits leaves version $version',
+        async (row: {
+            readonly end: string;
+            readonly installed: boolean;
+            readonly version: string;
+        }): Promise<void> => {
+            await using fixture: ConnectorUpdateFixture = await ConnectorUpdateFixture.create(true);
+            await fixture.transport();
+            vi.stubEnv('NERVA_UPDATE_TEST_RECEIPT', join(fixture.directory, 'console-receipt'));
+            vi.stubEnv('NERVA_UPDATE_TEST_END', row.end);
+            const log: ConnectorConnectionLog = new ConnectorConnectionLog(
+                join(fixture.directory, 'updater.log'),
+            );
+            const code: typeof process.exitCode = process.exitCode;
+            await using transaction: ConnectorUpdateTransaction = new ConnectorUpdateTransaction(
+                fixture.current,
+                fixture.settings,
+            );
+            expect(
+                await new ConnectorUpdateSupervisor(
+                    ConnectorUpdatePackage.program(fixture.current, fixture.settings.platform),
+                    fixture.settings,
+                    transaction,
+                    log,
+                ).run(AbortSignal.timeout(30000)),
+            ).toBe(row.installed);
+            process.exitCode = code;
+            await ConnectorUpdatePackage.smoke(
+                fixture.current,
+                fixture.settings,
+                row.version,
+                new AbortController().signal,
+            );
+            if (!row.installed) {
+                expect(
+                    (await readdir(fixture.directory)).some((name: string): boolean =>
+                        name.endsWith('.install-lock'),
+                    ),
+                ).toBe(false);
+            }
+            await log.flush();
+        },
+        60000,
+    );
 
     it('stages and atomically installs a signed native update while preserving account data, then cleans crash leftovers', async (): Promise<void> => {
         await using fixture: ConnectorUpdateFixture = await ConnectorUpdateFixture.create();
