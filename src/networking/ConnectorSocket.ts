@@ -160,6 +160,10 @@ export class ConnectorSocket extends EventEmitter<ConnectorSocketEvents> {
         );
     }
 
+    /** The HTTP status with which the server refused to open the connection, if it did. */
+    public get rejectedHttpStatus(): number | null {
+        return this.#dispatcher.rejectedHttpStatus;
+    }
     /** Only an actually open native socket can send an authenticated protocol frame. */
     public get isOpen(): boolean {
         return this.#socket.readyState === globalThis.WebSocket.OPEN;

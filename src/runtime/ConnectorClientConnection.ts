@@ -87,6 +87,8 @@ export class ConnectorClientConnection {
     #revocation: ConnectorUnpair | null = null;
     #leases: number = 0;
     #received: number = 0;
+    /** Nerva answered: the socket opened, or an HTTP status below 500 refused it. */
+    #answered: boolean = false;
     #lastReceived: ConnectorFrameKind | null = null;
     /** When the hello now awaiting its challenge was sent. */
     #helloSentAt: number | null = null;
@@ -130,6 +132,16 @@ export class ConnectorClientConnection {
     /** A permanent decision is exposed only after verifying the installed authority and exact key. */
     public get revocation(): ConnectorUnpair | null {
         return this.#revocation;
+    }
+
+    /** Whether this computer had signed in on this socket. */
+    public get signedIn(): boolean {
+        return this.#leases > 0;
+    }
+
+    /** Whether nobody was there to answer, which a restart of Nerva looks like from here. */
+    public get away(): boolean {
+        return !this.#answered;
     }
 
     /**
@@ -240,7 +252,13 @@ export class ConnectorClientConnection {
         let closeReason: string = '';
         const abort: () => void = (): void => socket.terminate();
         signal.addEventListener('abort', abort, { once: true });
-        socket.on('error', (error: Error): void => this.#end(ConnectorDisconnect.Network, error));
+        socket.on('error', (error: Error): void => {
+            const status: number | null = socket.rejectedHttpStatus;
+            if (status !== null && status < 500) {
+                this.#answered = true;
+            }
+            this.#end(ConnectorDisconnect.Network, error);
+        });
         socket.once('close', (code: number, reason: string): void => {
             closeCode = code;
             closeReason = reason;
@@ -248,6 +266,7 @@ export class ConnectorClientConnection {
             done.resolve(undefined);
         });
         socket.once('open', (): void => {
+            this.#answered = true;
             if (signal.aborted) {
                 socket.terminate();
                 return;

@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { randomInt } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ConnectorDisconnect } from './ConnectorDisconnect.js';
 import { ConnectorConnectionLatency } from './ConnectorConnectionLatency.js';
 import { ConnectorConnectionLog } from './ConnectorConnectionLog.js';
 import { ConnectorClientState } from './ConnectorClientState.js';
+import { ConnectorReconnect } from './ConnectorReconnect.js';
 import { ConnectorRevocation } from './ConnectorRevocation.js';
 import type { ConnectorUnpair } from 'nerva-connector-protocol/protocol/ConnectorUnpair.js';
 import type { ConnectorHostLocalGrant } from './ConnectorHostGrantTypes.js';
@@ -217,7 +217,7 @@ export class ConnectorClient implements AsyncDisposable {
         this.#running = true;
         const stopped: AbortSignal = AbortSignal.any([signal, this.#stop.signal]);
         let attempt: number = 0;
-        let failures: number = 0;
+        const reconnect: ConnectorReconnect = new ConnectorReconnect();
         let revoked: boolean = false;
         using _stalls: Disposable | null = this.#log?.watchStalls() ?? null;
         this.#log?.record('started', {
@@ -277,14 +277,22 @@ export class ConnectorClient implements AsyncDisposable {
                     break;
                 }
                 this.#observe(ConnectorClientState.Disconnected);
-                const degraded: boolean = disconnect === ConnectorDisconnect.Degraded;
-                failures =
-                    degraded || performance.now() - started > 30000 ? 0 : Math.min(7, failures + 1);
                 attempt = (attempt + 1) % (this.identity.settings.endpoints.length * 1000000);
-                const backoff: number = degraded
-                    ? 0
-                    : Math.min(30000, 250 * 2 ** failures) + randomInt(250);
-                this.#log?.record('retry', { reason: disconnect, inMs: backoff, failures });
+                const now: number = performance.now();
+                const backoff: number = reconnect.next(
+                    {
+                        signedIn: connection.signedIn,
+                        away: connection.away,
+                        degraded: disconnect === ConnectorDisconnect.Degraded,
+                        lastedMs: now - started,
+                    },
+                    now,
+                );
+                this.#log?.record('retry', {
+                    reason: disconnect,
+                    inMs: backoff,
+                    failures: reconnect.failures,
+                });
                 this.progress?.({
                     stage: ConnectorStartupStage.Retry,
                     attempt: attempt + 1,

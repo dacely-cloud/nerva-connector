@@ -21,6 +21,8 @@ export class SocketFixture implements AsyncDisposable {
     readonly #clients: ConnectorSocket[] = [];
     public readonly upgraded: PromiseWithResolvers<Duplex> = Promise.withResolvers<Duplex>();
     public readonly requests: IncomingMessage[] = [];
+    /** The status line that refuses new sockets while it is set, such as `502 Bad Gateway`. */
+    public refusal: string | null = null;
 
     private constructor(
         public readonly directory: string,
@@ -36,6 +38,10 @@ export class SocketFixture implements AsyncDisposable {
         });
         server.on('upgrade', (request: IncomingMessage, socket: Duplex): void => {
             this.requests.push(request);
+            if (this.refusal !== null) {
+                socket.end(`HTTP/1.1 ${this.refusal}\r\nConnection: close\r\n\r\n`);
+                return;
+            }
             const accept: string = createHash('sha1')
                 .update(
                     String(request.headers['sec-websocket-key']) +
