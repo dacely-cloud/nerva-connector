@@ -50,6 +50,15 @@ For each release, raise `version` in `package.json`, then build and sign it:
 npm run release:windows -- --key /secure/update-key.pem
 ```
 
+Before uploading, install the finished signed build on a test computer that is paired with the live server. It must
+stay connected for 30 minutes, across one server restart and with a terminal in use. Installed copies take a release
+on their own, and one that cannot connect cuts those computers off. When a release needs a server change, that change
+must be live first.
+
+Not yet seen from end to end: the server asking an installed connector to look for an update. The server's request is
+covered by its transport test, and the updater by `/update` on a real computer. The first release that adds a new
+capability is the first one the server asks for, so watch that request on the test computer before uploading it.
+
 Upload the contents of `build/windows-update` to the feed URL, the setup programs before `latest.json` and
 `latest.json.sig`. The Windows supervisor checks at startup and hourly, using the bundled Node runtime over
 TLS 1.3. Installed copies take only a newer version whose `latest.json` was signed by that key. A build
