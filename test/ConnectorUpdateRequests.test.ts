@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { ConnectorVersionName } from 'nerva-connector-protocol/system/ConnectorVersionName.js';
+import { version } from '../package.json' with { type: 'json' };
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { afterEach, expect, it, vi, type Mock, type MockInstance } from 'vitest';
@@ -185,6 +187,7 @@ interface AskedConnection {
 async function ask(
     update: ConnectorUpdateOwner | null,
     received: (ended: boolean) => void,
+    host: boolean = true,
 ): Promise<AskedConnection> {
     vi.spyOn(SystemInfo, 'read').mockResolvedValue({
         observedAtMs: '1',
@@ -208,7 +211,7 @@ async function ask(
         (): void => undefined,
         undefined,
         null,
-        await fixture.open(),
+        host ? await fixture.open() : null,
         null,
         null,
         null,
@@ -254,6 +257,7 @@ it.skipIf(process.platform !== 'linux')(
         });
         expect(asked.capabilities).toContain(ConnectorHostCapability.UpdateCheck);
         expect(asked.capabilities).toContain(ConnectorHostCapability.UpdateWaiting);
+        expect(ConnectorVersionName.read(asked.capabilities)).toBe(version);
         expect(asked.ended).toBe(false);
     },
     30000,
@@ -267,6 +271,16 @@ it.skipIf(process.platform !== 'linux')(
         });
         expect(asked.capabilities).not.toContain(ConnectorHostCapability.UpdateCheck);
         expect(asked.capabilities).not.toContain(ConnectorHostCapability.UpdateWaiting);
+        expect(ConnectorVersionName.read(asked.capabilities)).toBe(version);
+    },
+    30000,
+);
+
+it.skipIf(process.platform !== 'linux')(
+    'a connector without computer access reports its version and nothing else',
+    async (): Promise<void> => {
+        const asked: AskedConnection = await ask(null, (): void => undefined, false);
+        expect(asked.capabilities).toEqual([ConnectorVersionName.of(version)]);
     },
     30000,
 );

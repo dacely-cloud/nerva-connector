@@ -8,7 +8,7 @@ import { SigningKey } from '../identity/SigningKey.js';
 import { ConnectorInventoryCodec } from 'nerva-connector-protocol/protocol/ConnectorInventoryCodec.js';
 import type { ConnectorInventoryPublication } from 'nerva-connector-protocol/protocol/ConnectorInventory.js';
 import { SystemSpecificationCodec } from 'nerva-connector-protocol/system/SystemSpecificationCodec.js';
-import type { SystemSpecification } from 'nerva-connector-protocol/system/SystemSpecification.js';
+import type { SentSystemSpecification } from 'nerva-connector-protocol/system/SystemSpecification.js';
 import { ConnectorDeviceCodec } from 'nerva-connector-protocol/protocol/ConnectorDeviceCodec.js';
 import { ConnectorOperationSchema } from 'nerva-connector-protocol/protocol/ConnectorOperationSchema.js';
 import type {
@@ -174,7 +174,7 @@ export class ConnectorClientSession implements Disposable {
 
     /** Only the exact mutually confirmed current lease may publish a finite signed metadata snapshot. */
     public inventory(
-        specification: SystemSpecification,
+        specification: SentSystemSpecification,
         leaseId: string,
         nowMs: bigint,
     ): ConnectorInventoryPublication {
@@ -194,7 +194,7 @@ export class ConnectorClientSession implements Disposable {
             slot: lease.slot,
             leaseId,
             leaseSha256: this.#digest(ConnectorDeviceCodec.leaseCommitment(lease)),
-            specification: SystemSpecificationCodec.read(specification),
+            specification: SystemSpecificationCodec.sent(specification),
         };
         return {
             ...unsigned,

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { version } from '../../package.json' with { type: 'json' };
 import {
     ConnectorConnectionLatency,
     type ConnectorConnectionDegradation,
@@ -19,9 +20,13 @@ import { ConnectorFrameBudget } from './ConnectorFrameBudget.js';
 import type { ConnectorHostServerFrame } from '../protocol/ConnectorTransport.js';
 import type { ExecutionDeliveryLink } from '../execution/ExecutionDeliveryLink.js';
 import { SystemInfo } from '../system/SystemInfo.js';
-import type { SystemSpecification } from 'nerva-connector-protocol/system/SystemSpecification.js';
+import type {
+    SentSystemSpecification,
+    SystemSpecification,
+} from 'nerva-connector-protocol/system/SystemSpecification.js';
 import type { ConnectorUpdateOwner } from '../update/ConnectorUpdateOwner.js';
 import { ConnectorHostCapability } from 'nerva-connector-protocol/system/ConnectorHostCapability.js';
+import { ConnectorVersionName } from 'nerva-connector-protocol/system/ConnectorVersionName.js';
 import type { McpServerSummary } from 'nerva-connector-protocol/system/McpServerSummary.js';
 import { ConnectorClientSession } from './ConnectorClientSession.js';
 import type {
@@ -721,11 +726,13 @@ export class ConnectorClientConnection {
             );
             const mcpServers: readonly McpServerSummary[] | null =
                 (await this.host?.mcpServers()) ?? null;
-            const specification: SystemSpecification =
-                this.host?.grant.profile.enabled === true
-                    ? {
-                          ...system,
-                          hostCapabilities: [
+            const enabled: boolean = this.host?.grant.profile.enabled === true;
+            const specification: SentSystemSpecification = {
+                ...system,
+                hostCapabilities: [
+                    ConnectorVersionName.of(version),
+                    ...(enabled
+                        ? [
                               ConnectorHostCapability.ProcessOutputWait,
                               ConnectorHostCapability.ProcessOutputWide,
                               ConnectorHostCapability.ProcessStdioChannel,
@@ -735,10 +742,11 @@ export class ConnectorClientConnection {
                               ...(this.update?.waiting === true
                                   ? [ConnectorHostCapability.UpdateWaiting]
                                   : []),
-                          ],
-                          ...(mcpServers === null ? {} : { mcpServers }),
-                      }
-                    : system;
+                          ]
+                        : []),
+                ],
+                ...(enabled && mcpServers !== null ? { mcpServers } : {}),
+            };
             if (
                 !signal.aborted &&
                 !this.#pendingHandshake &&
