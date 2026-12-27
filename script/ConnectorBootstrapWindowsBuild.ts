@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { ConnectorWindowsSources } from './ConnectorWindowsSources.ts';
+import { ConnectorReleaseLimits } from '../src/install/ConnectorReleaseLimits.ts';
 import type { WindowsStateArtifact } from '../src/windows/WindowsStateArtifact.ts';
 import {
     ConnectorWindowsNativeBuild,
@@ -10,6 +11,12 @@ import {
 
 /** Publisher-only compilation produces the trusted bootstrap asset; no customer runtime compiles code. */
 export class ConnectorBootstrapWindowsBuild {
+    /** Bind the native parser and its source digest to the publisher's application budget. */
+    public static readonly generatedSource: string =
+        'internal static class ConnectorReleaseLimits { internal const int ApplicationBytes = ' +
+        ConnectorReleaseLimits.applicationBytes.toString() +
+        '; }\n';
+
     /** One source-pinned output is reused, verified and replaced in the existing build directory. */
     public static async build(directory: string): Promise<WindowsStateArtifact> {
         return await ConnectorWindowsNativeBuild.build(this.#input(directory));
@@ -34,6 +41,7 @@ export class ConnectorBootstrapWindowsBuild {
             stem: 'nerva-connector-bootstrap',
             entrypoint: 'NexaConnectorReleaseBootstrap',
             sources: ConnectorWindowsSources.bootstrap,
+            generatedSource: this.generatedSource,
         };
     }
 }

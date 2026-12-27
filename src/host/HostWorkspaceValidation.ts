@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute, resolve, win32 } from 'node:path';
 import { ConnectorHostErrorCode } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import { HostOperationError } from './HostOperationError.js';
 import { HostWorkspaceLimits, type HostProcessRequest } from './HostWorkspaceTypes.js';
@@ -29,6 +29,31 @@ export class HostWorkspaceValidation {
             );
         }
         return resolve(directory, path);
+    }
+
+    /**
+     * Check the normalized Windows drive path before looking up any component.
+     *
+     * @remarks
+     * This lexical check excludes UNC paths, alternate streams and reserved device
+     * names. The reader separately inspects each component for links.
+     */
+    public static windowsDownload(path: string): void {
+        if (
+            !/^[a-z]:\\/iu.test(path) ||
+            path.slice(2).includes(':') ||
+            path
+                .split(win32.sep)
+                .some(
+                    (part: string): boolean =>
+                        /[. ]$/u.test(part) ||
+                        /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$|clock\$)(?:[ .]|$)/iu.test(
+                            part,
+                        ),
+                )
+        ) {
+            throw this.#invalid('Choose a regular file on a local or mapped Windows drive');
+        }
     }
 
     /** Construction requires an explicit absolute initial directory. */

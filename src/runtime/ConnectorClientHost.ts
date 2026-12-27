@@ -2,6 +2,21 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { ConnectorClock } from '../protocol/ConnectorClock.js';
+import { ConnectorFileDownloadCodec } from 'nerva-connector-protocol/protocol/ConnectorFileDownloadCodec.js';
+import {
+    ConnectorFileDownloadSourceKind,
+    type ConnectorFileDownloadHostArguments,
+    type ConnectorFileDownloadPermit,
+} from 'nerva-connector-protocol/protocol/ConnectorFileDownload.js';
+import type { ConnectorFileDownloads } from './ConnectorFileDownloads.js';
+import type {
+    ConnectorDownloadSink,
+    ConnectorTransferPreparation,
+    ConnectorUploadSource,
+} from './ConnectorDownloadRead.js';
+import { HostFileReceive } from '../host/HostFileReceive.js';
+import { HostFileDigest } from '../host/HostFileDigest.js';
+import { HostWorkspaceValidation } from '../host/HostWorkspaceValidation.js';
 import { SignaturePurpose } from 'nerva-connector-protocol/identity/IdentityFormat.js';
 import { ConnectorHostCodec } from 'nerva-connector-protocol/protocol/ConnectorHostCodec.js';
 import { ConnectorHostLogs } from 'nerva-connector-protocol/protocol/ConnectorHostLogs.js';
@@ -21,6 +36,7 @@ import {
 import { ConnectorFolderAccess } from './ConnectorFolderAccess.js';
 import {
     HostOperation,
+    type HostFileSnapshot,
     type HostStdioProcess,
     type HostWorkspaceAccess,
 } from '../host/HostWorkspaceTypes.js';
@@ -92,6 +108,7 @@ export interface ConnectorHostDelivery {
 /** Paired host effects are independently consented, backend-authorized and retained before any operation executes. */
 export class ConnectorClientHost implements AsyncDisposable {
     readonly #stop: AbortController = new AbortController();
+    readonly #transfers: Set<Promise<void>> = new Set();
     readonly #observations: ConnectorHostObservationAccess | null;
     readonly #activity: ConnectorActivitySink | null;
     #workspace: HostWorkspace | null = null;
@@ -106,6 +123,16 @@ export class ConnectorClientHost implements AsyncDisposable {
     #inspection: Promise<void> | null = null;
     #disposal: Promise<void> | null = null;
     readonly #timer: NodeJS.Timeout;
+    /**
+     * Watch consent throughout the lifetime of the paired host owner.
+     *
+     * @param identity - Device identity that owns the local approval
+     * @param grant - Installed approval checked again before host effects
+     * @param journal - Durable host requests and results for this approval
+     * @param observationProtocol - Negotiated observation support, if enabled
+     * @param activity - Local observer for fresh operations
+     * @param log - Local diagnostics for consent changes and operation failures
+     */
     private constructor(
         public readonly identity: ConnectorClientIdentity,
         public readonly grant: ConnectorHostLocalGrant,
@@ -135,9 +162,17 @@ export class ConnectorClientHost implements AsyncDisposable {
     }
 
     /**
-     * Missing explicit consent leaves the paired device metadata-only; saved preferences never supply this grant.
+     * Load the approved host workspace and its retained journal.
      *
-     * @param activity - Receives every fresh request that reaches this computer, including refused and failed ones, for the local activity screen; it never changes one
+     * @remarks
+     * Snapshot reads reserve room for base64 expansion and signed range metadata in each
+     * host response. Downloads carry the file bytes on a separate data connection.
+     *
+     * @param identity - Device identity that selects the installed grant
+     * @param observationProtocol - Optional negotiated observation protocol
+     * @param activity - Local observer of fresh requests, including refusals and failures
+     * @param log - Local diagnostics for the owner
+     * @returns The paired host owner, or null when the computer has no saved grant
      */
     public static async load(
         identity: ConnectorClientIdentity,
@@ -220,7 +255,6 @@ export class ConnectorClientHost implements AsyncDisposable {
                         defaultChunkBytes: ConnectorHostLimits.chunkBytes,
                         waitedOutputChunkBytes: 2 * ConnectorHostLimits.chunkBytes,
                         maximumOutputBytes: ConnectorHostLimits.outputBytes,
-                        // Leave room for base64 and the signed range metadata.
                         maximumSnapshotBytes: ConnectorHostLimits.resultBytes / 2,
                         maximumDirectoryEntries: ConnectorHostLimits.directoryEntries,
                         compactEncodedBytes: true,
@@ -248,6 +282,7 @@ export class ConnectorClientHost implements AsyncDisposable {
     public async mcpServers(): Promise<readonly McpServerSummary[] | null> {
         return (await this.#diagnostics?.mcpServers()) ?? null;
     }
+    /** List running MCP servers, returning an empty list when host diagnostics are unavailable. */
     public async runningServers(): Promise<readonly string[]> {
         return this.#workspace && this.#diagnostics
             ? await this.#diagnostics.runningServers(this.#workspace)
@@ -259,7 +294,7 @@ export class ConnectorClientHost implements AsyncDisposable {
     }
     /** Whether a request or anything it started and that still works runs on this computer. */
     public get busy(): boolean {
-        return this.#task !== null || this.#workspace?.busy === true;
+        return this.#task !== null || this.#transfers.size > 0 || this.#workspace?.busy === true;
     }
     /**
      * Calls `take` in the same step in which this owner is found idle, terminals included.
@@ -268,7 +303,8 @@ export class ConnectorClientHost implements AsyncDisposable {
      * @returns What `take` returned, or false while something runs here
      */
     public async whenIdle(take: () => boolean): Promise<boolean> {
-        const idle: () => boolean = (): boolean => this.#task === null && take();
+        const idle: () => boolean = (): boolean =>
+            this.#task === null && this.#transfers.size === 0 && take();
         return this.#workspace === null ? idle() : await this.#workspace.whenIdle(idle);
     }
     /** Default construction advertises no observation support; only trusted current-cohort activation enables this local lane. */
@@ -380,7 +416,8 @@ export class ConnectorClientHost implements AsyncDisposable {
      *
      * @param input - The permit as delivered on `leaseId`
      * @param leaseId - The current connection lease
-     * @param expiresAtMs - When that lease expires
+     * @param expiresAtMs - Lease expiration as Unix time in milliseconds
+     * @param downloads - Primary connection that owns any fresh whole-file preparation
      * @returns The accepted delivery and the original's shared response
      * @throws Error if the permit is not valid for this lease or another original is in progress
      */
@@ -388,6 +425,7 @@ export class ConnectorClientHost implements AsyncDisposable {
         input: ConnectorHostPermit,
         leaseId: string,
         expiresAtMs: bigint,
+        downloads: ConnectorFileDownloads | null = null,
     ): ConnectorHostDelivery {
         const permit: ConnectorHostPermit = ConnectorHostCodec.permit(
             JSON.parse(ConnectorHostCodec.encode(input)),
@@ -421,7 +459,7 @@ export class ConnectorClientHost implements AsyncDisposable {
             throw new Error('Another host original is already in progress');
         }
         this.#permit = permit;
-        this.#task ??= this.#run(permit);
+        this.#task ??= this.#run(permit, downloads);
         return { permit, leaseId, response: this.#task };
     }
 
@@ -506,6 +544,7 @@ export class ConnectorClientHost implements AsyncDisposable {
         this.#stop.abort();
         this.#observations?.stop();
         this.#linkClose = null;
+        await Promise.allSettled(this.#transfers);
         const outcomes: readonly PromiseSettledResult<void>[] = await Promise.allSettled([
             ...(this.#workspace === null ? [] : [this.#workspace[Symbol.asyncDispose]()]),
             ...(this.#task === null ? [] : [this.#join(this.#task)]),
@@ -529,15 +568,21 @@ export class ConnectorClientHost implements AsyncDisposable {
         await task;
     }
     /** The single in-progress original releases this owner's work slot as soon as it settles. */
-    async #run(permit: ConnectorHostPermit): Promise<ConnectorHostResponse> {
+    async #run(
+        permit: ConnectorHostPermit,
+        downloads: ConnectorFileDownloads | null,
+    ): Promise<ConnectorHostResponse> {
         try {
-            return await this.#perform(permit);
+            return await this.#perform(permit, downloads);
         } finally {
             this.#task = null;
             this.#permit = null;
         }
     }
-    async #perform(permit: ConnectorHostPermit): Promise<ConnectorHostResponse> {
+    async #perform(
+        permit: ConnectorHostPermit,
+        downloads: ConnectorFileDownloads | null,
+    ): Promise<ConnectorHostResponse> {
         if (this.journal.snapshot.pending === null && BigInt(Date.now()) > permit.startByMs) {
             return await this.#expired(permit);
         }
@@ -623,20 +668,25 @@ export class ConnectorClientHost implements AsyncDisposable {
                 );
             }
             const resultJson: string =
-                permit.request.toolName === ConnectorHostTool.ComputerInfo &&
-                ConnectorHostLogs.requested(argumentsValue) &&
-                this.#diagnostics !== null &&
-                this.#workspace !== null
-                    ? await this.#diagnostics.read(
-                          argumentsValue,
-                          this.#workspace,
-                          this.grant.profile.tools,
-                      )
-                    : await this.#tools.call(
-                          permit.request.toolName,
-                          argumentsValue,
-                          observation?.binding,
-                      );
+                (permit.request.toolName === ConnectorHostTool.FileRead ||
+                    permit.request.toolName === ConnectorHostTool.FileWrite) &&
+                (Object.hasOwn(argumentsValue, 'downloadId') ||
+                    Object.hasOwn(argumentsValue, 'write'))
+                    ? await this.#prepareTransfer(permit, argumentsValue, downloads)
+                    : permit.request.toolName === ConnectorHostTool.ComputerInfo &&
+                        ConnectorHostLogs.requested(argumentsValue) &&
+                        this.#diagnostics !== null &&
+                        this.#workspace !== null
+                      ? await this.#diagnostics.read(
+                            argumentsValue,
+                            this.#workspace,
+                            this.grant.profile.tools,
+                        )
+                      : await this.#tools.call(
+                            permit.request.toolName,
+                            argumentsValue,
+                            observation?.binding,
+                        );
             this.#diagnostics?.observe(permit.request.toolName, argumentsValue, resultJson);
             response = ConnectorHostCodec.response({
                 outcome: ConnectorHostOutcome.Succeeded,
@@ -783,6 +833,99 @@ export class ConnectorClientHost implements AsyncDisposable {
             );
         }
     }
+    /** Capture the approved read generation or write parent and retain the original grant claims. */
+    async #prepareTransfer(
+        permit: ConnectorHostPermit,
+        raw: HostJsonObject,
+        downloads: ConnectorFileDownloads | null,
+    ): Promise<string> {
+        if (downloads === null || this.#workspace === null) {
+            throw new HostOperationError(
+                ConnectorHostErrorCode.Unsupported,
+                'Connector file transfer unavailable',
+                true,
+            );
+        }
+        let args: ConnectorFileDownloadHostArguments;
+        try {
+            args = ConnectorFileDownloadCodec.hostArguments(raw);
+        } catch (cause: unknown) {
+            throw new HostOperationError(
+                ConnectorHostErrorCode.InvalidRequest,
+                'Invalid host file transfer arguments',
+                true,
+                { cause },
+            );
+        }
+        const tool: ConnectorHostTool = permit.request.toolName;
+        if ((tool === ConnectorHostTool.FileWrite) !== (args.write !== undefined)) {
+            throw new HostOperationError(
+                ConnectorHostErrorCode.InvalidRequest,
+                'The file transfer direction must match its approved operation',
+                true,
+            );
+        }
+        const path: string = HostWorkspaceValidation.path(args.path, this.#workspace.directory);
+        const access: HostWorkspaceAccess = {
+            operation: args.write === undefined ? HostOperation.Read : HostOperation.Write,
+            path,
+            destinationPath: null,
+            processId: null,
+        };
+        await this.#authorize(access);
+        const grantId: string = permit.request.grantId;
+        const grantRevision: bigint = permit.request.grantRevision;
+        const prepare = (snapshot?: HostFileSnapshot): ConnectorTransferPreparation => ({
+            transferId: args.downloadId,
+            jobId: permit.jobId,
+            expiresAtMs: permit.expiresAtMs,
+            source: {
+                kind: ConnectorFileDownloadSourceKind.Host,
+                path: args.path,
+                grantId,
+                grantRevision: grantRevision.toString(),
+            },
+            signal: this.#stop.signal,
+            authorize: (active: ConnectorFileDownloadPermit): Promise<void> =>
+                this.#consent(
+                    { grantId, grantRevision, expiresAtMs: active.expiresAtMs, tools: [tool] },
+                    [access],
+                    snapshot,
+                ),
+        });
+        if (args.write === undefined) {
+            const snapshot: HostFileSnapshot = await HostFileDigest.capture(path);
+            downloads.prepare({
+                ...prepare(snapshot),
+                stream: (sink: ConnectorDownloadSink, signal: AbortSignal): Promise<void> =>
+                    this.#transfer((): Promise<void> =>
+                        HostFileDigest.stream(path, snapshot, sink, signal),
+                    ),
+            });
+        } else {
+            const target: HostFileReceive = await HostFileReceive.prepare(path, args.write);
+            downloads.prepare({
+                ...prepare(),
+                write: args.write,
+                receive: (source: ConnectorUploadSource, signal: AbortSignal): Promise<void> =>
+                    this.#transfer((): Promise<void> => target.receive(source, signal)),
+            });
+        }
+        return JSON.stringify({ downloadId: args.downloadId });
+    }
+
+    /** Shutdown joins both readers and writers through release of their handles and private staging. */
+    async #transfer(start: () => Promise<void>): Promise<void> {
+        this.#active();
+        const task: Promise<void> = start();
+        this.#transfers.add(task);
+        try {
+            await task;
+        } finally {
+            this.#transfers.delete(task);
+        }
+    }
+
     /** Every refusal precedes the operation, so each one is a definitive admission denial. */
     async #authorize(access?: HostWorkspaceAccess): Promise<void> {
         const permit: ConnectorHostPermit | null = this.#permit;
@@ -829,10 +972,12 @@ export class ConnectorClientHost implements AsyncDisposable {
      *
      * @param claim - What the admitted operation claims, or null when no operation is admitted
      * @param accesses - The workspace accesses an approved-folder grant must allow
+     * @param snapshot - The generation a deferred read must still name on the approved path
      */
     async #consent(
         claim: ConnectorHostConsentClaim | null,
         accesses: readonly HostWorkspaceAccess[],
+        snapshot?: HostFileSnapshot,
     ): Promise<void> {
         try {
             this.#active();
@@ -873,7 +1018,7 @@ export class ConnectorClientHost implements AsyncDisposable {
         }
         if (current.folders) {
             for (const access of accesses) {
-                await ConnectorFolderAccess.authorize(current.folders, access);
+                await ConnectorFolderAccess.authorize(current.folders, access, snapshot);
             }
         }
         const tools: readonly ConnectorHostTool[] = current.profile.tools;

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { version } from '../../package.json' with { type: 'json' };
+import manifest from '../../package.json' with { type: 'json' };
 import {
     ConnectorConnectionLatency,
     type ConnectorConnectionDegradation,
@@ -17,6 +17,7 @@ import {
 } from 'nerva-connector-protocol/protocol/ConnectorHostStdio.js';
 import type { ConnectorHostStdioLane } from './ConnectorHostStdioLane.js';
 import { ConnectorFrameBudget } from './ConnectorFrameBudget.js';
+import { ConnectorFileDownloads } from './ConnectorFileDownloads.js';
 import type { ConnectorHostServerFrame } from '../protocol/ConnectorTransport.js';
 import type { ExecutionDeliveryLink } from '../execution/ExecutionDeliveryLink.js';
 import { SystemInfo } from '../system/SystemInfo.js';
@@ -81,6 +82,7 @@ export class ConnectorClientConnection {
      */
     static readonly #inventoryDetailMs: number = 3000;
     #socket: ConnectorSocket | null = null;
+    #downloads: ConnectorFileDownloads | null = null;
     #executionLink: ExecutionDeliveryLink | null = null;
     #leaseId: string | null = null;
     #expiresAtMs: bigint = 0n;
@@ -115,7 +117,21 @@ export class ConnectorClientConnection {
         },
         'Connector file lane unavailable',
     );
-    /** The shared file owner survives this socket; no disconnection resets its retained-result journal. */
+    /**
+     * Borrow the installation's capability owners for the lifetime of one primary connection.
+     *
+     * @param identity - Device credentials and independently pinned backend authority
+     * @param files - Confined file owner whose result journal survives reconnection
+     * @param execution - Command owner for the installed execution grants
+     * @param observe - Receives authenticated connection state
+     * @param progress - Optional local startup observer
+     * @param workspaces - Shared publication owner for installed joint bindings
+     * @param host - Host operations available under local consent
+     * @param log - Local connection diagnostics
+     * @param revoke - Persists a verified unpair receipt before shutdown completes
+     * @param latency - Tracks handshake timing across renewals
+     * @param update - Installed updater that may receive a release check request
+     */
     public constructor(
         public readonly identity: ConnectorClientIdentity,
         public readonly files: ConnectorClientFiles | null,
@@ -129,8 +145,9 @@ export class ConnectorClientConnection {
         public readonly latency: ConnectorConnectionLatency | null = null,
         public readonly update: ConnectorUpdateOwner | null = null,
     ) {}
-    /** Termination cannot cancel a started read or discard its retained result. */
+    /** Cancel connection-owned downloads and close the tunnel while preserving journaled results. */
     public terminate(): void {
+        this.#downloads?.close();
         this.#socket?.terminate();
     }
 
@@ -169,14 +186,21 @@ export class ConnectorClientConnection {
                 error: ConnectorConnectionLog.error(cause),
             });
         }
+        this.#downloads?.close();
         this.#socket?.close(4000, this.#disconnect);
     }
 
     /**
      * Every connection authenticates anew and validates file permits against the independently pinned backend key.
      *
-     * @returns Why the socket ended: the first local refusal, or {@link ConnectorDisconnect.Closed} when Nerva or the
-     * network closed it
+     * @remarks
+     * The first hello starts the initial handshake deadline. During renewal the existing
+     * lease timer stays active while the edge obtains a new challenge. Joint transfers
+     * pause until the replacement lease and workspace approval are ready.
+     *
+     * @param endpoint - Enrolled tunnel URL shared by the primary and its data sockets
+     * @param signal - Stops the connection and all its active transfers
+     * @returns The local disconnect reason or the peer closure status
      */
     public async run(endpoint: string, signal: AbortSignal): Promise<ConnectorDisconnect> {
         const done: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
@@ -198,6 +222,11 @@ export class ConnectorClientConnection {
             },
         );
         this.#socket = socket;
+        await using downloads: ConnectorFileDownloads = new ConnectorFileDownloads(
+            this.identity,
+            endpoint,
+        );
+        this.#downloads = downloads;
         const closed: AbortController = new AbortController();
         let deadline: NodeJS.Timeout = setTimeout(
             (): void => this.#end(ConnectorDisconnect.HandshakeTimeout),
@@ -212,6 +241,7 @@ export class ConnectorClientConnection {
             try {
                 this.#stopObservation();
                 this.#pendingHandshake = true;
+                downloads.hold();
                 this.host?.stdio?.hold();
                 if (this.#executionLink !== null) {
                     this.workspaces?.detach(this.#executionLink);
@@ -224,8 +254,6 @@ export class ConnectorClientConnection {
                     hello: session.begin(BigInt(Date.now())),
                 });
                 this.#helloSentAt = performance.now();
-                /** Renewal keeps the running lease timer while the edge obtains a challenge.
-                 * Only the first hello needs a new unauthenticated deadline. */
                 if (this.#leaseId === null) {
                     clearTimeout(deadline);
                     deadline = setTimeout(
@@ -255,7 +283,7 @@ export class ConnectorClientConnection {
         const opened: number = performance.now();
         let closeCode: number = 1006;
         let closeReason: string = '';
-        const abort: () => void = (): void => socket.terminate();
+        const abort: () => void = (): void => this.terminate();
         signal.addEventListener('abort', abort, { once: true });
         socket.on('error', (error: Error): void => {
             const status: number | null = socket.rejectedHttpStatus;
@@ -267,6 +295,7 @@ export class ConnectorClientConnection {
         socket.once('close', (code: number, reason: string): void => {
             closeCode = code;
             closeReason = reason;
+            downloads.close();
             closed.abort();
             done.resolve(undefined);
         });
@@ -324,7 +353,9 @@ export class ConnectorClientConnection {
                 if (!general.take(performance.now())) {
                     throw new Error('Connector frame rate exceeded');
                 }
-                if (frame.kind === ConnectorFrameKind.UpdateCheck) {
+                if (frame.kind === ConnectorFrameKind.FileDownload) {
+                    downloads.offer(frame.permit);
+                } else if (frame.kind === ConnectorFrameKind.UpdateCheck) {
                     if (this.update === null || this.#leaseId === null) {
                         throw new Error('Connector update request is unavailable');
                     }
@@ -367,6 +398,7 @@ export class ConnectorClientConnection {
                     );
                     this.#leaseId = lease.leaseId;
                     this.#expiresAtMs = lease.expiresAtMs;
+                    downloads.bind(lease);
                     clearTimeout(deadline);
                     clearTimeout(renewal);
                     const remaining: number = Math.min(
@@ -553,6 +585,8 @@ export class ConnectorClientConnection {
                 this.#executionLink = null;
             }
             this.#socket = null;
+            downloads.close();
+            this.#downloads = null;
             this.host?.bindLink(null);
             this.host?.stdio?.detach();
             this.#leaseId = null;
@@ -695,6 +729,7 @@ export class ConnectorClientConnection {
                 frame.permit,
                 leaseId,
                 this.#expiresAtMs,
+                this.#downloads,
             );
             return async (): Promise<ConnectorClientFrame> => ({
                 kind: ConnectorFrameKind.HostResult,
@@ -730,7 +765,10 @@ export class ConnectorClientConnection {
             const specification: SentSystemSpecification = {
                 ...system,
                 hostCapabilities: [
-                    ConnectorVersionName.of(version),
+                    ConnectorVersionName.of(manifest.version),
+                    ...(enabled || this.files !== null
+                        ? [ConnectorHostCapability.FileDownload]
+                        : []),
                     ...(enabled
                         ? [
                               ConnectorHostCapability.ProcessOutputWait,
@@ -784,6 +822,7 @@ export class ConnectorClientConnection {
                 frame.permit,
                 leaseId,
                 this.#expiresAtMs,
+                this.#downloads,
             );
             const request: ConnectorFileOperation = frame.permit.request;
             return async (): Promise<ConnectorClientFrame> => ({
@@ -827,6 +866,7 @@ export class ConnectorClientConnection {
             case ConnectorFrameKind.HostStdioControl:
                 return ConnectorDisconnect.Host;
             case ConnectorFrameKind.FilePermit:
+            case ConnectorFrameKind.FileDownload:
             case ConnectorFrameKind.FileAcknowledgment:
                 return ConnectorDisconnect.Files;
             case ConnectorFrameKind.JointWorkspaceActivated:

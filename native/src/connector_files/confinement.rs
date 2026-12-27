@@ -1,26 +1,32 @@
 //! Landlock constrains path access; seccomp denies execution/networking and removes mutation from read-only helpers.
 
-use super::Failure;
+use super::stream_cpu::{CPU_SECONDS, StreamCpu};
+use super::{Failure, filesystem};
 use crate::sandbox::{self, Grant};
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
     SeccompRule,
 };
 use std::collections::BTreeMap;
+use std::ffi::{CStr, CString};
+use std::fs::File;
+use std::os::fd::AsRawFd;
 
-fn landlock(root: i32, stage: Option<i32>) -> Result<(), Failure> {
+fn landlock(root: i32, stage: Option<i32>, receiving: bool) -> Result<(), Failure> {
     let read_access = (1 << 2) | (1 << 3);
-    let write_access =
-        read_access | (1 << 1) | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 13) | (1 << 14);
+    let create_access = read_access | (1 << 8) | (1 << 13);
+    let stage_access = create_access | (1 << 1);
+    let write_access = stage_access | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 14);
     let grants: Vec<Grant> = [Some(root), stage]
         .into_iter()
         .flatten()
         .map(|descriptor| Grant {
             descriptor,
-            access: if stage.is_some() {
-                write_access
-            } else {
-                read_access
+            access: match stage {
+                None => read_access,
+                Some(_) if !receiving => write_access,
+                Some(_) if descriptor == root => create_access,
+                Some(_) => stage_access,
             },
         })
         .collect();
@@ -35,7 +41,12 @@ fn descriptor(fd: u64) -> Result<SeccompRule, Failure> {
     SeccompRule::new(vec![condition(0, fd)?]).map_err(|_| Failure::Unavailable)
 }
 
-fn seccomp(root: i32, writable: bool) -> Result<(), Failure> {
+fn seccomp(
+    root: i32,
+    writable: bool,
+    publication: Option<(&File, &CStr)>,
+    clock: Option<&StreamCpu>,
+) -> Result<(), Failure> {
     let mut calls: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
     for syscall in [
         libc::SYS_pread64,
@@ -58,15 +69,19 @@ fn seccomp(root: i32, writable: bool) -> Result<(), Failure> {
         calls.insert(syscall, Vec::new());
     }
     calls.insert(libc::SYS_read, vec![descriptor(0)?]);
+    if let Some(clock) = clock {
+        calls.insert(libc::SYS_timer_settime, vec![clock.renewal()?]);
+    }
     for syscall in [libc::SYS_write, libc::SYS_writev] {
-        calls.insert(
-            syscall,
-            if writable {
-                Vec::new()
-            } else {
-                vec![descriptor(1)?, descriptor(2)?]
-            },
-        );
+        let mut rules = if writable {
+            Vec::new()
+        } else {
+            vec![descriptor(1)?, descriptor(2)?]
+        };
+        if let Some((file, _)) = publication {
+            rules.push(descriptor(file.as_raw_fd() as u64)?);
+        }
+        calls.insert(syscall, rules);
     }
     calls.insert(
         libc::SYS_openat2,
@@ -76,7 +91,24 @@ fn seccomp(root: i32, writable: bool) -> Result<(), Failure> {
             vec![descriptor(root as u64)?]
         },
     );
-    if writable {
+    if let Some((file, source)) = publication {
+        // Unprivileged linkat requires /proc/self/fd. Pin the only source argument
+        // to our own live string, never an offset into the untrusted input.
+        let publish = SeccompRule::new(vec![
+            condition(0, file.as_raw_fd() as u64)?,
+            SeccompCondition::new(
+                1,
+                SeccompCmpArgLen::Qword,
+                SeccompCmpOp::Eq,
+                source.as_ptr() as u64,
+            )
+            .map_err(|_| Failure::Unavailable)?,
+            condition(4, libc::AT_SYMLINK_FOLLOW as u64)?,
+        ])
+        .map_err(|_| Failure::Unavailable)?;
+        calls.insert(libc::SYS_linkat, vec![publish]);
+        calls.insert(libc::SYS_fsync, Vec::new());
+    } else if writable {
         let mut modes = Vec::new();
         for mode in [0o600, 0o700] {
             modes.push(
@@ -160,7 +192,7 @@ fn seccomp(root: i32, writable: bool) -> Result<(), Failure> {
 }
 
 /// Unsupported kernels and any partial installation fail before untrusted input is read.
-pub fn install(root: i32, stage: Option<i32>) -> Result<(), Failure> {
+fn prepare(root: i32, stage: Option<i32>, clock: Option<&StreamCpu>) -> Result<(), Failure> {
     if root < 3 || stage.is_some_and(|fd| fd != root + 1) {
         return Err(Failure::Unavailable);
     }
@@ -183,7 +215,7 @@ pub fn install(root: i32, stage: Option<i32>) -> Result<(), Failure> {
         return Err(Failure::Unavailable);
     }
     for (resource, value) in [
-        (libc::RLIMIT_CPU, 2u64),
+        (libc::RLIMIT_CPU, CPU_SECONDS),
         (libc::RLIMIT_AS, 134217728u64),
         (libc::RLIMIT_NOFILE, 16u64),
         (libc::RLIMIT_NPROC, 0u64),
@@ -197,6 +229,9 @@ pub fn install(root: i32, stage: Option<i32>) -> Result<(), Failure> {
             },
         ),
     ] {
+        if clock.is_some() && resource == libc::RLIMIT_CPU {
+            continue;
+        }
         let limit = libc::rlimit {
             rlim_cur: value,
             rlim_max: value,
@@ -210,8 +245,31 @@ pub fn install(root: i32, stage: Option<i32>) -> Result<(), Failure> {
     if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
         return Err(Failure::Unavailable);
     }
-    landlock(root, stage)?;
-    seccomp(root, stage.is_some())
+    landlock(root, stage, stage.is_some() && clock.is_some())
+}
+
+pub fn install(root: i32, stage: Option<i32>) -> Result<(), Failure> {
+    prepare(root, stage, None)?;
+    seccomp(root, stage.is_some(), None, None)
+}
+
+pub(super) fn stream(root: i32) -> Result<StreamCpu, Failure> {
+    let clock = StreamCpu::start()?;
+    prepare(root, None, Some(&clock))?;
+    seccomp(root, false, None, Some(&clock))?;
+    Ok(clock)
+}
+
+/// Anonymous staging disappears even on process death. Only this descriptor can
+/// receive file bytes and the ordinary rename, removal and mode calls stay denied.
+pub(super) fn receiver(root: i32, stage: i32) -> Result<(File, CString, StreamCpu), Failure> {
+    let clock = StreamCpu::start()?;
+    prepare(root, Some(stage), Some(&clock))?;
+    let file = filesystem::anonymous(stage)?;
+    let source = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))
+        .map_err(|_| Failure::Unavailable)?;
+    seccomp(root, false, Some((&file, &source)), Some(&clock))?;
+    Ok((file, source, clock))
 }
 
 #[cfg(test)]

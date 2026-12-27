@@ -47,7 +47,11 @@ async function bootstrapCache(directory: string): Promise<WindowsStateArtifact> 
         sha256: createHash('sha256').update(bytes).digest('hex'),
         sourceSha256: createHash('sha256')
             .update(
-                ['NexaConnectorReleaseBootstrap', ...sources, '']
+                [
+                    'NexaConnectorReleaseBootstrap',
+                    ...sources,
+                    ConnectorBootstrapWindowsBuild.generatedSource,
+                ]
                     .map((part: string): string => part.replaceAll('\r\n', '\n'))
                     .join('\n'),
             )

@@ -9,31 +9,46 @@ import {
     ConnectorHostTool,
     ConnectorHostErrorCode,
 } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
-import { HostOperation, type HostWorkspaceAccess } from '../host/HostWorkspaceTypes.js';
+import {
+    HostOperation,
+    type HostWorkspaceAccess,
+    type HostFileSnapshot,
+} from '../host/HostWorkspaceTypes.js';
+import { HostFileSnapshotCodec } from '../host/HostFileSnapshotCodec.js';
 import { HostOperationError } from '../host/HostOperationError.js';
 import { ConnectorSetupCodec } from './ConnectorSetupCodec.js';
 
 /** The first record is always the task directory. Identities never leave the local grant. */
 export interface ApprovedFolder {
+    /** Canonical absolute directory selected at approval. */
     readonly path: string;
+    /** Whether the user allowed changes under this directory. */
     readonly writable: boolean;
+    /** Local device, inode and birth time used to detect directory replacement. */
     readonly identity: string;
 }
+/** User actions for creating a folder grant or changing its shared directories. */
 export const FolderOperation = {
     Start: 'start',
     Read: 'read',
     Write: 'write',
     Remove: 'remove',
 } as const;
+/** One action submitted by the local folder review. */
 export type FolderOperation = (typeof FolderOperation)[keyof typeof FolderOperation];
+/** An edit to the set of directories reviewed by the user. */
 export interface FolderChange {
+    /** Requested change to the folder grant. */
     readonly operation: FolderOperation;
+    /** Absolute directory to which the change applies. */
     readonly path: string;
+    /** Revision displayed when the user reviewed the grant. */
     readonly revision: string;
 }
 
 /** A folder approval advertises only file tools. There is no process, desktop, MCP or network authority. */
 export class ConnectorFolderAccess {
+    /** File operations advertised for folder access, subject to each directory's permissions. */
     public static readonly tools: readonly ConnectorHostTool[] = Object.freeze([
         ConnectorHostTool.FileRead,
         ConnectorHostTool.FileStat,
@@ -157,10 +172,17 @@ export class ConnectorFolderAccess {
         }
     }
 
-    /** Check both sides of moves, and resolve every existing component before each effect. */
+    /**
+     * Check the original approved directory and each existing component on both sides of a move.
+     *
+     * @param roots - Locally retained approvals for this job.
+     * @param access - Operation and paths about to be used.
+     * @param snapshot - Expected source file identity, modification time and size for a download.
+     */
     public static async authorize(
         roots: readonly ApprovedFolder[],
         access: HostWorkspaceAccess,
+        snapshot?: HostFileSnapshot,
     ): Promise<void> {
         try {
             const write: boolean = this.#writes.has(access.operation);
@@ -217,6 +239,9 @@ export class ConnectorFolderAccess {
                         (await realpath(next)) !== next
                     ) {
                         throw new Error('Linked or special path');
+                    }
+                    if (snapshot !== undefined && next === access.path) {
+                        HostFileSnapshotCodec.assert(entry, snapshot);
                     }
                 }
             }

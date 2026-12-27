@@ -21,6 +21,7 @@ import type { JointWorkspaceJournalIdentity } from '../workspace/JointWorkspaceJ
 import { JointWorkspaceCapture } from '../workspace/JointWorkspaceCapture.js';
 import type { JointWorkspaceDescriptor } from 'nerva-connector-protocol/workspace/JointWorkspaceBinding.js';
 import type { ConnectorFilePermit } from 'nerva-connector-protocol/protocol/ConnectorFileJobs.js';
+import type { ConnectorFileDownloadPermit } from 'nerva-connector-protocol/protocol/ConnectorFileDownload.js';
 import type { ExecutionPermit } from 'nerva-connector-protocol/execution/ExecutionJobs.js';
 import type { ConnectorJointAdmission } from './ConnectorJointAdmission.js';
 import { JointWorkspaceAdmission } from '../workspace/JointWorkspaceAdmission.js';
@@ -160,21 +161,41 @@ export class ConnectorClientWorkspaces implements AsyncDisposable, ConnectorJoin
     public get ready(): boolean {
         return this.#delivery.ready;
     }
+    /** Whether publication or the underlying metadata journal has failed. */
     public get failed(): boolean {
         return this.#delivery.failed;
     }
+    /** Begin publishing installed bindings on the newly authenticated primary lease. */
     public activate(link: ExecutionDeliveryLink): void {
         this.#delivery.activate(link);
     }
+    /** Withdraw readiness only if this link still owns the active lease. */
     public detach(link: ExecutionDeliveryLink): void {
         this.#delivery.detach(link);
     }
+    /** Deliver an activation receipt or signed retry to its outstanding publication attempt. */
     public receive(frame: JointWorkspaceDeliveryReply, link: ExecutionDeliveryLink): void {
         this.#delivery.receive(frame, link);
     }
-    public async file(permit: ConnectorFilePermit): Promise<void> {
-        await this.#admission.file(permit);
+    /**
+     * Check the original file authority against the installed workspace.
+     *
+     * @param permit - Signed file job identifying the root and policy
+     * @param download - Verified transfer permit selecting the lease for a deferred read
+     * @param signal - Cancels the wait for durable activation on that lease
+     * @throws On cancellation, lost activation or a changed workspace binding.
+     */
+    public async file(
+        permit: ConnectorFilePermit,
+        download?: ConnectorFileDownloadPermit,
+        signal?: AbortSignal,
+    ): Promise<void> {
+        if (download !== undefined && signal !== undefined) {
+            await this.#delivery.activated(download.leaseId, signal);
+        }
+        await this.#admission.file(permit, download);
     }
+    /** Verify a fresh program start against its current joint workspace and program grants. */
     public async execution(permit: ExecutionPermit): Promise<void> {
         await this.#admission.execution(permit);
     }

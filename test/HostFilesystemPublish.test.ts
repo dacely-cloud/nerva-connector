@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { createHash } from 'node:crypto';
 import type { BigIntStats, PathLike } from 'node:fs';
-import { writeFile, readFile, stat, symlink } from 'node:fs/promises';
+import { writeFile, readFile, readdir, stat, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { ConnectorHostErrorCode } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
+import { HostFileReceive } from '../src/host/HostFileReceive.js';
+import { ConnectorUploadConflict } from '../src/runtime/ConnectorDownloadRead.js';
 import { HostOperationError } from '../src/host/HostOperationError.js';
 import { HostFileKind, HostOperation } from '../src/host/HostWorkspaceTypes.js';
 import { HostWorkspaceFixture } from './support/HostWorkspaceFixture.js';
@@ -105,3 +108,43 @@ it.skipIf(process.platform === 'win32')(
         expect(await readFile(source, 'utf8')).toBe('target bytes');
     },
 );
+
+it('host upload verifies staged bytes and never replaces a name created at commit', async (): Promise<void> => {
+    await using fixture: HostWorkspaceFixture = await HostWorkspaceFixture.create();
+    const destination: string = join(fixture.directory, 'result');
+    const bytes: Buffer<ArrayBuffer> = Buffer.from('original');
+    const receive = async (change: boolean): Promise<void> => {
+        const target: HostFileReceive = await HostFileReceive.prepare(destination, {
+            size: bytes.length.toString(),
+            sha256: createHash('sha256').update(bytes).digest('hex'),
+        });
+        await target.receive(
+            {
+                open: async (): Promise<void> => {
+                    await expect(stat(destination)).rejects.toMatchObject({ code: 'ENOENT' });
+                },
+                chunks: (async function* (): AsyncGenerator<Buffer<ArrayBuffer>, void> {
+                    yield bytes;
+                    if (change) {
+                        const files: string[] = await readdir(fixture.directory);
+                        expect(files).toHaveLength(1);
+                        await writeFile(
+                            join(fixture.directory, files[0]),
+                            Buffer.alloc(bytes.length),
+                        );
+                    }
+                })(),
+                commit: async (): Promise<void> => {
+                    expect(change).toBe(false);
+                    await writeFile(destination, 'other writer', { flag: 'wx' });
+                },
+            },
+            new AbortController().signal,
+        );
+    };
+    await expect(receive(true)).rejects.toThrow('changed before publication');
+    expect(await readdir(fixture.directory)).toEqual([]);
+    await expect(receive(false)).rejects.toBeInstanceOf(ConnectorUploadConflict);
+    expect(await readdir(fixture.directory)).toEqual(['result']);
+    expect(await readFile(destination, 'utf8')).toBe('other writer');
+});

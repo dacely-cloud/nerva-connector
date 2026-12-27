@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 import { ConnectorWindowsCompiler } from '../script/ConnectorWindowsCompiler.ts';
 import { HomeScratch } from './support/HomeScratch.js';
+import { windowsBootstrapSources } from './support/WindowsBootstrapSources.js';
 
 it.skipIf(process.platform !== 'win32')(
     'the native bootstrap hands the remaining pipelined MCP bytes and EOF to the launched child',
@@ -20,7 +21,7 @@ it.skipIf(process.platform !== 'win32')(
             const executable: string = join(directory, 'stdio.exe');
             await ConnectorWindowsCompiler.compile({
                 sources: [
-                    ...ConnectorWindowsSources.bootstrap,
+                    ...(await windowsBootstrapSources(directory)),
                     resolve('test/support/WindowsBootstrapStdioFixture.cs'),
                 ],
                 entrypoint: 'WindowsBootstrapStdioFixture',

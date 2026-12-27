@@ -48,6 +48,8 @@ import type {
     ExecutionAcknowledged,
 } from 'nerva-connector-protocol/execution/ExecutionJobs.js';
 import { IdentityLengths } from 'nerva-connector-protocol/identity/IdentityFormat.js';
+import type { ConnectorFileDownloadPermit } from 'nerva-connector-protocol/protocol/ConnectorFileDownload.js';
+import { ConnectorFileDownloadCodec } from 'nerva-connector-protocol/protocol/ConnectorFileDownloadCodec.js';
 import { ConnectorFileJobsCodec } from 'nerva-connector-protocol/protocol/ConnectorFileJobsCodec.js';
 import type {
     ConnectorFilePublication,
@@ -120,6 +122,8 @@ export enum ConnectorFrameKind {
     ExecutionAcknowledged = 'execution-acknowledged',
     FileProfile = 'file-profile',
     FilePermit = 'file-permit',
+    /** Offer a separate data connection for an already approved file read. */
+    FileDownload = 'file-download',
     FileResult = 'file-result',
     FileAcknowledgment = 'file-acknowledgment',
     FileAcknowledged = 'file-acknowledged',
@@ -251,6 +255,7 @@ export class ConnectorTransportLimits {
         }
         if (
             kind === ConnectorFrameKind.FileProfile ||
+            kind === ConnectorFrameKind.FileDownload ||
             kind === ConnectorFrameKind.FilePermit ||
             kind === ConnectorFrameKind.FileResult ||
             kind === ConnectorFrameKind.FileAcknowledgment ||
@@ -372,6 +377,7 @@ export type ConnectorServerFrame =
     | ConnectorExecutionServerFrame
     | ConnectorInteractiveServerFrame
     | ConnectorFilePermitFrame
+    | ConnectorDownloadFrame
     | ConnectorFileAcknowledgmentFrame;
 
 /** Only signed device profile and original-result proofs travel toward the cloud. */
@@ -441,8 +447,10 @@ export interface ConnectorExecutionInputWorkFrame {
     readonly original: ExecutionInteractiveOriginal;
     readonly work: ExecutionInputWorkCapture;
 }
+/** Device reports that interactive input is ready or that an input operation completed. */
 export type ConnectorInteractiveClientFrame =
     ConnectorExecutionInteractiveReadyFrame | ConnectorExecutionInputReceiptFrame;
+/** Server confirms stored readiness or delivers work for the same interactive operation. */
 export type ConnectorInteractiveServerFrame =
     ConnectorExecutionInteractiveReadyStoredFrame | ConnectorExecutionInputWorkFrame;
 
@@ -451,6 +459,14 @@ export interface ConnectorFileProfileFrame {
     readonly kind: ConnectorFrameKind.FileProfile;
     readonly publication: ConnectorFilePublication;
 }
+/** An offer references a previously admitted and completed read on this socket. */
+export interface ConnectorDownloadFrame {
+    /** Selects the download offer on the primary control connection. */
+    readonly kind: ConnectorFrameKind.FileDownload;
+    /** Authority proof binding the transfer nonce, prepared job, source and device lease. */
+    readonly permit: ConnectorFileDownloadPermit;
+}
+
 /** The trusted backend signs one finite original dispatch. */
 export interface ConnectorFilePermitFrame {
     readonly kind: ConnectorFrameKind.FilePermit;
@@ -869,6 +885,13 @@ export class ConnectorTransportCodec {
             return {
                 kind: ConnectorFrameKind.ExecutionAcknowledgment,
                 acknowledgment: ExecutionJobsCodec.acknowledgment(value['acknowledgment']),
+            };
+        }
+        if (value['kind'] === ConnectorFrameKind.FileDownload) {
+            Boundary.record(raw, ['kind', 'permit']);
+            return {
+                kind: ConnectorFrameKind.FileDownload,
+                permit: ConnectorFileDownloadCodec.permit(value['permit']),
             };
         }
         if (value['kind'] === ConnectorFrameKind.FilePermit) {

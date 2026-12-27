@@ -5,17 +5,21 @@ mod confinement;
 mod directory;
 mod filesystem;
 mod mutation;
+mod receive;
 mod removal;
 mod rename;
+mod stream_cpu;
 mod upload;
 mod upload_slot;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 
 const MAXIMUM_INPUT: u64 = 8192;
+const MAXIMUM_WRITE_INPUT: u64 = 131072;
 pub const MAXIMUM_READ: u32 = 32768;
 pub const MAXIMUM_WRITE: u32 = 16384;
 
@@ -379,16 +383,27 @@ fn operation(
     }
 }
 
-/// Open the trusted local root and install restrictions before accepting any external JSON.
-pub fn run() -> Result<(), Failure> {
+#[derive(PartialEq)]
+enum Channel {
+    Operation,
+    Stream,
+    Receive,
+}
+
+/// Verify the inherited capabilities before the channel installs its sandbox and reads any request.
+fn verified(channel: Channel) -> Result<(File, Option<File>), Failure> {
     crate::sandbox::parent_lifetime().map_err(|_| Failure::Unavailable)?;
+    if channel != Channel::Operation {
+        crate::private_parent_pipe::validate(0, libc::O_RDONLY).map_err(|_| Failure::Invalid)?;
+        crate::private_parent_pipe::validate(1, libc::O_WRONLY).map_err(|_| Failure::Invalid)?;
+    }
     let effect = crate::file_effect::read_context()?;
     // SAFETY: This single-process helper sets only its own creation mask before confinement or untrusted input; fixed 0600/0700 modes remain exact.
     unsafe { libc::umask(0o077) };
-    let directory: std::fs::File = filesystem::root()?;
+    let directory = filesystem::root()?;
     let writable = match std::env::var("NERVA_CONNECTOR_FILE_MODE").as_deref() {
-        Ok("read-only") => false,
-        Ok("read-write") => true,
+        Ok("read-only") if channel != Channel::Receive => false,
+        Ok("read-write") if channel != Channel::Stream => true,
         _ => return Err(Failure::Unavailable),
     };
     let stage = if writable {
@@ -409,36 +424,74 @@ pub fn run() -> Result<(), Failure> {
             return Err(Failure::Denied);
         }
     }
+    if channel == Channel::Receive && effect.is_none() {
+        return Err(Failure::Denied);
+    }
     crate::file_effect::verify(effect.as_ref(), &directory, stage.as_ref())?;
+    Ok((directory, stage))
+}
+
+fn input<T: DeserializeOwned>(writable: bool) -> Result<T, Failure> {
+    let maximum = if writable {
+        MAXIMUM_WRITE_INPUT
+    } else {
+        MAXIMUM_INPUT
+    };
+    let mut input: Vec<u8> = Vec::new();
+    std::io::stdin()
+        .take(maximum + 1)
+        .read_to_end(&mut input)
+        .map_err(|_| Failure::Invalid)?;
+    if input.len() as u64 > maximum {
+        return Err(Failure::Invalid);
+    }
+    serde_json::from_slice(&input).map_err(|_| Failure::Invalid)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StreamRequest {
+    request_id: String,
+    path: String,
+}
+
+/// Private read-only transfer. The connector hashes the exact outgoing bytes and
+/// requires a clean helper exit after the descriptor and name have been rechecked.
+pub fn stream() -> Result<(), Failure> {
+    let (directory, _) = verified(Channel::Stream)?;
+    let clock = confinement::stream(directory.as_raw_fd())?;
+    let request: StreamRequest = input(false)?;
+    request_id(&request.request_id)?;
+    filesystem::stream(
+        &directory,
+        &request.path,
+        &mut std::io::stdout().lock(),
+        &clock,
+    )
+}
+
+/// A write stream has a separate sandbox with an anonymous, create-only publication capability.
+pub fn receive() -> Result<(), Failure> {
+    let (directory, stage) = verified(Channel::Receive)?;
+    let (temporary, source, clock) = confinement::receiver(
+        directory.as_raw_fd(),
+        stage.ok_or(Failure::Denied)?.as_raw_fd(),
+    )?;
+    receive::run(&directory, temporary, &source, &clock)
+}
+
+/// The ordinary file protocol continues to return a single finite JSON response.
+pub fn run() -> Result<(), Failure> {
+    let (directory, stage) = verified(Channel::Operation)?;
     confinement::install(
         directory.as_raw_fd(),
         stage.as_ref().map(AsRawFd::as_raw_fd),
     )?;
-    let mut input: Vec<u8> = Vec::new();
-    let response: Response = match std::io::stdin()
-        .take(if writable { 131073 } else { MAXIMUM_INPUT + 1 })
-        .read_to_end(&mut input)
+    let response = match input(stage.is_some())
+        .and_then(|request| operation(&directory, stage.as_ref(), request))
     {
-        Ok(_)
-            if input.len()
-                <= if writable {
-                    131072
-                } else {
-                    MAXIMUM_INPUT as usize
-                } =>
-        {
-            match serde_json::from_slice::<Request>(&input)
-                .map_err(|_| Failure::Invalid)
-                .and_then(|request: Request| operation(&directory, stage.as_ref(), request))
-            {
-                Ok(result) => Response::Success { ok: true, result },
-                Err(error) => Response::Failure { ok: false, error },
-            }
-        }
-        _ => Response::Failure {
-            ok: false,
-            error: Failure::Invalid,
-        },
+        Ok(result) => Response::Success { ok: true, result },
+        Err(error) => Response::Failure { ok: false, error },
     };
     let output: Vec<u8> = serde_json::to_vec(&response).map_err(|_| Failure::Unavailable)?;
     if output.len() > 65536 {

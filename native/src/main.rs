@@ -33,6 +33,19 @@ fn main() {
         std::process::exit(file_effect::capture());
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // A binary transfer never appends a JSON error to its private stream.
+    type Transfer = fn() -> Result<(), connector_files::Failure>;
+    let transfer: Option<Transfer> = match args.first().map(String::as_str) {
+        Some("--stream-file") => Some(connector_files::stream),
+        Some("--receive-file") => Some(connector_files::receive),
+        _ => None,
+    };
+    if let Some(transfer) = transfer {
+        if args.len() != 1 || transfer().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     let result = if args.is_empty() {
         connector_files::run()
     } else {

@@ -47,8 +47,16 @@ export class JointWorkspaceDelivery implements AsyncDisposable {
     #closed: boolean = false;
     #failed: boolean = false;
     #ready: boolean = false;
+    #activation: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
 
-    /** The caller retains the identity, journal and borrowed policy owners until this loop has joined. */
+    /**
+     * Start publication while the caller retains the identity, journal and policy owners.
+     *
+     * @param identity - Connector identity used to authenticate publications.
+     * @param journal - Durable store for pending publications and accepted receipts.
+     * @param bindings - Retained workspace descriptors to publish for each primary lease.
+     * @param progress - Optional observer of startup and retry progress.
+     */
     public constructor(
         public readonly identity: ConnectorClientIdentity,
         public readonly journal: JointWorkspaceJournal,
@@ -76,6 +84,7 @@ export class JointWorkspaceDelivery implements AsyncDisposable {
             return false;
         }
     }
+    /** Whether publication or its journal has failed. */
     public get failed(): boolean {
         return this.#failed || this.journal.failed;
     }
@@ -87,6 +96,35 @@ export class JointWorkspaceDelivery implements AsyncDisposable {
             throw new Error('Fresh workspace effects require the currently accepted primary lease');
         }
         this.#expected(link);
+    }
+
+    /**
+     * Wait for durable acceptance when a download renewal overlaps workspace publication.
+     *
+     * @param leaseId - Attached lease required by the renewed permit.
+     * @param signal - Cancels the wait if the download ends.
+     * @throws If the lease changes, publication stops or the caller cancels.
+     */
+    public async activated(leaseId: string, signal: AbortSignal): Promise<void> {
+        signal.throwIfAborted();
+        if (!this.#ready && this.#link?.leaseId === leaseId) {
+            const stop: AbortSignal = AbortSignal.any([
+                signal,
+                this.#leaseStop.signal,
+                this.#stop.signal,
+            ]);
+            stop.throwIfAborted();
+            const interrupted: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
+            const cancel: () => void = (): void => interrupted.resolve(undefined);
+            stop.addEventListener('abort', cancel, { once: true });
+            try {
+                await Promise.race([this.#activation.promise, interrupted.promise]);
+                stop.throwIfAborted();
+            } finally {
+                stop.removeEventListener('abort', cancel);
+            }
+        }
+        this.assertLease(leaseId);
     }
 
     /** A renewed lease wakes the same serial writer; it cannot race a previous receipt's durable write. */
@@ -103,6 +141,7 @@ export class JointWorkspaceDelivery implements AsyncDisposable {
         }
         this.#leaseStop.abort();
         this.#leaseStop = new AbortController();
+        this.#activation = Promise.withResolvers<undefined>();
         this.#link = link;
         this.#ready = false;
         this.#notify();
@@ -162,6 +201,7 @@ export class JointWorkspaceDelivery implements AsyncDisposable {
                     this.#expected(link);
                     const wake: Promise<undefined> = this.#wake.promise;
                     this.#ready = true;
+                    this.#activation.resolve(undefined);
                     this.progress?.({ stage: ConnectorStartupStage.Ready });
                     if (this.#link === link && !signal.aborted) {
                         await wake;
@@ -179,6 +219,13 @@ export class JointWorkspaceDelivery implements AsyncDisposable {
         }
     }
 
+    /**
+     * Publish each retained binding under the attached primary lease.
+     *
+     * @remarks
+     * A revision remains pending until the journal verifies the pinned authority proof
+     * and durably records its acceptance.
+     */
     async #publish(link: ExecutionDeliveryLink, signal: AbortSignal): Promise<void> {
         const remaining: Set<bigint> = new Set(
             this.#bindings.map((value: JointWorkspaceDescriptor): bigint => value.binding.revision),
@@ -244,7 +291,6 @@ export class JointWorkspaceDelivery implements AsyncDisposable {
                 await delay(frame.retry.retryAfterMs, undefined, { signal });
                 continue;
             }
-            // The journal verifies the complete pinned authority proof before its durable acceptance.
             await this.journal.accept(expected, publication, frame.receipt, now, this.#stop.signal);
             remaining.delete(binding.binding.revision);
         }

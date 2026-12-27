@@ -10,6 +10,7 @@ import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { ConnectorBuildNotices } from './ConnectorBuildNotices.ts';
 import { ConnectorBuildPaths } from './ConnectorBuildPaths.ts';
+import { shareBundleStrings } from './ConnectorBundleStrings.ts';
 import { ConnectorBundleResolution } from './ConnectorBundleResolution.ts';
 import { ConnectorBuildArtifact } from './ConnectorBuildArtifact.ts';
 import { ConnectorWindowsArtifact } from './ConnectorWindowsArtifact.ts';
@@ -229,7 +230,8 @@ try {
     if (chunk === undefined || chunk.type !== 'chunk' || !chunk.code.startsWith(shebang)) {
         throw new Error('Connector artifact is missing its native Node entry point');
     }
-    const code: string = shebang + licenses.join('\n') + '\n' + chunk.code.slice(shebang.length);
+    const code: string =
+        shebang + licenses.join('\n') + '\n' + shareBundleStrings(chunk.code.slice(shebang.length));
     const artifactBytes: number = Buffer.byteLength(code);
     if (artifactBytes > ConnectorReleaseLimits.applicationBytes) {
         throw new Error(

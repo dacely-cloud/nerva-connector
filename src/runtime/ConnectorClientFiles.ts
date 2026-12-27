@@ -3,6 +3,16 @@
 
 import { ConnectorClock } from '../protocol/ConnectorClock.js';
 import {
+    ConnectorFileDownloadSourceKind,
+    type ConnectorFileDownloadPermit,
+} from 'nerva-connector-protocol/protocol/ConnectorFileDownload.js';
+import type { ConnectorFileDownloads } from './ConnectorFileDownloads.js';
+import type {
+    ConnectorDownloadSink,
+    ConnectorTransferPreparation,
+    ConnectorUploadSource,
+} from './ConnectorDownloadRead.js';
+import {
     SignaturePurpose,
     KeyDerivationPurpose,
 } from 'nerva-connector-protocol/identity/IdentityFormat.js';
@@ -22,6 +32,9 @@ import { ConnectorFileJobsCodec } from 'nerva-connector-protocol/protocol/Connec
 import { ConnectorFilesCodec } from 'nerva-connector-protocol/protocol/ConnectorFilesCodec.js';
 import {
     ConnectorFileFailure,
+    ConnectorFileMode,
+    type ConnectorFileRead,
+    type ConnectorFileReceive,
     type ConnectorFileResponse,
 } from 'nerva-connector-protocol/protocol/ConnectorFiles.js';
 import { ConnectorFileAction } from 'nerva-connector-protocol/protocol/ConnectorFileTypes.js';
@@ -67,10 +80,22 @@ export class ConnectorClientFiles implements AsyncDisposable {
     readonly #authorityKey: string;
     readonly #workspaceSource: ConnectorFileWorkspaceSource;
     readonly #activity: ConnectorActivitySink | null;
+    readonly #stop: AbortController = new AbortController();
+    readonly #transfers: Set<Promise<void>> = new Set();
     #task: Promise<ConnectorFileResponse> | null = null;
     #permit: ConnectorFilePermit | null = null;
     #closed: boolean = false;
     #jointAdmission: ConnectorJointAdmission | null = null;
+    /**
+     * Associate one installation with its verified roots and durable file journal.
+     *
+     * @param identity - Enrolled device that owns the file capability
+     * @param settings - Local policy and journal locations for the installation
+     * @param filesystem - Owner of the pinned helper and root descriptors
+     * @param journal - Original file operations retained across reconnection
+     * @param authorityKey - Pinned public key for backend permits and acknowledgments
+     * @param activity - Local observer of fresh file effects
+     */
     private constructor(
         public readonly identity: ConnectorClientIdentity,
         public readonly settings: ConnectorLocalCapabilitySettings,
@@ -86,7 +111,7 @@ export class ConnectorClientFiles implements AsyncDisposable {
         const requireAvailable: () => void = (): void => this.#requireAvailable();
         const quiescent: () => boolean = (): boolean => {
             this.#requireAvailable();
-            return this.#task === null && this.#permit === null && this.#journal.pending === null;
+            return !this.busy && this.#permit === null && this.#journal.pending === null;
         };
         this.#workspaceSource = Object.freeze({
             get quiescent(): boolean {
@@ -215,7 +240,8 @@ export class ConnectorClientFiles implements AsyncDisposable {
      *
      * @param input - The permit as delivered on `leaseId`
      * @param leaseId - The current connection lease
-     * @param expiresAtMs - When that lease expires
+     * @param expiresAtMs - Lease expiration as Unix time in milliseconds
+     * @param downloads - Primary connection that owns any fresh whole-file preparation
      * @returns The accepted delivery and the original's shared response
      * @throws Error if the permit is not valid for this lease or another original is in progress
      */
@@ -223,6 +249,7 @@ export class ConnectorClientFiles implements AsyncDisposable {
         input: ConnectorFilePermit,
         leaseId: string,
         expiresAtMs: bigint,
+        downloads: ConnectorFileDownloads | null = null,
     ): ConnectorFileDelivery {
         const permit: ConnectorFilePermit = ConnectorFileJobsCodec.permit(
             JSON.parse(ConnectorFileJobsCodec.encode(input)),
@@ -263,7 +290,7 @@ export class ConnectorClientFiles implements AsyncDisposable {
             }
         } else {
             this.#permit = permit;
-            task = this.#run(permit);
+            task = this.#run(permit, downloads);
             this.#task = task;
         }
         return { permit, leaseId, response: task };
@@ -344,11 +371,13 @@ export class ConnectorClientFiles implements AsyncDisposable {
     }
     /** Whether a file operation runs. */
     public get busy(): boolean {
-        return this.#task !== null;
+        return this.#task !== null || this.#transfers.size > 0;
     }
     /** Join the native operation and atomic retained-result write before releasing process/file capabilities. */
     public async [Symbol.asyncDispose](): Promise<void> {
         this.#closed = true;
+        this.#stop.abort();
+        await Promise.allSettled(this.#transfers);
         try {
             await this.#task;
         } catch {
@@ -359,9 +388,12 @@ export class ConnectorClientFiles implements AsyncDisposable {
     }
 
     /** The single in-progress original releases this owner's work slot as soon as it settles. */
-    async #run(permit: ConnectorFilePermit): Promise<ConnectorFileResponse> {
+    async #run(
+        permit: ConnectorFilePermit,
+        downloads: ConnectorFileDownloads | null,
+    ): Promise<ConnectorFileResponse> {
         try {
-            return await this.#perform(permit);
+            return await this.#perform(permit, downloads);
         } finally {
             this.#task = null;
             this.#permit = null;
@@ -369,7 +401,10 @@ export class ConnectorClientFiles implements AsyncDisposable {
     }
 
     /** Only a fresh effect retains this owner's original staging descriptors; recovered history cannot authorize path-based cleanup. */
-    async #perform(permit: ConnectorFilePermit): Promise<ConnectorFileResponse> {
+    async #perform(
+        permit: ConnectorFilePermit,
+        downloads: ConnectorFileDownloads | null,
+    ): Promise<ConnectorFileResponse> {
         const freshJoint: boolean =
             this.#journal.pending === null &&
             permit.authorization.kind === ConnectorAuthorizationKind.Joint;
@@ -388,7 +423,10 @@ export class ConnectorClientFiles implements AsyncDisposable {
             return claim.pending.response;
         }
         let stagingId: string | undefined;
-        if (ConnectorFilesCodec.isMutation(permit.request.action)) {
+        if (
+            permit.request.action !== ConnectorFileAction.Receive &&
+            ConnectorFilesCodec.isMutation(permit.request.action)
+        ) {
             const token: Buffer = this.identity.key.deriveKey(
                 KeyDerivationPurpose.WriteStaging,
                 Buffer.from(JSON.stringify([permit.jobId, permit.dispatchId, permit.requestHash])),
@@ -420,7 +458,7 @@ export class ConnectorClientFiles implements AsyncDisposable {
         }
         const response: ConnectorFileResponse =
             claim.fresh && captured !== null && BigInt(Date.now()) < permit.expiresAtMs
-                ? await this.#dispatch(permit, stagingId, captured)
+                ? await this.#dispatch(permit, stagingId, captured, downloads)
                 : {
                       ok: false,
                       error:
@@ -439,17 +477,23 @@ export class ConnectorClientFiles implements AsyncDisposable {
         permit: ConnectorFilePermit,
         stagingId: string | undefined,
         captured: ConnectorCapturedFileEffect,
+        downloads: ConnectorFileDownloads | null,
     ): Promise<ConnectorFileResponse> {
         const activity: ConnectorActivityHandle | null =
             this.#activity?.begin(ConnectorActivityLane.folder(permit.jobId, permit.request)) ??
             null;
         let succeeded: boolean = false;
         try {
-            const response: ConnectorFileResponse = await this.#filesystem.dispatchBound(
-                ConnectorFileJobsCodec.encode(permit.request),
-                stagingId,
-                captured,
-            );
+            const request: ConnectorFileOperation = permit.request;
+            const response: ConnectorFileResponse =
+                request.action === ConnectorFileAction.Receive ||
+                (request.action === ConnectorFileAction.Read && request.downloadId !== undefined)
+                    ? this.#prepareTransfer(permit, request, captured, downloads)
+                    : await this.#filesystem.dispatchBound(
+                          ConnectorFileJobsCodec.encode(request),
+                          stagingId,
+                          captured,
+                      );
             succeeded = response.ok;
             return response;
         } finally {
@@ -457,11 +501,104 @@ export class ConnectorClientFiles implements AsyncDisposable {
         }
     }
 
-    async #authorizeJoint(permit: ConnectorFilePermit): Promise<void> {
+    /** Retain the verified descriptor and original physical grant, never a caller-selected root. */
+    #prepareTransfer(
+        permit: ConnectorFilePermit,
+        request: ConnectorFileRead | ConnectorFileReceive,
+        captured: ConnectorCapturedFileEffect,
+        downloads: ConnectorFileDownloads | null,
+    ): ConnectorFileResponse {
+        if (request.policySha256 !== captured.policySha256 || request.rootId !== captured.rootId) {
+            return { ok: false, error: ConnectorFileFailure.Changed };
+        }
+        if (
+            request.action === ConnectorFileAction.Receive &&
+            (captured.staging === null ||
+                this.#filesystem.profile.mode !== ConnectorFileMode.ReadWrite)
+        ) {
+            return { ok: false, error: ConnectorFileFailure.Denied };
+        }
+        const downloadId: string | undefined = request.downloadId;
+        if (downloads === null || downloadId === undefined) {
+            return { ok: false, error: ConnectorFileFailure.Unavailable };
+        }
+        try {
+            this.#requireAvailable();
+            const preparation: ConnectorTransferPreparation = {
+                transferId: downloadId,
+                jobId: permit.jobId,
+                expiresAtMs: permit.expiresAtMs,
+                source: {
+                    kind: ConnectorFileDownloadSourceKind.Root,
+                    path: request.path,
+                    rootId: request.rootId,
+                    policySha256: request.policySha256,
+                    authorization: ConnectorAuthorizationCodec.encode(permit.authorization),
+                },
+                signal: this.#stop.signal,
+                joint: permit.authorization.kind === ConnectorAuthorizationKind.Joint,
+                authorize: async (
+                    active: ConnectorFileDownloadPermit,
+                    signal: AbortSignal,
+                ): Promise<void> => {
+                    this.#requireAvailable();
+                    if (permit.authorization.kind === ConnectorAuthorizationKind.Joint) {
+                        await this.#authorizeJoint(permit, active, signal);
+                    }
+                },
+            };
+            if (request.action === ConnectorFileAction.Receive) {
+                downloads.prepare({
+                    ...preparation,
+                    write: request.write,
+                    receive: (source: ConnectorUploadSource, signal: AbortSignal): Promise<void> =>
+                        this.#transfer((): Promise<void> =>
+                            this.#filesystem.receive(request, captured, source, signal),
+                        ),
+                });
+            } else {
+                downloads.prepare({
+                    ...preparation,
+                    stream: (sink: ConnectorDownloadSink, signal: AbortSignal): Promise<void> =>
+                        this.#transfer((): Promise<void> =>
+                            this.#filesystem.stream(request, captured, sink, signal),
+                        ),
+                });
+            }
+            return {
+                ok: true,
+                result: {
+                    action: request.action,
+                    requestId: request.requestId,
+                    downloadId,
+                },
+            };
+        } catch {
+            return { ok: false, error: ConnectorFileFailure.Unavailable };
+        }
+    }
+
+    /** Keep the original root capabilities alive until the running child has exited. */
+    async #transfer(start: () => Promise<void>): Promise<void> {
+        this.#requireAvailable();
+        const task: Promise<void> = start();
+        this.#transfers.add(task);
+        try {
+            await task;
+        } finally {
+            this.#transfers.delete(task);
+        }
+    }
+
+    async #authorizeJoint(
+        permit: ConnectorFilePermit,
+        active?: ConnectorFileDownloadPermit,
+        signal?: AbortSignal,
+    ): Promise<void> {
         if (this.#jointAdmission === null) {
             throw new Error('Fresh joint file admission unavailable');
         }
-        await this.#jointAdmission.file(permit);
+        await this.#jointAdmission.file(permit, active, signal);
     }
 
     #requireAvailable(): void {

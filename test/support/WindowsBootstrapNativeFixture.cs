@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
@@ -41,7 +42,7 @@ public static class WindowsBootstrapNativeFixture
         assertions++;
     }
 
-    public static void Main()
+    public static void Main(string[] args)
     {
         Equal(NexaConnectorStateOwner.ValidateArtifactSize("268435456", 268435456), 268435456L);
         foreach (
@@ -240,12 +241,23 @@ public static class WindowsBootstrapNativeFixture
                 }
             );
         }
-        Dictionary<string, object> config = Config();
+        int maximum = Int32.Parse(args[0], CultureInfo.InvariantCulture);
+        Dictionary<string, object> config = Config(maximum);
         NexaConnectorStateOwner.BootstrapConfig valid =
             NexaConnectorStateOwner.ValidateBootstrapConfig(Json.Serialize(config));
         Equal(valid.Artifacts.Count, 9);
         Equal(valid.Command, "connect");
         Equal(valid.Control, "none");
+        Equal(valid.Artifacts[0].Size, (long)maximum);
+        Equal(valid.Artifacts[0].Maximum, maximum);
+        Reject(
+            delegate
+            {
+                NexaConnectorStateOwner.ValidateBootstrapConfig(
+                    Json.Serialize(Config(maximum + 1))
+                );
+            }
+        );
         foreach (string field in new string[] { "protocol", "architecture", "control" })
         {
             Dictionary<string, object> changed = Config();
@@ -332,7 +344,7 @@ public static class WindowsBootstrapNativeFixture
         }
     }
 
-    private static Dictionary<string, object> Config()
+    private static Dictionary<string, object> Config(int applicationBytes = 512)
     {
         List<object> artifacts = new List<object>();
         foreach (string name in NexaConnectorStateOwner.ReleaseArtifactNames)
@@ -341,7 +353,12 @@ public static class WindowsBootstrapNativeFixture
                 new Dictionary<string, object>
                 {
                     { "name", name },
-                    { "sizeBytes", "512" },
+                    {
+                        "sizeBytes",
+                        name == "nerva-connector.mjs"
+                            ? applicationBytes.ToString(CultureInfo.InvariantCulture)
+                            : "512"
+                    },
                     { "sha256", new string('a', 64) },
                 }
             );

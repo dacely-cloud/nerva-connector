@@ -484,7 +484,7 @@ public static partial class NexaConnectorStateOwner
     private static int BootstrapMaximum(string name)
     {
         return name == "node.exe" ? MaximumArtifactBytes
-            : name == "nerva-connector.mjs" ? 786432
+            : name == "nerva-connector.mjs" ? ConnectorReleaseLimits.ApplicationBytes
             : name.EndsWith(".json", StringComparison.Ordinal) ? 2048
             : name.EndsWith(".exe", StringComparison.Ordinal)
             || name.EndsWith("worker.mjs", StringComparison.Ordinal)

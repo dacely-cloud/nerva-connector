@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
 import { ConnectorFilesCodec } from 'nerva-connector-protocol/protocol/ConnectorFilesCodec.js';
+import type { ConnectorDownloadSink, ConnectorUploadSource } from './ConnectorDownloadRead.js';
 import { ConnectorUploadCodec } from 'nerva-connector-protocol/protocol/ConnectorUploadCodec.js';
 import { ConnectorUploadLimits } from 'nerva-connector-protocol/protocol/ConnectorUpload.js';
 import {
@@ -14,6 +15,8 @@ import {
     ConnectorFileMode,
     type ConnectorFileProfile,
     type ConnectorFileRequest,
+    type ConnectorFileRead,
+    type ConnectorFileReceive,
     type ConnectorFileDescribe,
     type ConnectorFileResponse,
 } from 'nerva-connector-protocol/protocol/ConnectorFiles.js';
@@ -53,6 +56,14 @@ export class ConnectorFilesystem implements AsyncDisposable {
         new Map();
 
     #closed: boolean = false;
+
+    /**
+     * Take ownership of the verified helper and the directories opened for this profile.
+     *
+     * @param profile - File policy published by this Connector.
+     * @param executable - Open handle to the verified helper shared by native operations.
+     * @param roots - Retained directory capabilities indexed by policy root.
+     */
     private constructor(
         public readonly profile: ConnectorFileProfile,
         executable: FileHandle,
@@ -157,6 +168,81 @@ export class ConnectorFilesystem implements AsyncDisposable {
         return await this.#dispatch(json, stagingId, effect);
     }
 
+    /**
+     * Stream the approved file from its original retained directory.
+     *
+     * @param request - Read job prepared for this download.
+     * @param effect - Captured root and policy evidence for the job.
+     * @param sink - Consumer responsible for byte credit and hashing.
+     * @param signal - Cancels a pending or running native read.
+     */
+    public async stream(
+        request: ConnectorFileRead,
+        effect: ConnectorCapturedFileEffect,
+        sink: ConnectorDownloadSink,
+        signal: AbortSignal,
+    ): Promise<void> {
+        const root: ConnectorFileRootCapability = this.#transferRoot(request, effect);
+        await this.#process.stream(
+            root,
+            JSON.stringify({ requestId: request.requestId, path: request.path }),
+            { root: effect.root, staging: null },
+            sink,
+            signal,
+        );
+    }
+
+    /**
+     * Stage the signed bytes under the original writable grant and publish once.
+     *
+     * @param request - Create-only job admitted by the file journal.
+     * @param effect - Original private root and staging identities.
+     * @param source - Ordered source that reauthorizes publication.
+     * @param signal - Ends the waiting or running transfer on withdrawal.
+     */
+    public async receive(
+        request: ConnectorFileReceive,
+        effect: ConnectorCapturedFileEffect,
+        source: ConnectorUploadSource,
+        signal: AbortSignal,
+    ): Promise<void> {
+        const root: ConnectorFileRootCapability = this.#transferRoot(request, effect);
+        if (
+            this.profile.mode !== ConnectorFileMode.ReadWrite ||
+            root.staging === null ||
+            effect.staging === null
+        ) {
+            throw new Error('Original connector write authority unavailable');
+        }
+        await this.#process.receive(
+            root,
+            request,
+            { root: effect.root, staging: effect.staging },
+            source,
+            signal,
+        );
+    }
+
+    #transferRoot(
+        request: ConnectorFileRead | ConnectorFileReceive,
+        effect: ConnectorCapturedFileEffect,
+    ): ConnectorFileRootCapability {
+        const root: ConnectorFileRootCapability | undefined = this.#roots.capabilities.get(
+            request.rootId,
+        );
+        if (
+            this.#closed ||
+            root === undefined ||
+            request.downloadId === undefined ||
+            request.rootId !== effect.rootId ||
+            request.policySha256 !== effect.policySha256 ||
+            request.policySha256 !== this.profile.policySha256
+        ) {
+            throw new Error('Original connector file authority unavailable');
+        }
+        return root;
+    }
+
     /** Single-flight capture is keyed by the owned capability object, never a reused FD number or pathname. */
     public async effectContext(rootId: string): Promise<ConnectorCapturedFileEffect> {
         const root: ConnectorFileRootCapability | undefined = this.#roots.capabilities.get(rootId);
@@ -200,6 +286,12 @@ export class ConnectorFilesystem implements AsyncDisposable {
             }
             const raw: unknown = JSON.parse(json);
             const request: ConnectorFileRequest = ConnectorFilesCodec.request(raw);
+            if (
+                request.action === ConnectorFileAction.Receive ||
+                (request.action === ConnectorFileAction.Read && request.downloadId !== undefined)
+            ) {
+                return { ok: false, error: ConnectorFileFailure.Invalid };
+            }
             if (request.action === ConnectorFileAction.Describe) {
                 return this.#closed
                     ? { ok: false, error: ConnectorFileFailure.Unavailable }

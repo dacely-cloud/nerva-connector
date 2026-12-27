@@ -9,7 +9,7 @@ import type { ConnectorStartupObserver } from '../runtime/ConnectorStartup.js';
 /** Only the connector's small typed transport event surface is exposed to pairing and session owners. */
 interface ConnectorSocketEvents {
     open: [];
-    message: [data: Buffer, binary: boolean];
+    message: [data: Buffer<ArrayBuffer>, binary: boolean];
     error: [error: Error];
     /** The WebSocket close code and reason; 1006 and an empty reason when the connection dropped. */
     close: [code: number, reason: string];
@@ -17,11 +17,15 @@ interface ConnectorSocketEvents {
 
 /** Owned connection policy retains verified private CA support and finite native parser/handshake limits. */
 export interface ConnectorSocketOptions {
+    /** Receives local connection stages and sanitized transport failures. */
     readonly progress?: ConnectorStartupObserver;
+    /** Optional certificate authority bundle scoped to this connection. */
     readonly ca: Buffer | undefined;
+    /** Largest application message in bytes, checked by the parser and sender. */
     readonly maximumPayload: number;
     /** Unsent bytes the socket may hold before another send is refused. */
     readonly backlogBytes: number;
+    /** Time in milliseconds allowed for the secure upgrade. */
     readonly handshakeMs: number;
 }
 
@@ -97,7 +101,7 @@ export class ConnectorSocket extends EventEmitter<ConnectorSocketEvents> {
         });
         candidate.addEventListener('message', (event: MessageEvent): void => {
             const raw: unknown = event.data;
-            let data: Buffer;
+            let data: Buffer<ArrayBuffer>;
             let binary: boolean;
             if (typeof raw === 'string') {
                 data = Buffer.from(raw);
@@ -172,8 +176,12 @@ export class ConnectorSocket extends EventEmitter<ConnectorSocketEvents> {
     public get bufferedAmount(): number {
         return this.#socket.bufferedAmount + this.#dispatcher.bufferedAmount;
     }
-    /** Bounded outbound application frames are encoded by Node's native WebSocket implementation. */
-    public send(value: string): void {
+    /**
+     * Send a text control or a binary file range through the native WebSocket.
+     *
+     * @throws If the connection is closed or the message or backlog exceeds its transport budget.
+     */
+    public send(value: string | Uint8Array<ArrayBuffer>): void {
         if (
             !this.isOpen ||
             Buffer.byteLength(value) > this.#maximumPayload ||
@@ -182,6 +190,16 @@ export class ConnectorSocket extends EventEmitter<ConnectorSocketEvents> {
             throw new Error('Native connector socket send budget exceeded');
         }
         this.#socket.send(value);
+    }
+    /** A producer with receiver credit also waits for local native framing and transport space. */
+    public async writable(signal: AbortSignal): Promise<void> {
+        while (this.isOpen && this.bufferedAmount > this.#backlogBytes) {
+            await this.#dispatcher.drain(signal);
+        }
+        signal.throwIfAborted();
+        if (!this.isOpen) {
+            throw new Error('Connector socket closed');
+        }
     }
     /** The owned dispatcher supplies forceful cancellation absent from the browser-shaped WebSocket API. */
     public terminate(): void {

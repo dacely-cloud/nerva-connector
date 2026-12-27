@@ -52,6 +52,7 @@ export class ConnectorActivityLane {
         [ConnectorFileAction.Stat]: ConnectorActivityLaneOperation.FolderStat,
         [ConnectorFileAction.List]: ConnectorActivityLaneOperation.FolderList,
         [ConnectorFileAction.Write]: ConnectorActivityLaneOperation.FolderWrite,
+        [ConnectorFileAction.Receive]: ConnectorActivityLaneOperation.FolderWrite,
         [ConnectorFileAction.Remove]: ConnectorActivityLaneOperation.FolderRemove,
         [ConnectorFileAction.Mkdir]: ConnectorActivityLaneOperation.FolderCreate,
         [ConnectorFileAction.Chmod]: ConnectorActivityLaneOperation.FolderChmod,
@@ -80,8 +81,9 @@ export class ConnectorActivityLane {
                     request.action === ConnectorFileAction.Rename ? request.destination : '',
                 recursive: request.action === ConnectorFileAction.Remove && request.recursive,
                 create:
-                    request.action === ConnectorFileAction.Write &&
-                    request.mode === ConnectorWriteMode.Create,
+                    request.action === ConnectorFileAction.Receive ||
+                    (request.action === ConnectorFileAction.Write &&
+                        request.mode === ConnectorWriteMode.Create),
             }),
         };
     }

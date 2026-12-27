@@ -3,6 +3,8 @@
 
 import { ConnectorHostLimits } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import { request as httpsRequest } from 'node:https';
+import { once } from 'node:events';
+import { setImmediate as yieldToSocket } from 'node:timers/promises';
 import type { ClientRequest, IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { isIP, type Socket } from 'node:net';
@@ -51,7 +53,15 @@ export class NativeSocketDispatcher {
     /** Exact upgrade headers are retained only for Node's native handshake verification. */
     public rawHeaders: string[] = [];
 
-    /** No TLS process globals or trust pools are changed; enterprise CA bytes belong to this connection alone. */
+    /**
+     * Configure TLS trust and native framing for a single secure upgrade.
+     *
+     * @param endpoint - Device tunnel URL with the secure WebSocket scheme
+     * @param ca - Optional private certificate authority bytes for this connection
+     * @param handshakeMs - Upgrade deadline in milliseconds
+     * @param maximumPayload - Maximum incoming message size in bytes
+     * @param progress - Observer for local connection stages
+     */
     public constructor(
         endpoint: string,
         public readonly ca: Buffer | undefined,
@@ -97,6 +107,17 @@ export class NativeSocketDispatcher {
     /** The owner includes actual socket backlog in its finite send admission. */
     public get bufferedAmount(): number {
         return this.#socket?.writableLength ?? 0;
+    }
+
+    /** Await transport drain, or yield for pending WebSocket framing before checking again. */
+    public async drain(signal: AbortSignal): Promise<void> {
+        signal.throwIfAborted();
+        const socket: Duplex | null = this.#socket;
+        if (socket?.writableNeedDrain) {
+            await once(socket, 'drain', { signal });
+        } else {
+            await yieldToSocket(undefined, { signal });
+        }
     }
 
     /** Native runtime data crosses this typed boundary before any network request is issued. */

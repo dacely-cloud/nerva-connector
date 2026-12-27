@@ -146,19 +146,11 @@ export class HostFilesystem {
             if (mode === ConnectorHostWriteMode.Replace) {
                 await handle.truncate(0);
             }
-            let written: number = 0;
-            while (written < bytes.length) {
-                const result: HostWriteResult = await handle.write(
-                    bytes,
-                    written,
-                    bytes.length - written,
-                    mode === ConnectorHostWriteMode.Append ? null : position + written,
-                );
-                if (result.bytesWritten === 0) {
-                    throw new Error('Host file write made no progress');
-                }
-                written += result.bytesWritten;
-            }
+            const written: number = await this.writeRange(
+                handle,
+                bytes,
+                mode === ConnectorHostWriteMode.Append ? null : position,
+            );
             await handle.sync();
             return BigInt(written);
         } finally {
@@ -166,8 +158,39 @@ export class HostFilesystem {
         }
     }
 
-    /** A hard link atomically publishes a regular file without overwriting an existing destination, then removes its original name. */
-    public static async publish(source: string, destination: string): Promise<void> {
+    /** Drain one borrowed range, including short writes, using the descriptor cursor when position is null. */
+    public static async writeRange(
+        handle: FileHandle,
+        bytes: Uint8Array,
+        position: number | null,
+        signal?: AbortSignal,
+    ): Promise<number> {
+        let written: number = 0;
+        while (written < bytes.length) {
+            signal?.throwIfAborted();
+            const result: HostWriteResult = await handle.write(
+                bytes,
+                written,
+                bytes.length - written,
+                position === null ? null : position + written,
+            );
+            if (result.bytesWritten === 0) {
+                throw new Error('Host file write made no progress');
+            }
+            written += result.bytesWritten;
+        }
+        return written;
+    }
+
+    /**
+     * A hard link publishes a regular file without replacement, then removes its original name.
+     * An optional staged writer verifies its opened data and renewed consent before the link.
+     */
+    public static async publish(
+        source: string,
+        destination: string,
+        beforeLink?: (file: FileHandle) => Promise<void>,
+    ): Promise<void> {
         let published: boolean = false;
         try {
             const named: BigIntStats = await lstat(source, { bigint: true });
@@ -184,6 +207,9 @@ export class HostFilesystem {
                 const opened: BigIntStats = await file.stat({ bigint: true });
                 if (!opened.isFile() || named.dev !== opened.dev || named.ino !== opened.ino) {
                     throw new Error('Host publication source changed before admission');
+                }
+                if (beforeLink !== undefined) {
+                    await beforeLink(file);
                 }
                 try {
                     await link(source, destination);

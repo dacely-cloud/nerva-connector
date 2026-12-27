@@ -4,13 +4,14 @@
 //! Actual file helper capture/effects use private fixed descriptors, never remote path or identity selectors.
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 
 fn pin(source: &impl AsRawFd) -> File {
     // SAFETY: Duplication retains a new owned descriptor above every fixed child bootstrap target.
@@ -123,6 +124,103 @@ fn invoke(mut command: Command, payload: Value) -> Output {
     // A rejected bootstrap may close stdin before the otherwise-valid operation is delivered.
     let _ = child.stdin.take().unwrap().write_all(&input);
     child.wait_with_output().unwrap()
+}
+
+fn stream_command(root: &File) -> Command {
+    let mut child = command(root, None, None);
+    child
+        .arg("--stream-file")
+        .env("NERVA_CONNECTOR_FILE_MODE", "read-only");
+    child
+}
+
+fn stream_size(input: &mut impl Read) -> u64 {
+    let mut version = [0];
+    input.read_exact(&mut version).unwrap();
+    assert_eq!(version, [0x81]);
+    let mut size = [0; size_of::<u64>()];
+    input.read_exact(&mut size).unwrap();
+    u64::from_be_bytes(size)
+}
+
+#[test]
+fn stream_file_preserves_empty_and_binary_files_and_rejects_invalid_authority() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = File::open(directory.path()).unwrap();
+    let file = directory.path().join("input");
+    let request = json!({"requestId":"transfer","path":"input"});
+    let binary: Vec<u8> = (0..=u8::MAX)
+        .cycle()
+        .take(usize::from(u16::MAX) + 1)
+        .collect();
+    for bytes in [&[][..], &binary[..]] {
+        std::fs::write(&file, bytes).unwrap();
+        let output = invoke(stream_command(&root), request.clone());
+        assert!(output.status.success() && output.stderr.is_empty());
+        let mut data = output.stdout.as_slice();
+        assert_eq!(stream_size(&mut data), bytes.len() as u64);
+        assert_eq!(data, bytes);
+    }
+    std::fs::hard_link(&file, directory.path().join("link")).unwrap();
+    std::fs::write(directory.path().join("other"), b"private").unwrap();
+    std::os::unix::fs::symlink("other", directory.path().join("symlink")).unwrap();
+    for payload in [
+        request,
+        json!({"requestId":"transfer","path":"symlink"}),
+        json!({"requestId":"transfer","path":"."}),
+        json!({"requestId":"transfer","path":"../other"}),
+        json!({"requestId":"transfer","path":"other","offset":"0"}),
+        json!({"requestId":"","path":"other"}),
+    ] {
+        let output = invoke(stream_command(&root), payload);
+        assert!(!output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
+    }
+    for (key, value) in [
+        ("NERVA_CONNECTOR_FILE_MODE", "read-write"),
+        ("NERVA_CONNECTOR_FILE_EFFECT", "required"),
+    ] {
+        let mut invalid = stream_command(&root);
+        invalid.env(key, value);
+        let output = invoke(invalid, json!({"requestId":"transfer","path":"other"}));
+        assert!(!output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn stream_file_rechecks_name_after_backpressure_even_when_descriptor_is_stable() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = File::open(directory.path()).unwrap();
+    let parent = directory.path().join("parent");
+    let path = parent.join("input");
+    std::fs::create_dir(&parent).unwrap();
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    // SAFETY: F_GETPIPE_SZ only queries the capacity of this borrowed anonymous pipe.
+    let capacity = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_GETPIPE_SZ) };
+    let size = u64::try_from(capacity).unwrap() + 1;
+    File::create(&path).unwrap().set_len(size).unwrap();
+    let mut child = stream_command(&root)
+        .stdin(Stdio::piped())
+        .stdout(writer)
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"requestId":"transfer","path":"parent/input"}"#)
+        .unwrap();
+    assert_eq!(stream_size(&mut reader), size);
+    // The old file itself was never modified or renamed. Only resolving the
+    // full path again under the pinned root identifies the replacement.
+    std::fs::rename(&parent, directory.path().join("old")).unwrap();
+    std::fs::create_dir(&parent).unwrap();
+    File::create(&path).unwrap().set_len(size).unwrap();
+    assert_eq!(
+        std::io::copy(&mut reader, &mut std::io::sink()).unwrap(),
+        size
+    );
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success() && output.stderr.is_empty());
 }
 
 #[test]
@@ -338,6 +436,136 @@ fn write_request() -> Value {
         "dataBase64": "aGVsbG8=",
         "stagingId": "a".repeat(64)
     })
+}
+
+fn receipt(child: &mut Child, expected: u8) {
+    let mut marker = [0];
+    child
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut marker)
+        .unwrap();
+    assert_eq!(marker, [expected]);
+}
+
+#[test]
+#[ignore = "requires the owned ext4 fixture for actual generation-bearing root and stage checks"]
+fn receive_file_verifies_bytes_authority_and_atomic_publication() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let base = PathBuf::from(std::env::var_os("NERVA_ROOT_IDENTITY_TEST_PARENT").unwrap());
+    let root = tempfile::tempdir_in(&base).unwrap();
+    let stage = tempfile::tempdir_in(&base).unwrap();
+    std::fs::set_permissions(stage.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let directory = File::open(root.path()).unwrap();
+    let staging = File::open(stage.path()).unwrap();
+    let context = serde_json::to_vec(&captured(&directory, Some(&staging))).unwrap();
+    let start = |path: &str, bytes: &[u8]| {
+        let mut child = command(&directory, Some(&staging), Some(context_pipe(&context)))
+            .arg("--receive-file")
+            .env("NERVA_CONNECTOR_FILE_MODE", "read-write")
+            .env("NERVA_CONNECTOR_FILE_EFFECT", "required")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let header = json!({
+            "requestId": "transfer",
+            "path": path,
+            "size": bytes.len().to_string(),
+            "sha256": base16ct::lower::encode_string(&Sha256::digest(bytes))
+        });
+        writeln!(child.stdin.as_mut().unwrap(), "{header}").unwrap();
+        child
+    };
+    let finish = |child: Child, success: bool| {
+        let result = child.wait_with_output().unwrap();
+        assert_eq!(result.status.success(), success);
+        assert!(result.stdout.is_empty() && result.stderr.is_empty());
+        assert_eq!(std::fs::read_dir(stage.path()).unwrap().count(), 0);
+    };
+    let commit = |child: &mut Child| child.stdin.take().unwrap().write_all(&[0x84]).unwrap();
+    let binary: Vec<u8> = (0..=u8::MAX)
+        .cycle()
+        .take(usize::from(u16::MAX) + 1)
+        .collect();
+    for (path, bytes) in [("empty", &[][..]), ("data-字", &binary[..])] {
+        let mut child = start(path, bytes);
+        receipt(&mut child, 0x82);
+        child.stdin.as_mut().unwrap().write_all(bytes).unwrap();
+        receipt(&mut child, 0x83);
+        let target = root.path().join(path);
+        assert!(!target.exists());
+        assert_eq!(std::fs::read_dir(stage.path()).unwrap().count(), 0);
+        commit(&mut child);
+        receipt(&mut child, 0x85);
+        finish(child, true);
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        assert_eq!(
+            target.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let mut repeated = start(path, bytes);
+        receipt(&mut repeated, 0x86);
+        finish(repeated, false);
+    }
+    for bytes in [&b"short"[..], b"changed", b"content", b"content\x84extra"] {
+        let mut child = start("pending", b"content");
+        receipt(&mut child, 0x82);
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        if bytes.starts_with(b"content") {
+            receipt(&mut child, 0x83);
+        }
+        finish(child, false);
+        assert!(!root.path().join("pending").exists());
+    }
+    let mut interrupted = start("pending", &binary);
+    receipt(&mut interrupted, 0x82);
+    interrupted
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(&binary)
+        .unwrap();
+    receipt(&mut interrupted, 0x83);
+    interrupted.kill().unwrap();
+    finish(interrupted, false);
+    assert!(!root.path().join("pending").exists());
+    let folder = root.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let mut raced = start("folder/file", b"");
+    receipt(&mut raced, 0x82);
+    receipt(&mut raced, 0x83);
+    std::fs::write(folder.join("file"), b"untouched").unwrap();
+    commit(&mut raced);
+    receipt(&mut raced, 0x86);
+    finish(raced, false);
+    assert_eq!(std::fs::read(folder.join("file")).unwrap(), b"untouched");
+    let mut moved = start("folder/new", b"");
+    receipt(&mut moved, 0x82);
+    receipt(&mut moved, 0x83);
+    let old = root.path().join("old");
+    std::fs::rename(&folder, &old).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    commit(&mut moved);
+    finish(moved, false);
+    assert!(!old.join("new").exists() && !folder.join("new").exists());
+    symlink(stage.path(), root.path().join("link")).unwrap();
+    for path in ["link/destination", "../outside", ".", "/outside"] {
+        finish(start(path, b""), false);
+    }
+    for (mode, effect) in [
+        ("read-only", Some(context_pipe(&context))),
+        ("read-write", None),
+    ] {
+        let mut invalid = command(&directory, Some(&staging), effect);
+        invalid
+            .arg("--receive-file")
+            .env("NERVA_CONNECTOR_FILE_MODE", mode);
+        if mode == "read-only" {
+            invalid.env("NERVA_CONNECTOR_FILE_EFFECT", "required");
+        }
+        finish(invalid.stdin(Stdio::piped()).spawn().unwrap(), false);
+    }
 }
 
 #[test]

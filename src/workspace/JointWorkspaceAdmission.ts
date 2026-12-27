@@ -4,7 +4,9 @@
 import type { ConnectorJointAdmission } from '../runtime/ConnectorJointAdmission.js';
 import type { ConnectorClientIdentity } from '../runtime/ConnectorClientConfiguration.js';
 import type { ConnectorFilePermit } from 'nerva-connector-protocol/protocol/ConnectorFileJobs.js';
+import type { ConnectorFileDownloadPermit } from 'nerva-connector-protocol/protocol/ConnectorFileDownload.js';
 import { ConnectorFilesCodec } from 'nerva-connector-protocol/protocol/ConnectorFilesCodec.js';
+import { ConnectorFileAction } from 'nerva-connector-protocol/protocol/ConnectorFileTypes.js';
 import { ConnectorFileMode } from 'nerva-connector-protocol/protocol/ConnectorFiles.js';
 import {
     ConnectorAuthorizationKind,
@@ -32,7 +34,15 @@ import { SigningKey } from '../identity/SigningKey.js';
 export class JointWorkspaceAdmission implements ConnectorJointAdmission {
     readonly #bindings: ReadonlyMap<string, JointWorkspaceDescriptor>;
 
-    /** Borrowers must remain live; this guard owns neither their descriptors nor their disposal. */
+    /**
+     * Borrow the installed workspace capabilities for admission checks.
+     *
+     * @param identity - Connector identity that published the workspace.
+     * @param files - Owner of the original file root capabilities.
+     * @param commands - Owner of the original execution grants.
+     * @param delivery - Tracks durable acceptance under the current lease.
+     * @param bindings - Retained associations between file roots and execution grants.
+     */
     public constructor(
         public readonly identity: ConnectorClientIdentity,
         public readonly files: ConnectorFileWorkspaceSource,
@@ -53,14 +63,31 @@ export class JointWorkspaceAdmission implements ConnectorJointAdmission {
         );
     }
 
-    /** A file request cannot use a command alias, another policy or a read-only joint binding for mutation. */
-    public file(permit: ConnectorFilePermit): Promise<void> {
+    /**
+     * Verify a file operation against the accepted binding and its access mode.
+     *
+     * @param permit - Original authorization, file policy and root for the job.
+     * @param download - Current transfer lease for the same job, direction and transfer identifier.
+     */
+    public file(
+        permit: ConnectorFilePermit,
+        download?: ConnectorFileDownloadPermit,
+    ): Promise<void> {
         return Promise.try((): void => {
             const binding: JointWorkspaceBinding = this.#binding(
                 permit.authorization,
-                permit.leaseId,
+                download?.leaseId ?? permit.leaseId,
             );
             if (
+                (download !== undefined &&
+                    ((permit.request.action !== ConnectorFileAction.Read &&
+                        permit.request.action !== ConnectorFileAction.Receive) ||
+                        (permit.request.action === ConnectorFileAction.Receive
+                            ? permit.request.write.size !== download.request.write?.size ||
+                              permit.request.write.sha256 !== download.request.write?.sha256
+                            : download.request.write !== undefined) ||
+                        permit.request.downloadId !== download.transferId ||
+                        permit.jobId !== download.jobId)) ||
                 permit.request.rootId !== binding.fileRootId ||
                 permit.request.policySha256 !== binding.filePolicySha256 ||
                 (ConnectorFilesCodec.isMutation(permit.request.action) &&

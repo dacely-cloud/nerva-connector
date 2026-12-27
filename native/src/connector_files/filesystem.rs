@@ -3,6 +3,7 @@
 use super::{Entry, Failure, FileKind, Metadata};
 use std::ffi::CString;
 use std::fs::File;
+use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::FileExt;
 
@@ -141,6 +142,17 @@ pub(super) fn relative(path: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+/// A new unlinked inode in the captured private staging directory has no name to recover or race.
+pub(super) fn anonymous(stage: i32) -> Result<File, Failure> {
+    open_mode(
+        stage,
+        ".",
+        libc::O_TMPFILE | libc::O_WRONLY | libc::O_NOFOLLOW,
+        NO_XDEV | NO_MAGICLINKS | NO_SYMLINKS | BENEATH,
+        0o600,
+    )
+}
+
 /// Parent descriptors are opened only when an operation actually touches the destination.
 pub(super) fn parent(root: &File, path: &str) -> Result<(File, CString), Failure> {
     relative(path)?;
@@ -200,7 +212,7 @@ pub(super) fn metadata(value: &libc::stat) -> Result<Metadata, Failure> {
     })
 }
 
-/// Metadata-changing operations retain the exact regular object opened beneath the granted root.
+/// Retain the exact regular object opened beneath the granted root for the operation.
 pub(super) fn regular(root: &File, path: &str) -> Result<(File, libc::stat), Failure> {
     let captured = target(root, path, false)?;
     let before = raw(&captured)?;
@@ -217,12 +229,17 @@ pub(super) fn regular(root: &File, path: &str) -> Result<(File, libc::stat), Fai
     Ok((file, before))
 }
 
-fn unchanged(before: &libc::stat, after: &libc::stat) -> Result<(), Failure> {
-    if before.st_dev != after.st_dev
-        || before.st_ino != after.st_ino
-        || before.st_size != after.st_size
-        || before.st_mtime != after.st_mtime
-        || before.st_mtime_nsec != after.st_mtime_nsec
+/// Linking an anonymous inode updates its link count and change time only.
+pub(super) fn same_file_data(before: &libc::stat, after: &libc::stat) -> bool {
+    before.st_dev == after.st_dev
+        && before.st_ino == after.st_ino
+        && before.st_size == after.st_size
+        && before.st_mtime == after.st_mtime
+        && before.st_mtime_nsec == after.st_mtime_nsec
+}
+
+pub(super) fn unchanged(before: &libc::stat, after: &libc::stat) -> Result<(), Failure> {
+    if !same_file_data(before, after)
         || before.st_ctime != after.st_ctime
         || before.st_ctime_nsec != after.st_ctime_nsec
         || before.st_nlink != after.st_nlink
@@ -239,18 +256,7 @@ pub fn read(
     offset: u64,
     limit: u32,
 ) -> Result<(Vec<u8>, Metadata), Failure> {
-    let captured = target(root, path, false)?;
-    let before = raw(&captured)?;
-    if before.st_mode & libc::S_IFMT != libc::S_IFREG {
-        return Err(Failure::Denied);
-    }
-    let file = open(
-        root.as_raw_fd(),
-        &format!("/proc/self/fd/{}", captured.as_raw_fd()),
-        libc::O_RDONLY,
-        0,
-    )?;
-    unchanged(&before, &raw(&file)?)?;
+    let (file, before) = regular(root, path)?;
     let mut output = vec![0u8; limit as usize];
     let count = file
         .read_at(&mut output, offset)
@@ -258,6 +264,45 @@ pub fn read(
     output.truncate(count);
     unchanged(&before, &raw(&file)?)?;
     Ok((output, metadata(&before)?))
+}
+
+/// The high bit distinguishes the frame from JSON and an unframed nonnegative
+/// file size. The low bits encode the local binary protocol version.
+const STREAM_V1: u8 = 0x81;
+
+/// Emit the version, a big-endian u64 size and exactly that many bytes. A blocked
+/// parent pipe stops further reads. Only successful completion attests stability.
+pub(super) fn stream(
+    root: &File,
+    path: &str,
+    output: &mut impl Write,
+    clock: &super::stream_cpu::StreamCpu,
+) -> Result<(), Failure> {
+    let (file, before) = regular(root, path)?;
+    metadata(&before)?;
+    let size = before.st_size as u64;
+    let mut header = [0; 1 + size_of::<u64>()];
+    header[0] = STREAM_V1;
+    header[1..].copy_from_slice(&size.to_be_bytes());
+    output
+        .write_all(&header)
+        .and_then(|()| output.flush())
+        .map_err(|_| Failure::Unavailable)?;
+    let mut bytes = [0u8; super::MAXIMUM_READ as usize];
+    let mut offset = 0;
+    while offset < size {
+        let count = (size - offset).min(bytes.len() as u64) as usize;
+        let chunk = &mut bytes[..count];
+        file.read_exact_at(chunk, offset)
+            .map_err(|_| Failure::Changed)?;
+        unchanged(&before, &raw(&file)?)?;
+        output.write_all(chunk).map_err(|_| Failure::Unavailable)?;
+        clock.renew()?;
+        offset += count as u64;
+    }
+    output.flush().map_err(|_| Failure::Unavailable)?;
+    unchanged(&before, &raw(&target(root, path, false)?)?)?;
+    unchanged(&before, &raw(&file)?)
 }
 
 /// Metadata comes from the opened object rather than a second path lookup.
