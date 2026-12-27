@@ -198,7 +198,11 @@ it.skipIf(helper === undefined || process.platform !== 'linux')(
             expect(result.completion.dispatchId).toBe(original.dispatchId);
             expect(result.completion.requestHash).toBe(original.requestHash);
             const response: ConnectorFileResponse = result.completion.response;
-            if (!response.ok || response.result.action !== ConnectorFileAction.Read) {
+            if (
+                !response.ok ||
+                response.result.action !== ConnectorFileAction.Read ||
+                !('dataBase64' in response.result)
+            ) {
                 throw new Error('Successful read result required');
             }
             expect(Buffer.from(response.result.dataBase64, 'base64').toString()).toBe(contents);

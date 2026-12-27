@@ -393,6 +393,7 @@ it.skipIf(helper === undefined)(
         expect(
             read.ok &&
                 read.result.action === ConnectorFileAction.Read &&
+                'dataBase64' in read.result &&
                 Buffer.from(read.result.dataBase64, 'base64'),
         ).toEqual(Buffer.from([0, 1, 2, 255]));
         const exact: ConnectorFileResponse = await fixture.call(
@@ -402,7 +403,10 @@ it.skipIf(helper === undefined)(
             { offset: '9007199254740993', limit: 1 },
         );
         expect(
-            exact.ok && exact.result.action === ConnectorFileAction.Read && exact.result.offset,
+            exact.ok &&
+                exact.result.action === ConnectorFileAction.Read &&
+                'dataBase64' in exact.result &&
+                exact.result.offset,
         ).toBe(9007199254740993n);
         const names: string[] = [];
         let cursor: string = '0';
@@ -552,6 +556,7 @@ it.skipIf(helper === undefined)(
         expect(
             response.ok &&
                 response.result.action === ConnectorFileAction.Read &&
+                'dataBase64' in response.result &&
                 Buffer.from(response.result.dataBase64, 'base64').toString(),
         ).toBe('original');
         const results: readonly ConnectorFileResponse[] = await Promise.all(

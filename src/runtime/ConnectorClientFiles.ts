@@ -565,13 +565,13 @@ export class ConnectorClientFiles implements AsyncDisposable {
                         ),
                 });
             }
+            const requestId: string = request.requestId;
             return {
                 ok: true,
-                result: {
-                    action: request.action,
-                    requestId: request.requestId,
-                    downloadId,
-                },
+                result:
+                    request.action === ConnectorFileAction.Receive
+                        ? { action: ConnectorFileAction.Receive, requestId, downloadId }
+                        : { action: ConnectorFileAction.Read, requestId, downloadId },
             };
         } catch {
             return { ok: false, error: ConnectorFileFailure.Unavailable };

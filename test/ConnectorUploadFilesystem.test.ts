@@ -178,7 +178,11 @@ it.skipIf(helper === undefined)(
                     'result',
                     { offset: offset.toString(), limit: ConnectorFileLimits.readBytes },
                 );
-                if (!response.ok || response.result.action !== ConnectorFileAction.Read) {
+                if (
+                    !response.ok ||
+                    response.result.action !== ConnectorFileAction.Read ||
+                    !('dataBase64' in response.result)
+                ) {
                     throw new Error('The published file could not be read back');
                 }
                 const part: Buffer = Buffer.from(response.result.dataBase64, 'base64');

@@ -90,7 +90,8 @@ export class ConnectorFileStageInspector {
                 signal.aborted ||
                 output === null ||
                 !output.ok ||
-                output.result.action !== ConnectorFileAction.Read
+                output.result.action !== ConnectorFileAction.Read ||
+                !('dataBase64' in output.result)
             ) {
                 return ConnectorFileStageQuiescence.Unknown;
             }
