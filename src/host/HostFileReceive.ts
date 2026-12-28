@@ -5,7 +5,10 @@ import { randomUUID } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
 import { lstat, open, unlink, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import type { ConnectorFileTransferWrite } from 'nerva-connector-protocol/protocol/ConnectorFileDownload.js';
+import {
+    ConnectorFileDownloadFailure,
+    type ConnectorFileTransferWrite,
+} from 'nerva-connector-protocol/protocol/ConnectorFileDownload.js';
 import { ConnectorHostErrorCode } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import {
     ConnectorUploadConflict,
@@ -14,10 +17,16 @@ import {
 import { HostFileDigest } from './HostFileDigest.js';
 import { HostFileIdentity } from './HostFileIdentity.js';
 import { HostFileSnapshotCodec } from './HostFileSnapshotCodec.js';
-import { HostFilesystem } from './HostFilesystem.js';
+import { HostFilesystem, HostPublication } from './HostFilesystem.js';
 import { HostOperationError } from './HostOperationError.js';
-import type { HostFileSnapshot } from './HostWorkspaceTypes.js';
+import type { HostFileDigestResult, HostFileSnapshot } from './HostWorkspaceTypes.js';
 import { HostWorkspaceValidation } from './HostWorkspaceValidation.js';
+
+/** The generation a replacement was approved against, with the permissions its successor keeps. */
+interface HostPresentFile {
+    readonly snapshot: HostFileSnapshot;
+    readonly mode: number;
+}
 
 /** A single approved host destination. No file or directory handle lives across the offer. */
 export class HostFileReceive {
@@ -71,13 +80,12 @@ export class HostFileReceive {
                     ? '/proc/self/fd/' + handle.fd.toString()
                     : directory;
             const destination: string = join(base, basename(this.path));
-            if ((await this.#entry(destination)) !== null) {
-                throw new ConnectorUploadConflict();
-            }
+            const present: HostPresentFile | null = await this.#present(destination, signal);
             signal.throwIfAborted();
             await this.#stage(
                 join(base, '.nerva-connector-' + randomUUID()),
                 destination,
+                present,
                 source,
                 signal,
             );
@@ -90,6 +98,7 @@ export class HostFileReceive {
     async #stage(
         path: string,
         destination: string,
+        present: HostPresentFile | null,
         source: ConnectorUploadSource,
         signal: AbortSignal,
     ): Promise<void> {
@@ -103,6 +112,9 @@ export class HostFileReceive {
                 await HostFilesystem.writeRange(output, bytes, null, signal);
             }
             signal.throwIfAborted();
+            if (present !== null && process.platform !== 'win32') {
+                await output.chmod(present.mode);
+            }
             const info: BigIntStats = await output.stat({ bigint: true });
             if (info.nlink !== 1n) {
                 throw new Error('The private host staging file was linked or removed');
@@ -115,6 +127,7 @@ export class HostFileReceive {
             await HostFilesystem.publish(
                 path,
                 destination,
+                present === null ? HostPublication.Create : HostPublication.Replace,
                 async (file: FileHandle): Promise<void> => {
                     const checks: readonly Promise<void>[] = [
                         output.sync(),
@@ -131,6 +144,9 @@ export class HostFileReceive {
                     this.#check(await HostFileDigest.named(dirname(this.path)));
                     HostFileSnapshotCodec.assert(await lstat(path, { bigint: true }), snapshot);
                     signal.throwIfAborted();
+                    if (present !== null) {
+                        await this.#unchanged(destination, present.snapshot);
+                    }
                     linking = true;
                 },
             );
@@ -142,7 +158,7 @@ export class HostFileReceive {
                 cause.definitive &&
                 cause.code === ConnectorHostErrorCode.AlreadyExists
             ) {
-                throw new ConnectorUploadConflict();
+                throw new ConnectorUploadConflict(ConnectorFileDownloadFailure.Exists);
             }
             throw cause;
         } finally {
@@ -161,6 +177,51 @@ export class HostFileReceive {
             } finally {
                 await output.close();
             }
+        }
+    }
+
+    /**
+     * Compare the destination with the state the sender approved, before any byte is requested.
+     *
+     * @returns The generation to replace, or null for a new file
+     */
+    async #present(destination: string, signal: AbortSignal): Promise<HostPresentFile | null> {
+        const entry: BigIntStats | null = await this.#entry(destination);
+        if (this.write.replaces === undefined) {
+            if (entry !== null) {
+                throw new ConnectorUploadConflict(ConnectorFileDownloadFailure.Exists);
+            }
+            return null;
+        }
+        if (!entry?.isFile()) {
+            throw new ConnectorUploadConflict(ConnectorFileDownloadFailure.Changed);
+        }
+        const snapshot: HostFileSnapshot = {
+            identity: HostFileIdentity.from(entry),
+            modifiedAtNs: entry.mtimeNs,
+            size: entry.size,
+        };
+        const { digest }: HostFileDigestResult = await HostFileDigest.read(
+            destination,
+            snapshot,
+            signal,
+        );
+        if (digest !== this.write.replaces) {
+            throw new ConnectorUploadConflict(ConnectorFileDownloadFailure.Changed);
+        }
+        return { snapshot, mode: Number(entry.mode & 0o7777n) };
+    }
+
+    /** The rename follows at once. A name that moved on since its digest is never replaced. */
+    async #unchanged(destination: string, snapshot: HostFileSnapshot): Promise<void> {
+        const entry: BigIntStats | null = await this.#entry(destination);
+        if (
+            !entry?.isFile() ||
+            HostFileIdentity.from(entry) !== snapshot.identity ||
+            entry.mtimeNs !== snapshot.modifiedAtNs ||
+            entry.size !== snapshot.size
+        ) {
+            throw new ConnectorUploadConflict(ConnectorFileDownloadFailure.Changed);
         }
     }
 

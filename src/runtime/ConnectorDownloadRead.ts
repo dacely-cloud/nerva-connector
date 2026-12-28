@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import type {
+    ConnectorFileDownloadFailure,
     ConnectorFileDownloadPermit,
     ConnectorFileDownloadSource,
     ConnectorFileTransferWrite,
@@ -51,7 +52,7 @@ export interface ConnectorUploadSource {
     readonly commit: () => Promise<void>;
 }
 
-/** A signed create-only job binds a native writer to an exact size and digest. */
+/** A signed write job binds a native writer to an exact size and digest. */
 export interface ConnectorUploadWrite extends ConnectorTransferPreparation {
     /** Original byte count and digest from the file write job. */
     readonly write: ConnectorFileTransferWrite;
@@ -62,5 +63,14 @@ export interface ConnectorUploadWrite extends ConnectorTransferPreparation {
 /** Only the direction admitted by the local journal may consume a transfer offer. */
 export type ConnectorFileTransfer = ConnectorDownloadRead | ConnectorUploadWrite;
 
-/** The destination already exists and the writer can prove it did not publish the new file. */
-export class ConnectorUploadConflict extends Error {}
+/** The destination is not in the expected state and the writer can prove it did not publish the new file. */
+export class ConnectorUploadConflict extends Error {
+    /**
+     * State what the writer found at the destination.
+     *
+     * @param reason - A taken name for a new file, or other contents where a file was to be replaced
+     */
+    public constructor(public readonly reason: ConnectorFileDownloadFailure) {
+        super('Connector file destination ' + reason);
+    }
+}

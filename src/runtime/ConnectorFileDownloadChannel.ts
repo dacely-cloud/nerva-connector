@@ -4,7 +4,6 @@
 import { createHash, type Hash } from 'node:crypto';
 import type { PurposeSigner } from 'nerva-connector-protocol/identity/PurposeSignature.js';
 import {
-    ConnectorFileDownloadFailure,
     ConnectorFileDownloadKind,
     type ConnectorFileDownloadControl,
     type ConnectorFileDownloadDeviceFrame,
@@ -139,15 +138,16 @@ export class ConnectorFileDownloadChannel {
                 terminal = await this.#stream(socket);
             } catch (error: unknown) {
                 this.#active();
-                const conflict: boolean = error instanceof ConnectorUploadConflict;
-                if (this.#publishing && !conflict) {
+                const conflict: ConnectorUploadConflict | null =
+                    error instanceof ConnectorUploadConflict ? error : null;
+                if (this.#publishing && conflict === null) {
                     throw error;
                 }
                 await this.#writable(socket);
                 terminal = ConnectorFileDownloadProof.signFailed(this.#signer, {
                     ...this.#identity,
                     kind: ConnectorFileDownloadKind.Failed,
-                    ...(conflict ? { reason: ConnectorFileDownloadFailure.Exists } : {}),
+                    ...(conflict === null ? {} : { reason: conflict.reason }),
                 });
             }
             socket.send(ConnectorFileDownloadCodec.encode(terminal));

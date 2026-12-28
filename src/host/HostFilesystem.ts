@@ -36,6 +36,15 @@ interface HostWriteResult {
     readonly bytesWritten: number;
 }
 
+/** Whether a staged file takes a free name or the place of the file the writer has checked. */
+export const HostPublication = {
+    Create: 'create',
+    Replace: 'replace',
+} as const;
+
+/** The two publications of a staged file. */
+export type HostPublication = (typeof HostPublication)[keyof typeof HostPublication];
+
 /** Portable host file operations use the user's existing OS permissions, without confined-root guarantees. */
 export class HostFilesystem {
     /** Regular-file reads are bounded and preserve exact metadata; special files cannot block this operation. */
@@ -183,12 +192,14 @@ export class HostFilesystem {
     }
 
     /**
-     * A hard link publishes a regular file without replacement, then removes its original name.
-     * An optional staged writer verifies its opened data and renewed consent before the link.
+     * A new file is published by a hard link, which never replaces, and its original name is then
+     * removed. A replacement is one atomic rename, so readers see the old or the new file whole.
+     * An optional staged writer verifies its opened data and renewed consent before either.
      */
     public static async publish(
         source: string,
         destination: string,
+        publication: HostPublication = HostPublication.Create,
         beforeLink?: (file: FileHandle) => Promise<void>,
     ): Promise<void> {
         let published: boolean = false;
@@ -210,6 +221,15 @@ export class HostFilesystem {
                 }
                 if (beforeLink !== undefined) {
                     await beforeLink(file);
+                }
+                if (publication === HostPublication.Replace) {
+                    await rename(source, destination);
+                    published = true;
+                    const placed: BigIntStats = await lstat(destination, { bigint: true });
+                    if (placed.dev !== opened.dev || placed.ino !== opened.ino) {
+                        throw new Error('Host replacement identity changed');
+                    }
+                    return;
                 }
                 try {
                     await link(source, destination);

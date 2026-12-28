@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import type { Writable } from 'node:stream';
+import { ConnectorFileDownloadFailure } from 'nerva-connector-protocol/protocol/ConnectorFileDownload.js';
 import { ConnectorUploadConflict, type ConnectorUploadSource } from './ConnectorDownloadRead.js';
 
 /** Private binary acknowledgments shared only with the confined receive-file helper. */
@@ -51,7 +52,7 @@ export class ConnectorFilesystemReceiver {
                     marker === NativeReceipt.Conflict &&
                     (expected === NativeReceipt.Ready || expected === NativeReceipt.Published)
                 ) {
-                    throw new ConnectorUploadConflict();
+                    throw new ConnectorUploadConflict(ConnectorFileDownloadFailure.Exists);
                 }
                 if (marker !== expected) {
                     throw new Error('Unexpected native write response');

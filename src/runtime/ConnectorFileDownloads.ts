@@ -108,6 +108,7 @@ export class ConnectorFileDownloads implements AsyncDisposable {
             transfer.jobId !== permit.jobId ||
             transfer.write?.size !== permit.request.write?.size ||
             transfer.write?.sha256 !== permit.request.write?.sha256 ||
+            transfer.write?.replaces !== permit.request.write?.replaces ||
             ConnectorFileDownloadProof.requestHash({
                 ...permit.request,
                 source: transfer.source,

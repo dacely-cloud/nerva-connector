@@ -872,9 +872,13 @@ export class ConnectorClientHost implements AsyncDisposable {
             destinationPath: null,
             processId: null,
         };
-        await this.#authorize(access);
         const grantId: string = permit.request.grantId;
         const grantRevision: bigint = permit.request.grantRevision;
+        const tools: readonly ConnectorHostTool[] =
+            args.write?.replaces === undefined ? [tool] : [tool, ConnectorHostTool.FileRename];
+        await this.#consent({ grantId, grantRevision, expiresAtMs: permit.expiresAtMs, tools }, [
+            access,
+        ]);
         const prepare = (snapshot?: HostFileSnapshot): ConnectorTransferPreparation => ({
             transferId: args.downloadId,
             jobId: permit.jobId,
@@ -888,7 +892,7 @@ export class ConnectorClientHost implements AsyncDisposable {
             signal: this.#stop.signal,
             authorize: (active: ConnectorFileDownloadPermit): Promise<void> =>
                 this.#consent(
-                    { grantId, grantRevision, expiresAtMs: active.expiresAtMs, tools: [tool] },
+                    { grantId, grantRevision, expiresAtMs: active.expiresAtMs, tools },
                     [access],
                     snapshot,
                 ),

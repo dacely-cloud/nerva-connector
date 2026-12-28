@@ -6,6 +6,7 @@ import type { BigIntStats, PathLike } from 'node:fs';
 import { writeFile, readFile, readdir, stat, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { ConnectorFileDownloadFailure } from 'nerva-connector-protocol/protocol/ConnectorFileDownload.js';
 import { ConnectorHostErrorCode } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
 import { HostFileReceive } from '../src/host/HostFileReceive.js';
 import { ConnectorUploadConflict } from '../src/runtime/ConnectorDownloadRead.js';
@@ -147,4 +148,43 @@ it('host upload verifies staged bytes and never replaces a name created at commi
     await expect(receive(false)).rejects.toBeInstanceOf(ConnectorUploadConflict);
     expect(await readdir(fixture.directory)).toEqual(['result']);
     expect(await readFile(destination, 'utf8')).toBe('other writer');
+});
+
+it('a replacement needs the approved contents, swaps the whole file and keeps its permissions', async (): Promise<void> => {
+    await using fixture: HostWorkspaceFixture = await HostWorkspaceFixture.create();
+    const destination: string = join(fixture.directory, 'saved');
+    const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
+    const save = async (from: string, to: string, during?: string): Promise<void> => {
+        const target: HostFileReceive = await HostFileReceive.prepare(destination, {
+            size: to.length.toString(),
+            sha256: digest(to),
+            replaces: digest(from),
+        });
+        await target.receive(
+            {
+                open: (): Promise<void> => Promise.resolve(),
+                chunks: (async function* (): AsyncGenerator<Buffer<ArrayBuffer>, void> {
+                    yield Buffer.from(to);
+                    expect(await readFile(destination, 'utf8')).toBe(from);
+                    if (during !== undefined) {
+                        await writeFile(destination, during);
+                    }
+                })(),
+                commit: (): Promise<void> => Promise.resolve(),
+            },
+            new AbortController().signal,
+        );
+    };
+    const changed: object = { reason: ConnectorFileDownloadFailure.Changed };
+    await expect(save('missing', 'new')).rejects.toMatchObject(changed);
+    await writeFile(destination, 'first', { mode: 0o640 });
+    await save('first', 'second');
+    expect(await readFile(destination, 'utf8')).toBe('second');
+    if (process.platform !== 'win32') {
+        expect((await stat(destination)).mode & 0o777).toBe(0o640);
+    }
+    await expect(save('first', 'third')).rejects.toMatchObject(changed);
+    await expect(save('second', 'third', 'edited here')).rejects.toMatchObject(changed);
+    expect(await readFile(destination, 'utf8')).toBe('edited here');
+    expect(await readdir(fixture.directory)).toEqual(['saved']);
 });
