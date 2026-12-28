@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import { createHash } from 'node:crypto';
-import type { BigIntStats, PathLike } from 'node:fs';
-import { writeFile, readFile, readdir, stat, symlink } from 'node:fs/promises';
+import type { BigIntStats, PathLike, Stats } from 'node:fs';
+import { chmod, chown, writeFile, readFile, readdir, stat, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { ConnectorFileDownloadFailure } from 'nerva-connector-protocol/protocol/ConnectorFileDownload.js';
@@ -182,6 +182,14 @@ it('a replacement needs the approved contents, swaps the whole file and keeps it
     expect(await readFile(destination, 'utf8')).toBe('second');
     if (process.platform !== 'win32') {
         expect((await stat(destination)).mode & 0o777).toBe(0o640);
+    }
+    if (process.getuid?.() === 0) {
+        await chown(destination, 65534, 65534);
+        await chmod(destination, 0o6755);
+        await save('second', 'first');
+        const { uid, gid, mode }: Stats = await stat(destination);
+        expect([uid, gid, mode & 0o7777]).toEqual([65534, 65534, 0o6755]);
+        await save('first', 'second');
     }
     await expect(save('first', 'third')).rejects.toMatchObject(changed);
     await expect(save('second', 'third', 'edited here')).rejects.toMatchObject(changed);

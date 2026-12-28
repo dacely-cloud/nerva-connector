@@ -22,14 +22,19 @@ import { HostOperationError } from './HostOperationError.js';
 import type { HostFileDigestResult, HostFileSnapshot } from './HostWorkspaceTypes.js';
 import { HostWorkspaceValidation } from './HostWorkspaceValidation.js';
 
-/** The generation a replacement was approved against, with the permissions its successor keeps. */
+/** The generation a replacement was approved against, with the owner and permissions its successor keeps. */
 interface HostPresentFile {
     readonly snapshot: HostFileSnapshot;
     readonly mode: number;
+    readonly uid: bigint;
+    readonly gid: bigint;
 }
 
 /** A single approved host destination. No file or directory handle lives across the offer. */
 export class HostFileReceive {
+    /** The bits that run a program with the rights of the file's owner or group. */
+    static readonly #identityBits: number = 0o6000;
+
     private constructor(
         private readonly path: string,
         private readonly parent: BigIntStats,
@@ -113,7 +118,7 @@ export class HostFileReceive {
             }
             signal.throwIfAborted();
             if (present !== null && process.platform !== 'win32') {
-                await output.chmod(present.mode);
+                await HostFileReceive.#keepAccess(output, present);
             }
             const info: BigIntStats = await output.stat({ bigint: true });
             if (info.nlink !== 1n) {
@@ -209,7 +214,50 @@ export class HostFileReceive {
         if (digest !== this.write.replaces) {
             throw new ConnectorUploadConflict(ConnectorFileDownloadFailure.Changed);
         }
-        return { snapshot, mode: Number(entry.mode & 0o7777n) };
+        return {
+            snapshot,
+            mode: Number(entry.mode & 0o7777n),
+            uid: entry.uid,
+            gid: entry.gid,
+        };
+    }
+
+    /**
+     * Give the staged file the owner, group and permissions of the file it replaces.
+     *
+     * @remarks
+     * The owner comes first because changing it clears the set-user-ID and set-group-ID bits. An
+     * account that may not give files away keeps the owner it has. The new file then loses both
+     * bits, so a program never starts running with the rights of somebody else.
+     */
+    static async #keepAccess(output: FileHandle, present: HostPresentFile): Promise<void> {
+        let staged: BigIntStats = await output.stat({ bigint: true });
+        if (staged.uid !== present.uid || staged.gid !== present.gid) {
+            if (!(await this.#give(output, present.uid, present.gid))) {
+                await this.#give(output, staged.uid, present.gid);
+            }
+            staged = await output.stat({ bigint: true });
+        }
+        const kept: boolean = staged.uid === present.uid && staged.gid === present.gid;
+        await output.chmod(kept ? present.mode : present.mode & ~this.#identityBits);
+    }
+
+    /** @returns False when this account may not set that owner or group */
+    static async #give(output: FileHandle, uid: bigint, gid: bigint): Promise<boolean> {
+        try {
+            await output.chown(Number(uid), Number(gid));
+            return true;
+        } catch (cause: unknown) {
+            const code: ConnectorHostErrorCode = HostOperationError.code(cause);
+            if (
+                code !== ConnectorHostErrorCode.PermissionDenied &&
+                code !== ConnectorHostErrorCode.Unsupported &&
+                code !== ConnectorHostErrorCode.InvalidRequest
+            ) {
+                throw cause;
+            }
+            return false;
+        }
     }
 
     /** The rename follows at once. A name that moved on since its digest is never replaced. */

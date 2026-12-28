@@ -6,6 +6,7 @@ import { ConnectorFileDownloadCodec } from 'nerva-connector-protocol/protocol/Co
 import {
     ConnectorFileDownloadSourceKind,
     type ConnectorFileDownloadHostArguments,
+    type ConnectorFileDownloadHostRefused,
     type ConnectorFileDownloadPermit,
 } from 'nerva-connector-protocol/protocol/ConnectorFileDownload.js';
 import type { ConnectorFileDownloads } from './ConnectorFileDownloads.js';
@@ -837,7 +838,8 @@ export class ConnectorClientHost implements AsyncDisposable {
     /**
      * Prepare one file, or every file of a batch that passes its own checks.
      *
-     * @throws When the arguments are invalid, or no file could be prepared: the first one's reason
+     * @returns The answer of the operation. A batch names each refused file with its own reason.
+     * @throws When the arguments are invalid, or the only file could not be prepared
      */
     async #prepareTransfers(
         permit: ConnectorHostPermit,
@@ -871,17 +873,32 @@ export class ConnectorClientHost implements AsyncDisposable {
                 this.#prepareTransfer(permit, file, directory, downloads),
             ),
         );
+        if (!many) {
+            const [only]: readonly PromiseSettledResult<string>[] = settled;
+            if (only?.status !== 'fulfilled') {
+                throw only?.reason ?? new Error('Missing file transfer preparation');
+            }
+            return JSON.stringify({ downloadId: only.value });
+        }
         const downloadIds: string[] = [];
-        for (const result of settled) {
-            if (result.status === 'fulfilled') {
+        const refused: ConnectorFileDownloadHostRefused[] = [];
+        for (const [index, { downloadId }] of files.entries()) {
+            const result: PromiseSettledResult<string> | undefined = settled[index];
+            if (result?.status === 'fulfilled') {
                 downloadIds.push(result.value);
+            } else {
+                const errorCode: ConnectorHostErrorCode = HostOperationError.code(result?.reason);
+                refused.push({ downloadId, errorCode });
+                this.log?.record('host-operation-failed', {
+                    tool: permit.request.toolName,
+                    jobId: permit.jobId,
+                    outcome: ConnectorHostOutcome.Failed,
+                    code: errorCode,
+                    ...ConnectorConnectionLog.failure(result?.reason),
+                });
             }
         }
-        const [first]: readonly PromiseSettledResult<string>[] = settled;
-        if (downloadIds.length === 0 && first?.status === 'rejected') {
-            throw first.reason;
-        }
-        return JSON.stringify(many ? { downloadIds } : { downloadId: downloadIds[0] });
+        return JSON.stringify({ downloadIds, refused });
     }
 
     /** Capture the approved read generation or write parent and retain the original grant claims. */
