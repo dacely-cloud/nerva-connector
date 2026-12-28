@@ -771,6 +771,7 @@ export class ConnectorClientConnection {
                         : []),
                     ...(enabled
                         ? [
+                              ConnectorHostCapability.FileBatch,
                               ConnectorHostCapability.FileReplace,
                               ConnectorHostCapability.ProcessOutputWait,
                               ConnectorHostCapability.ProcessOutputWide,

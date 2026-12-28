@@ -49,6 +49,19 @@ export class ConnectorActivityArguments {
         return typeof value === 'string' ? value : '';
     }
 
+    /** The paths named by a file transfer: of its `files`, or its own one. */
+    public paths(): readonly string[] {
+        const files: unknown = this.#field('files');
+        if (!Array.isArray(files)) {
+            return [this.text('path')];
+        }
+        return files.map((file: unknown): string => {
+            const path: unknown =
+                typeof file === 'object' && file !== null ? Reflect.get(file, 'path') : null;
+            return typeof path === 'string' ? path : '';
+        });
+    }
+
     /**
      * The string items of an array field.
      *

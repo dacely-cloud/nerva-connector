@@ -60,10 +60,11 @@ export class ConnectorActivityDescription {
         [ConnectorHostTool.FileRead]: (
             args: ConnectorActivityArguments,
         ): ConnectorActivityDescribed =>
-            ConnectorActivityDescription.#entry(
+            ConnectorActivityDescription.#files(
                 ConnectorActivityKind.ReadFile,
                 'Reading a file',
-                args.text('path'),
+                'Reading',
+                args.paths(),
             ),
         [ConnectorHostTool.FileDigest]: (
             args: ConnectorActivityArguments,
@@ -92,10 +93,11 @@ export class ConnectorActivityDescription {
         [ConnectorHostTool.FileWrite]: (
             args: ConnectorActivityArguments,
         ): ConnectorActivityDescribed =>
-            ConnectorActivityDescription.#entry(
+            ConnectorActivityDescription.#files(
                 ConnectorActivityKind.ChangeFile,
                 ConnectorActivityDescription.#writeTitle(args.text('mode')),
-                args.text('path'),
+                'Writing',
+                args.paths(),
             ),
         [ConnectorHostTool.FilePublish]: (
             args: ConnectorActivityArguments,
@@ -500,6 +502,19 @@ export class ConnectorActivityDescription {
         subject: string,
     ): ConnectorActivityDescribed {
         return { kind, title, subject: ConnectorActivityDescription.sanitize(subject) };
+    }
+
+    /** Names a single file, or the first of several with their number. */
+    static #files(
+        kind: ConnectorActivityKind,
+        single: string,
+        verb: string,
+        paths: readonly string[],
+    ): ConnectorActivityDescribed {
+        const [first = '']: readonly string[] = paths;
+        return paths.length > 1
+            ? this.#entry(kind, `${verb} ${paths.length} files`, first)
+            : this.#entry(kind, single, first);
     }
 
     static #writeTitle(mode: string): string {

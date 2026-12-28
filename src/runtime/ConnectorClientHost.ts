@@ -671,8 +671,9 @@ export class ConnectorClientHost implements AsyncDisposable {
                 (permit.request.toolName === ConnectorHostTool.FileRead ||
                     permit.request.toolName === ConnectorHostTool.FileWrite) &&
                 (Object.hasOwn(argumentsValue, 'downloadId') ||
-                    Object.hasOwn(argumentsValue, 'write'))
-                    ? await this.#prepareTransfer(permit, argumentsValue, downloads)
+                    Object.hasOwn(argumentsValue, 'write') ||
+                    Object.hasOwn(argumentsValue, 'files'))
+                    ? await this.#prepareTransfers(permit, argumentsValue, downloads)
                     : permit.request.toolName === ConnectorHostTool.ComputerInfo &&
                         ConnectorHostLogs.requested(argumentsValue) &&
                         this.#diagnostics !== null &&
@@ -833,8 +834,12 @@ export class ConnectorClientHost implements AsyncDisposable {
             );
         }
     }
-    /** Capture the approved read generation or write parent and retain the original grant claims. */
-    async #prepareTransfer(
+    /**
+     * Prepare one file, or every file of a batch that passes its own checks.
+     *
+     * @throws When the arguments are invalid, or no file could be prepared: the first one's reason
+     */
+    async #prepareTransfers(
         permit: ConnectorHostPermit,
         raw: HostJsonObject,
         downloads: ConnectorFileDownloads | null,
@@ -846,9 +851,12 @@ export class ConnectorClientHost implements AsyncDisposable {
                 true,
             );
         }
-        let args: ConnectorFileDownloadHostArguments;
+        const many: boolean = Object.hasOwn(raw, 'files');
+        let files: readonly ConnectorFileDownloadHostArguments[];
         try {
-            args = ConnectorFileDownloadCodec.hostArguments(raw);
+            files = many
+                ? ConnectorFileDownloadCodec.hostBatch(raw).files
+                : [ConnectorFileDownloadCodec.hostArguments(raw)];
         } catch (cause: unknown) {
             throw new HostOperationError(
                 ConnectorHostErrorCode.InvalidRequest,
@@ -857,6 +865,32 @@ export class ConnectorClientHost implements AsyncDisposable {
                 { cause },
             );
         }
+        const { directory }: HostWorkspace = this.#workspace;
+        const settled: readonly PromiseSettledResult<string>[] = await Promise.allSettled(
+            files.map((file: ConnectorFileDownloadHostArguments): Promise<string> =>
+                this.#prepareTransfer(permit, file, directory, downloads),
+            ),
+        );
+        const downloadIds: string[] = [];
+        for (const result of settled) {
+            if (result.status === 'fulfilled') {
+                downloadIds.push(result.value);
+            }
+        }
+        const [first]: readonly PromiseSettledResult<string>[] = settled;
+        if (downloadIds.length === 0 && first?.status === 'rejected') {
+            throw first.reason;
+        }
+        return JSON.stringify(many ? { downloadIds } : { downloadId: downloadIds[0] });
+    }
+
+    /** Capture the approved read generation or write parent and retain the original grant claims. */
+    async #prepareTransfer(
+        permit: ConnectorHostPermit,
+        args: ConnectorFileDownloadHostArguments,
+        directory: string,
+        downloads: ConnectorFileDownloads,
+    ): Promise<string> {
         const tool: ConnectorHostTool = permit.request.toolName;
         if ((tool === ConnectorHostTool.FileWrite) !== (args.write !== undefined)) {
             throw new HostOperationError(
@@ -865,7 +899,7 @@ export class ConnectorClientHost implements AsyncDisposable {
                 true,
             );
         }
-        const path: string = HostWorkspaceValidation.path(args.path, this.#workspace.directory);
+        const path: string = HostWorkspaceValidation.path(args.path, directory);
         const access: HostWorkspaceAccess = {
             operation: args.write === undefined ? HostOperation.Read : HostOperation.Write,
             path,
@@ -915,7 +949,7 @@ export class ConnectorClientHost implements AsyncDisposable {
                     this.#transfer((): Promise<void> => target.receive(source, signal)),
             });
         }
-        return JSON.stringify({ downloadId: args.downloadId });
+        return args.downloadId;
     }
 
     /** Shutdown joins both readers and writers through release of their handles and private staging. */
