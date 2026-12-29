@@ -21,6 +21,13 @@ import {
 } from './ConnectorDownloadRead.js';
 import { ConnectorFileDownloadReceiver } from './ConnectorFileDownloadReceiver.js';
 
+/** One connection to the data lane, from its dial to its loss. */
+interface ConnectorDataLink {
+    readonly socket: ConnectorSocket;
+    /** Settles when the connection is open or lost. */
+    readonly opened: PromiseWithResolvers<undefined>;
+}
+
 /** One ordered, credit-driven stream. The first signed proof pins the device identity. */
 export class ConnectorFileDownloadChannel {
     readonly #signer: PurposeSigner;
@@ -33,7 +40,10 @@ export class ConnectorFileDownloadChannel {
     #current: ConnectorFileDownloadPermit;
     #latest: ConnectorFileDownloadPermit;
     #renewing: Promise<void> | null = null;
-    #timer: NodeJS.Timeout | undefined;
+    #dial: (() => ConnectorSocket) | null = null;
+    #link: ConnectorDataLink | null = null;
+    #answered: boolean = false;
+    #unreachable: boolean = false;
     #size: bigint | null = null;
     #written: bigint = 0n;
     #credit: bigint = 0n;
@@ -71,6 +81,11 @@ export class ConnectorFileDownloadChannel {
         };
     }
 
+    /** A signed opening or refusal left this device, so its preparation is used up. */
+    public get answered(): boolean {
+        return this.#answered;
+    }
+
     /** Accept a verified primary invitation on a new lease while the data socket is unpaired. */
     public invite(permit: ConnectorFileDownloadPermit): void {
         if (
@@ -86,93 +101,132 @@ export class ConnectorFileDownloadChannel {
      * Stream one file, then wait for the receiver to close after the terminal proof.
      *
      * @remarks
-     * Receiver credit counts bytes from the beginning of the file. During joint workspace
-     * renewal, the previous permit still expires on schedule. Data and the final receipt
-     * wait for the replacement permit and durable workspace activation.
+     * Receiver credit counts bytes from the beginning of the file. Data, publication and the
+     * final receipt need a live permit. When one expires before its successor was read, they
+     * wait for it: the service closes this connection if it stopped renewing the transfer. The
+     * connection is dialed at once and again when the file is ready, if it was lost by then.
      *
-     * @param socket - Dedicated data connection owned and terminated by this channel
+     * @param dial - Opens the dedicated data connection owned and terminated by this channel
      * @param parent - Cancellation from the primary connection or local file owner
      * @throws If the channel closes before a terminal proof can be sent.
      */
-    public async run(socket: ConnectorSocket, parent: AbortSignal): Promise<void> {
-        const connected: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
+    public async run(dial: () => ConnectorSocket, parent: AbortSignal): Promise<void> {
         const closed: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
         const abort: () => void = (): void => this.#stop.abort();
         const signal: AbortSignal = this.#stop.signal;
         const interrupt: () => void = (): void => {
-            connected.resolve(undefined);
             this.#waiting?.resolve(undefined);
             this.#receiver?.wake();
             this.#replacement?.resolve(undefined);
             closed.resolve(undefined);
-            socket.terminate();
+            this.#link?.opened.resolve(undefined);
+            this.#link?.socket.terminate();
         };
-        socket.once('open', (): void => connected.resolve(undefined));
-        socket.once('close', abort);
-        socket.on('error', abort);
-        socket.on('message', (data: Buffer<ArrayBuffer>, binary: boolean): void => {
-            try {
-                if (binary) {
-                    this.#active();
-                    if (!this.#receiver || this.#size === null) {
-                        throw new Error('Unexpected file data');
-                    }
-                    this.#receiver.push(data);
-                    return;
-                }
-                const raw: unknown = JSON.parse(data.toString('utf8'));
-                this.#control(ConnectorFileDownloadCodec.control(raw));
-            } catch {
-                abort();
-            }
-        });
         parent.addEventListener('abort', abort, { once: true });
         signal.addEventListener('abort', interrupt, { once: true });
         try {
             parent.throwIfAborted();
-            this.#schedule();
-            await connected.promise;
-            this.#active();
-            let terminal: ConnectorFileDownloadDeviceFrame;
+            this.#dial = dial;
+            this.#connect(dial);
+            let receipt: ConnectorFileDownloadDeviceFrame | null = null;
+            let conflict: ConnectorUploadConflict | null = null;
             try {
-                terminal = await this.#stream(socket);
+                receipt = await this.#stream();
             } catch (error: unknown) {
                 this.#active();
-                const conflict: ConnectorUploadConflict | null =
-                    error instanceof ConnectorUploadConflict ? error : null;
-                if (this.#publishing && conflict === null) {
+                conflict = error instanceof ConnectorUploadConflict ? error : null;
+                if (this.#unreachable || (this.#publishing && conflict === null)) {
                     throw error;
                 }
-                await this.#writable(socket);
-                terminal = ConnectorFileDownloadProof.signFailed(this.#signer, {
+            }
+            const socket: ConnectorSocket = await this.#writable();
+            const terminal: ConnectorFileDownloadDeviceFrame =
+                receipt ??
+                ConnectorFileDownloadProof.signFailed(this.#signer, {
                     ...this.#identity,
                     kind: ConnectorFileDownloadKind.Failed,
                     ...(conflict === null ? {} : { reason: conflict.reason }),
                 });
-            }
+            this.#answered = true;
             socket.send(ConnectorFileDownloadCodec.encode(terminal));
             await closed.promise;
         } finally {
             parent.removeEventListener('abort', abort);
             abort();
-            clearTimeout(this.#timer);
             await this.#renewing;
         }
     }
 
+    #connect(dial: () => ConnectorSocket): ConnectorDataLink {
+        const socket: ConnectorSocket = dial();
+        const opened: PromiseWithResolvers<undefined> = Promise.withResolvers<undefined>();
+        const link: ConnectorDataLink = { socket, opened };
+        this.#link = link;
+        const lost: () => void = (): void => {
+            opened.resolve(undefined);
+            if (this.#answered) {
+                this.#stop.abort();
+            } else if (this.#link === link) {
+                this.#link = null;
+                socket.terminate();
+            }
+        };
+        socket.once('open', (): void => opened.resolve(undefined));
+        socket.once('close', lost);
+        socket.on('error', lost);
+        socket.on('message', (data: Buffer<ArrayBuffer>, binary: boolean): void => {
+            try {
+                this.#message(data, binary);
+            } catch {
+                this.#stop.abort();
+            }
+        });
+        return link;
+    }
+
+    /** One more dial replaces a connection that was lost before this device answered. */
+    async #connected(): Promise<ConnectorSocket> {
+        this.#active();
+        for (const link of [this.#link, null]) {
+            if (this.#dial === null) {
+                break;
+            }
+            const current: ConnectorDataLink = link ?? this.#connect(this.#dial);
+            await current.opened.promise;
+            this.#active();
+            if (this.#link === current) {
+                return current.socket;
+            }
+        }
+        this.#unreachable = true;
+        throw new Error('Connector data connection unavailable');
+    }
+
+    #message(data: Buffer<ArrayBuffer>, binary: boolean): void {
+        if (binary) {
+            this.#active();
+            if (!this.#receiver || this.#size === null) {
+                throw new Error('Unexpected file data');
+            }
+            this.#receiver.push(data);
+            return;
+        }
+        const raw: unknown = JSON.parse(data.toString('utf8'));
+        this.#control(ConnectorFileDownloadCodec.control(raw));
+    }
+
     /** A successful writer has durably published before its signed receipt can be returned. */
-    async #stream(socket: ConnectorSocket): Promise<ConnectorFileDownloadDeviceFrame> {
+    async #stream(): Promise<ConnectorFileDownloadDeviceFrame> {
         await this.#authorize();
         let sha256: string;
         if (this.#transfer.write !== undefined) {
-            await this.#receive(socket, this.#transfer);
+            await this.#receive(this.#transfer);
             sha256 = this.#transfer.write.sha256;
         } else {
             await this.#transfer.stream(
                 {
-                    open: (size: bigint): Promise<void> => this.#open(socket, size),
-                    write: (bytes: Uint8Array<ArrayBuffer>): Promise<void> =>
-                        this.#write(socket, bytes),
+                    open: (size: bigint): Promise<void> => this.#open(size),
+                    write: (bytes: Uint8Array<ArrayBuffer>): Promise<void> => this.#write(bytes),
                 },
                 this.#stop.signal,
             );
@@ -185,7 +239,6 @@ export class ConnectorFileDownloadChannel {
         if (this.#size === null) {
             throw new Error('File transfer did not open');
         }
-        await this.#writable(socket);
         return ConnectorFileDownloadProof.signReceipt(this.#signer, {
             ...this.#identity,
             kind: ConnectorFileDownloadKind.Receipt,
@@ -194,13 +247,14 @@ export class ConnectorFileDownloadChannel {
         });
     }
 
-    async #open(socket: ConnectorSocket, size: bigint): Promise<void> {
+    async #open(size: bigint): Promise<void> {
         if (size < 0n || this.#size !== null) {
             throw new Error('Invalid file transfer size');
         }
         await this.#authorize();
-        await this.#writable(socket);
+        const socket: ConnectorSocket = await this.#writable();
         this.#size = size;
+        this.#answered = true;
         socket.send(
             ConnectorFileDownloadCodec.encode(
                 ConnectorFileDownloadProof.signOpened(this.#signer, {
@@ -219,22 +273,24 @@ export class ConnectorFileDownloadChannel {
      * After authorization, a storage error may mean publication already happened. Closing
      * without a receipt leaves that outcome unconfirmed unless the writer proves a conflict.
      */
-    async #receive(socket: ConnectorSocket, transfer: ConnectorUploadWrite): Promise<void> {
+    async #receive(transfer: ConnectorUploadWrite): Promise<void> {
         const receiver: ConnectorFileDownloadReceiver = new ConnectorFileDownloadReceiver();
         this.#receiver = receiver;
         await transfer.receive(
             {
-                open: (): Promise<void> => this.#open(socket, BigInt(transfer.write.size)),
+                open: (): Promise<void> => this.#open(BigInt(transfer.write.size)),
                 chunks: receiver.chunks(
                     transfer.write,
                     this.#hash,
                     this.#stop.signal,
-                    (): Promise<void> => this.#writable(socket),
+                    async (): Promise<void> => {
+                        await this.#writable();
+                    },
                     (offset: bigint): void => {
-                        if (this.#size === null) {
+                        if (this.#size === null || this.#link === null) {
                             throw new Error('File transfer did not open');
                         }
-                        socket.send(
+                        this.#link.socket.send(
                             ConnectorFileDownloadCodec.encode({
                                 kind: ConnectorFileDownloadKind.Credit,
                                 transferId: this.#identity.transferId,
@@ -258,7 +314,7 @@ export class ConnectorFileDownloadChannel {
         }
     }
 
-    async #write(socket: ConnectorSocket, bytes: Uint8Array<ArrayBuffer>): Promise<void> {
+    async #write(bytes: Uint8Array<ArrayBuffer>): Promise<void> {
         this.#active();
         if (this.#size === null || this.#written + BigInt(bytes.length) > this.#size) {
             throw new Error('Unexpected download data');
@@ -272,7 +328,7 @@ export class ConnectorFileDownloadChannel {
                 await this.#waiting.promise;
                 this.#waiting = null;
             }
-            await this.#writable(socket);
+            const socket: ConnectorSocket = await this.#writable();
             const available: bigint = this.#credit - this.#written;
             const frame: number = Math.min(
                 bytes.length - start,
@@ -285,22 +341,28 @@ export class ConnectorFileDownloadChannel {
         }
     }
 
-    async #writable(socket: ConnectorSocket): Promise<void> {
-        await socket.writable(this.#stop.signal);
-        if (this.#renewing !== null) {
-            await this.#renewing;
-        }
-        if (!this.#currentLease(this.#current.leaseId)) {
+    /** Returns the open connection once local transport space and a usable permit are at hand. */
+    async #writable(): Promise<ConnectorSocket> {
+        for (;;) {
+            const socket: ConnectorSocket = await this.#connected();
+            if (this.#answered) {
+                await socket.writable(this.#stop.signal);
+            }
+            if (this.#usable()) {
+                return socket;
+            }
             await this.#waitForReplacement();
+            this.#active();
         }
-        this.#active();
     }
 
     #control(frame: ConnectorFileDownloadControl): void {
         this.#active();
         if (frame.kind === ConnectorFileDownloadKind.Permit) {
-            this.#verify(frame.permit);
-            this.#replace(frame.permit);
+            if (frame.permit.expiresAtMs > BigInt(Date.now())) {
+                this.#verify(frame.permit);
+                this.#replace(frame.permit);
+            }
             return;
         }
         if (
@@ -350,7 +412,6 @@ export class ConnectorFileDownloadChannel {
                 if (this.#size === null) {
                     this.#identity = { ...this.#identity, leaseId: next.leaseId };
                 }
-                this.#schedule();
                 this.#replacement?.resolve(undefined);
                 this.#replacement = null;
             }
@@ -361,33 +422,37 @@ export class ConnectorFileDownloadChannel {
         }
     }
 
+    /**
+     * Check the local approval now and hold a usable permit when that check returns.
+     *
+     * @remarks
+     * A renewal that is still being checked does not have to finish first: the present permit is
+     * valid until it expires, and a refused renewal aborts this channel. Waiting for a moment
+     * without a renewal would never end on a computer whose checks take longer than their interval.
+     */
     async #authorize(): Promise<void> {
-        for (;;) {
+        do {
+            await this.#waitForReplacement();
             this.#active();
-            if (this.#renewing !== null) {
-                await this.#renewing;
-                continue;
-            }
-            if (!this.#currentLease(this.#current.leaseId)) {
-                await this.#waitForReplacement();
-                continue;
-            }
-            const permit: ConnectorFileDownloadPermit = this.#current;
-            await this.#transfer.authorize(permit, this.#stop.signal);
+            await this.#transfer.authorize(this.#current, this.#stop.signal);
             this.#active();
-            if (
-                permit === this.#current &&
-                this.#renewing === null &&
-                this.#currentLease(permit.leaseId)
-            ) {
-                return;
-            }
-        }
+        } while (!this.#usable());
     }
 
-    /** Keep the existing expiry armed until both the new permit and the workspace are verified. */
+    /**
+     * The service checks the opening against its own live permit, so a slow device may still open
+     * under the offer it received. Everything after that needs a permit that is live here too.
+     */
+    #usable(): boolean {
+        return (
+            this.#currentLease(this.#current.leaseId) &&
+            (this.#size === null || this.#current.expiresAtMs > BigInt(Date.now()))
+        );
+    }
+
+    /** The service or the primary connection ends a transfer that gets no successor. */
     async #waitForReplacement(): Promise<void> {
-        while (!this.#currentLease(this.#current.leaseId)) {
+        while (!this.#usable()) {
             this.#active();
             this.#replacement ??= Promise.withResolvers<undefined>();
             await this.#replacement.promise;
@@ -395,20 +460,7 @@ export class ConnectorFileDownloadChannel {
         }
     }
 
-    #schedule(): void {
-        this.#active();
-        clearTimeout(this.#timer);
-        this.#timer = setTimeout(
-            (): void => this.#stop.abort(),
-            Number(this.#current.expiresAtMs - BigInt(Date.now())),
-        );
-        this.#timer.unref();
-    }
-
     #active(): void {
-        if (BigInt(Date.now()) >= this.#current.expiresAtMs) {
-            this.#stop.abort();
-        }
         this.#stop.signal.throwIfAborted();
     }
 }

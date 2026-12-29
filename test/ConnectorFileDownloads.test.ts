@@ -47,7 +47,7 @@ class PreparedDownloads extends ConnectorFileDownloads {
     /** Fresh readers registered by the signed host job. */
     public readonly reads: ConnectorDownloadRead[] = [];
 
-    /** Preserve the normal expiry and duplicate checks before recording the reader. */
+    /** Preserve the normal duplicate check before recording the reader. */
     public override prepare(read: ConnectorFileTransfer): void {
         if (read.write !== undefined) {
             throw new Error('Expected a read');
@@ -116,7 +116,7 @@ it('a signed host read prepares one download and refuses a replacement at the sa
     expect(Buffer.concat(received).equals(bytes)).toBe(true);
 });
 
-it('a signed host write requires the sender release before publishing and signing its receipt', async (): Promise<void> => {
+it('a signed host write requires the sender release before its receipt, and refuses an unknown offer', async (): Promise<void> => {
     await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
     const grant: ConnectorHostLocalGrant = await fixture.grant();
     const host: ConnectorClientHost = await fixture.open();
@@ -247,6 +247,18 @@ it('a signed host write requires the sender release before publishing and signin
         expect(receipt.sha256).toBe(write.sha256);
         expect(receipt.size).toBe(opened.size);
         expect((await readFile(path)).equals(bytes)).toBe(true);
+        const unknown: ConnectorFileDownloadPermit = Proof.signPermit(fixture.peer.authority, {
+            ...body,
+            leaseId: renewed.leaseId,
+            transferId: Proof.commitHash(randomBytes(32).toString('base64url')),
+        });
+        downloads.offer(unknown);
+        await vi.waitFor((): void => {
+            expect(controls.at(-1)).toMatchObject({
+                kind: Kind.Failed,
+                transferId: unknown.transferId,
+            });
+        });
     } finally {
         vi.unstubAllGlobals();
     }

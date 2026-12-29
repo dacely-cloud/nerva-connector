@@ -15,12 +15,6 @@ import type { ConnectorClientIdentity } from './ConnectorClientConfiguration.js'
 import type { ConnectorFileTransfer } from './ConnectorDownloadRead.js';
 import { ConnectorFileDownloadChannel } from './ConnectorFileDownloadChannel.js';
 
-/** An unclaimed preparation has no file or network resources and expires with its original. */
-interface ConnectorPendingDownload {
-    readonly transfer: ConnectorFileTransfer;
-    readonly expiry: NodeJS.Timeout;
-}
-
 /** An invitation on a renewed primary lease belongs to the existing child connection. */
 interface ConnectorRunningTransfer {
     readonly channel: ConnectorFileDownloadChannel;
@@ -29,7 +23,8 @@ interface ConnectorRunningTransfer {
 
 /** One authenticated primary socket owns every preparation, lease and private data connection. */
 export class ConnectorFileDownloads implements AsyncDisposable {
-    readonly #pending: Map<string, ConnectorPendingDownload> = new Map();
+    /** An unclaimed preparation has no file or network resources and lasts as long as its primary. */
+    readonly #pending: Map<string, ConnectorFileTransfer> = new Map();
     readonly #running: Map<string, ConnectorRunningTransfer> = new Map();
     readonly #leases: Map<string, bigint> = new Map();
     #primary: string | null = null;
@@ -65,22 +60,19 @@ export class ConnectorFileDownloads implements AsyncDisposable {
         this.#primary = lease.leaseId;
     }
 
-    /** Called once from a fresh journal claim. Recovered completions cannot recreate permission. */
+    /**
+     * Called once from a fresh journal claim. Recovered completions cannot recreate permission.
+     *
+     * @remarks
+     * The signed offer that consumes a preparation carries its own live authorization. Its delay
+     * after the approval depends on the load of both sides, so no deadline runs in between.
+     */
     public prepare(transfer: ConnectorFileTransfer): void {
         this.#stop.signal.throwIfAborted();
-        const remaining: bigint = transfer.expiresAtMs - BigInt(Date.now());
-        if (
-            remaining <= 0n ||
-            this.#pending.has(transfer.transferId) ||
-            this.#running.has(transfer.transferId)
-        ) {
-            throw new Error('Connector file preparation expired or already in use');
+        if (this.#pending.has(transfer.transferId) || this.#running.has(transfer.transferId)) {
+            throw new Error('Connector file preparation already in use');
         }
-        const expiry: NodeJS.Timeout = setTimeout((): void => {
-            this.#pending.delete(transfer.transferId);
-        }, Number(remaining));
-        expiry.unref();
-        this.#pending.set(transfer.transferId, { transfer, expiry });
+        this.#pending.set(transfer.transferId, transfer);
     }
 
     /**
@@ -89,26 +81,33 @@ export class ConnectorFileDownloads implements AsyncDisposable {
      * @remarks
      * Before the first proof identifies the data socket, a lease change can deliver a
      * renewed invitation on the primary connection. Reuse the existing transfer for it.
+     * An offer without a preparation gets a signed refusal, because nobody else can tell the
+     * sender that this device no longer holds it. An offer that this device reads only after
+     * its expiry grants nothing and leaves the preparation for the next one.
      * The connection joins all remaining transfers during disposal.
      *
      * @throws If the offer fails the authority, lease, job or source checks.
      */
     public offer(permit: ConnectorFileDownloadPermit): void {
+        if (permit.expiresAtMs <= BigInt(Date.now())) {
+            return;
+        }
         this.#verify(permit);
-        const pending: ConnectorPendingDownload | undefined = this.#pending.get(permit.transferId);
-        if (pending === undefined) {
+        const running: ConnectorRunningTransfer | undefined = this.#running.get(permit.transferId);
+        if (running !== undefined) {
             if (this.#primary === permit.leaseId) {
-                this.#running.get(permit.transferId)?.channel.invite(permit);
+                running.channel.invite(permit);
             }
             return;
         }
-        const transfer: ConnectorFileTransfer = pending.transfer;
+        const prepared: ConnectorFileTransfer | undefined = this.#pending.get(permit.transferId);
+        const transfer: ConnectorFileTransfer = prepared ?? this.#refusal(permit);
         if (
-            transfer.expiresAtMs <= BigInt(Date.now()) ||
             transfer.jobId !== permit.jobId ||
-            transfer.write?.size !== permit.request.write?.size ||
-            transfer.write?.sha256 !== permit.request.write?.sha256 ||
-            transfer.write?.replaces !== permit.request.write?.replaces ||
+            (prepared !== undefined &&
+                (transfer.write?.size !== permit.request.write?.size ||
+                    transfer.write?.sha256 !== permit.request.write?.sha256 ||
+                    transfer.write?.replaces !== permit.request.write?.replaces)) ||
             ConnectorFileDownloadProof.requestHash({
                 ...permit.request,
                 source: transfer.source,
@@ -116,7 +115,6 @@ export class ConnectorFileDownloads implements AsyncDisposable {
         ) {
             throw new Error('Connector transfer does not match its approved file operation');
         }
-        clearTimeout(pending.expiry);
         this.#pending.delete(permit.transferId);
         const channel: ConnectorFileDownloadChannel = new ConnectorFileDownloadChannel(
             this.#identity.key,
@@ -130,15 +128,15 @@ export class ConnectorFileDownloads implements AsyncDisposable {
         this.#running.set(permit.transferId, { channel, task });
         void task.finally((): void => {
             this.#running.delete(permit.transferId);
+            if (prepared !== undefined && !channel.answered && !this.#stop.signal.aborted) {
+                this.#pending.set(permit.transferId, prepared);
+            }
         });
     }
 
     /** Cancellation immediately interrupts blocked data writes and reads on every child socket. */
     public close(): void {
         this.#stop.abort();
-        for (const pending of this.#pending.values()) {
-            clearTimeout(pending.expiry);
-        }
         this.#pending.clear();
         this.#leases.clear();
         this.#primary = null;
@@ -153,6 +151,19 @@ export class ConnectorFileDownloads implements AsyncDisposable {
                 (item: ConnectorRunningTransfer): Promise<void> => item.task,
             ),
         );
+    }
+
+    /** A stand-in whose reader fails, so that the channel signs its ordinary refusal. */
+    #refusal(permit: ConnectorFileDownloadPermit): ConnectorFileTransfer {
+        return {
+            transferId: permit.transferId,
+            jobId: permit.jobId,
+            source: permit.request.source,
+            signal: this.#stop.signal,
+            authorize: (): Promise<void> => Promise.resolve(),
+            stream: (): Promise<void> =>
+                Promise.reject(new Error('This device holds no preparation for the transfer')),
+        };
     }
 
     #verify(permit: ConnectorFileDownloadPermit): void {
@@ -184,21 +195,21 @@ export class ConnectorFileDownloads implements AsyncDisposable {
      * @remarks
      * A failed child connection ends only its own transfer. The receiver requires a signed
      * completion receipt, so a disconnect cannot acknowledge partial data. File and socket
-     * diagnostics stay local.
+     * diagnostics stay local. A transfer whose connection failed before the device answered
+     * is still prepared for the next invitation.
      */
     async #run(channel: ConnectorFileDownloadChannel, signal: AbortSignal): Promise<void> {
         try {
-            const socket: ConnectorSocket = new ConnectorSocket(
-                this.#endpoint,
-                ConnectorFileDownloadProtocol.Device,
-                {
-                    ca: this.#identity.ca,
-                    maximumPayload: ConnectorHostStdioLimits.frameBytes,
-                    backlogBytes: ConnectorTransportLimits.hostBacklogBytes,
-                    handshakeMs: ConnectorTransportLimits.handshakeMs,
-                },
+            await channel.run(
+                (): ConnectorSocket =>
+                    new ConnectorSocket(this.#endpoint, ConnectorFileDownloadProtocol.Device, {
+                        ca: this.#identity.ca,
+                        maximumPayload: ConnectorHostStdioLimits.frameBytes,
+                        backlogBytes: ConnectorTransportLimits.hostBacklogBytes,
+                        handshakeMs: ConnectorTransportLimits.handshakeMs,
+                    }),
+                AbortSignal.any([this.#stop.signal, signal]),
             );
-            await channel.run(socket, AbortSignal.any([this.#stop.signal, signal]));
         } catch {
             return;
         }

@@ -22,8 +22,6 @@ export interface ConnectorTransferPreparation {
     readonly transferId: string;
     /** Original journal job that prepared this operation. */
     readonly jobId: string;
-    /** Unix time in milliseconds after which an unclaimed preparation expires. */
-    readonly expiresAtMs: bigint;
     /** Approved path and grant or root descriptor that the offer must match. */
     readonly source: ConnectorFileDownloadSource;
     /** The local owner aborts this signal on retirement or shutdown. */

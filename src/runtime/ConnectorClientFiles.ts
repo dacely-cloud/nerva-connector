@@ -527,7 +527,6 @@ export class ConnectorClientFiles implements AsyncDisposable {
             const preparation: ConnectorTransferPreparation = {
                 transferId: downloadId,
                 jobId: permit.jobId,
-                expiresAtMs: permit.expiresAtMs,
                 source: {
                     kind: ConnectorFileDownloadSourceKind.Root,
                     path: request.path,

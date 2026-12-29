@@ -7,7 +7,6 @@ import {
     ConnectorFileDownloadSourceKind,
     type ConnectorFileDownloadHostArguments,
     type ConnectorFileDownloadHostRefused,
-    type ConnectorFileDownloadPermit,
 } from 'nerva-connector-protocol/protocol/ConnectorFileDownload.js';
 import type { ConnectorFileDownloads } from './ConnectorFileDownloads.js';
 import type {
@@ -92,7 +91,8 @@ type HostConsentCheck = (typeof HostConsentCheck)[keyof typeof HostConsentCheck]
 interface ConnectorHostConsentClaim {
     readonly grantId: string;
     readonly grantRevision: bigint;
-    readonly expiresAtMs: bigint;
+    /** Null for work that was admitted in time and whose own channel enforces later permits. */
+    readonly expiresAtMs: bigint | null;
     readonly tools: readonly ConnectorHostTool[];
 }
 
@@ -927,13 +927,16 @@ export class ConnectorClientHost implements AsyncDisposable {
         const grantRevision: bigint = permit.request.grantRevision;
         const tools: readonly ConnectorHostTool[] =
             args.write?.replaces === undefined ? [tool] : [tool, ConnectorHostTool.FileRename];
-        await this.#consent({ grantId, grantRevision, expiresAtMs: permit.expiresAtMs, tools }, [
-            access,
-        ]);
+        const claim: ConnectorHostConsentClaim = {
+            grantId,
+            grantRevision,
+            expiresAtMs: null,
+            tools,
+        };
+        await this.#consent(claim, [access]);
         const prepare = (snapshot?: HostFileSnapshot): ConnectorTransferPreparation => ({
             transferId: args.downloadId,
             jobId: permit.jobId,
-            expiresAtMs: permit.expiresAtMs,
             source: {
                 kind: ConnectorFileDownloadSourceKind.Host,
                 path: args.path,
@@ -941,12 +944,7 @@ export class ConnectorClientHost implements AsyncDisposable {
                 grantRevision: grantRevision.toString(),
             },
             signal: this.#stop.signal,
-            authorize: (active: ConnectorFileDownloadPermit): Promise<void> =>
-                this.#consent(
-                    { grantId, grantRevision, expiresAtMs: active.expiresAtMs, tools },
-                    [access],
-                    snapshot,
-                ),
+            authorize: (): Promise<void> => this.#consent(claim, [access], snapshot),
         });
         if (args.write === undefined) {
             const snapshot: HostFileSnapshot = await HostFileDigest.capture(path);
@@ -1063,7 +1061,7 @@ export class ConnectorClientHost implements AsyncDisposable {
             current.journalId !== this.grant.journalId ||
             current.profile.grantId !== claim.grantId ||
             current.profile.grantRevision !== claim.grantRevision ||
-            claim.expiresAtMs <= BigInt(Date.now())
+            (claim.expiresAtMs !== null && claim.expiresAtMs <= BigInt(Date.now()))
         ) {
             throw new HostOperationError(
                 ConnectorHostErrorCode.AdmissionDenied,
