@@ -192,6 +192,11 @@ it('a replacement needs the approved contents, swaps the whole file and keeps it
         await save('first', 'second');
     }
     await expect(save('first', 'third')).rejects.toMatchObject(changed);
+    const present: object = { reason: ConnectorFileDownloadFailure.Present };
+    await expect(save('first', 'second')).rejects.toMatchObject(present);
+    await expect(save('second', 'third', 'third')).rejects.toMatchObject(present);
+    expect(await readFile(destination, 'utf8')).toBe('third');
+    await writeFile(destination, 'second');
     await expect(save('second', 'third', 'edited here')).rejects.toMatchObject(changed);
     expect(await readFile(destination, 'utf8')).toBe('edited here');
     expect(await readdir(fixture.directory)).toEqual(['saved']);

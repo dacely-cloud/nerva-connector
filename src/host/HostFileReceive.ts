@@ -150,7 +150,7 @@ export class HostFileReceive {
                     HostFileSnapshotCodec.assert(await lstat(path, { bigint: true }), snapshot);
                     signal.throwIfAborted();
                     if (present !== null) {
-                        await this.#unchanged(destination, present.snapshot);
+                        await this.#unchanged(destination, present.snapshot, signal);
                     }
                     linking = true;
                 },
@@ -163,7 +163,11 @@ export class HostFileReceive {
                 cause.definitive &&
                 cause.code === ConnectorHostErrorCode.AlreadyExists
             ) {
-                throw new ConnectorUploadConflict(ConnectorFileDownloadFailure.Exists);
+                throw await this.#conflict(
+                    destination,
+                    ConnectorFileDownloadFailure.Exists,
+                    signal,
+                );
             }
             throw cause;
         } finally {
@@ -194,7 +198,11 @@ export class HostFileReceive {
         const entry: BigIntStats | null = await this.#entry(destination);
         if (this.write.replaces === undefined) {
             if (entry !== null) {
-                throw new ConnectorUploadConflict(ConnectorFileDownloadFailure.Exists);
+                throw await this.#conflict(
+                    destination,
+                    ConnectorFileDownloadFailure.Exists,
+                    signal,
+                );
             }
             return null;
         }
@@ -212,7 +220,11 @@ export class HostFileReceive {
             signal,
         );
         if (digest !== this.write.replaces) {
-            throw new ConnectorUploadConflict(ConnectorFileDownloadFailure.Changed);
+            throw new ConnectorUploadConflict(
+                digest === this.write.sha256
+                    ? ConnectorFileDownloadFailure.Present
+                    : ConnectorFileDownloadFailure.Changed,
+            );
         }
         return {
             snapshot,
@@ -268,7 +280,11 @@ export class HostFileReceive {
     }
 
     /** The rename follows at once. A name that moved on since its digest is never replaced. */
-    async #unchanged(destination: string, snapshot: HostFileSnapshot): Promise<void> {
+    async #unchanged(
+        destination: string,
+        snapshot: HostFileSnapshot,
+        signal: AbortSignal,
+    ): Promise<void> {
         const entry: BigIntStats | null = await this.#entry(destination);
         if (
             !entry?.isFile() ||
@@ -276,7 +292,43 @@ export class HostFileReceive {
             entry.mtimeNs !== snapshot.modifiedAtNs ||
             entry.size !== snapshot.size
         ) {
-            throw new ConnectorUploadConflict(ConnectorFileDownloadFailure.Changed);
+            throw await this.#conflict(destination, ConnectorFileDownloadFailure.Changed, signal);
+        }
+    }
+
+    /**
+     * Tell a destination that already holds the approved contents from any other one.
+     *
+     * @remarks
+     * A sender whose connection was lost after the release starts again. Only the contents can
+     * tell it that the file had arrived, also after a restart of this program.
+     */
+    async #conflict(
+        destination: string,
+        reason: ConnectorFileDownloadFailure,
+        signal: AbortSignal,
+    ): Promise<ConnectorUploadConflict> {
+        const entry: BigIntStats | null = await this.#entry(destination);
+        if (!entry?.isFile() || entry.size !== BigInt(this.write.size)) {
+            return new ConnectorUploadConflict(reason);
+        }
+        try {
+            const { digest }: HostFileDigestResult = await HostFileDigest.read(
+                destination,
+                {
+                    identity: HostFileIdentity.from(entry),
+                    modifiedAtNs: entry.mtimeNs,
+                    size: entry.size,
+                },
+                signal,
+            );
+            return new ConnectorUploadConflict(
+                digest === this.write.sha256 ? ConnectorFileDownloadFailure.Present : reason,
+            );
+        } catch {
+            // A file that is unreadable or still changing cannot be told apart: the conflict stands.
+            signal.throwIfAborted();
+            return new ConnectorUploadConflict(reason);
         }
     }
 

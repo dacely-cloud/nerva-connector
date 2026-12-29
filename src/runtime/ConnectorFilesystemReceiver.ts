@@ -47,7 +47,9 @@ export class ConnectorFilesystemReceiver {
                 throw new Error('Invalid native write response');
             }
             for (const marker of raw) {
-                signal.throwIfAborted();
+                if (marker !== NativeReceipt.Published) {
+                    signal.throwIfAborted();
+                }
                 if (
                     marker === NativeReceipt.Conflict &&
                     (expected === NativeReceipt.Ready || expected === NativeReceipt.Published)

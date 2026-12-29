@@ -2,11 +2,16 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
 import type { FileHandle } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { createHash, type Hash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { Boundary } from 'nerva-connector-protocol/protocol/Boundary.js';
 import { ConnectorFilesCodec } from 'nerva-connector-protocol/protocol/ConnectorFilesCodec.js';
-import type { ConnectorDownloadSink, ConnectorUploadSource } from './ConnectorDownloadRead.js';
+import { ConnectorFileDownloadFailure } from 'nerva-connector-protocol/protocol/ConnectorFileDownload.js';
+import {
+    ConnectorUploadConflict,
+    type ConnectorDownloadSink,
+    type ConnectorUploadSource,
+} from './ConnectorDownloadRead.js';
 import { ConnectorUploadCodec } from 'nerva-connector-protocol/protocol/ConnectorUploadCodec.js';
 import { ConnectorUploadLimits } from 'nerva-connector-protocol/protocol/ConnectorUpload.js';
 import {
@@ -214,13 +219,65 @@ export class ConnectorFilesystem implements AsyncDisposable {
         ) {
             throw new Error('Original connector write authority unavailable');
         }
-        await this.#process.receive(
-            root,
-            request,
-            { root: effect.root, staging: effect.staging },
-            source,
-            signal,
-        );
+        try {
+            await this.#process.receive(
+                root,
+                request,
+                { root: effect.root, staging: effect.staging },
+                source,
+                signal,
+            );
+        } catch (cause: unknown) {
+            if (
+                cause instanceof ConnectorUploadConflict &&
+                (await this.#holds(request, effect, signal))
+            ) {
+                throw new ConnectorUploadConflict(ConnectorFileDownloadFailure.Present);
+            }
+            throw cause;
+        }
+    }
+
+    /** Whether the occupied destination already has exactly the approved size and contents. */
+    async #holds(
+        request: ConnectorFileReceive,
+        effect: ConnectorCapturedFileEffect,
+        signal: AbortSignal,
+    ): Promise<boolean> {
+        const { write, requestId, rootId, policySha256, path, downloadId }: ConnectorFileReceive =
+            request;
+        const digest: Hash = createHash('sha256');
+        try {
+            await this.stream(
+                {
+                    action: ConnectorFileAction.Read,
+                    requestId,
+                    rootId,
+                    policySha256,
+                    path,
+                    downloadId,
+                    offset: 0n,
+                    limit: 0,
+                },
+                effect,
+                {
+                    open: (size: bigint): Promise<void> =>
+                        size.toString() === write.size
+                            ? Promise.resolve()
+                            : Promise.reject(new Error('The destination has another size')),
+                    write: (bytes: Uint8Array<ArrayBuffer>): Promise<void> => {
+                        digest.update(bytes);
+                        return Promise.resolve();
+                    },
+                },
+                signal,
+            );
+        } catch {
+            // Another size, a directory or a link at that name: the ordinary conflict stands.
+            signal.throwIfAborted();
+            return false;
+        }
+        return digest.digest('hex') === write.sha256;
     }
 
     #transferRoot(
