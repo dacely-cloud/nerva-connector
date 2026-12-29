@@ -60,20 +60,20 @@
     "dependencies": {
         "@dacely/noble-post-quantum": "0.6.1",
         "jsonc-parser": "3.3.1",
-        "nerva-connector-protocol": "https://codeload.github.com/dacely-cloud/nerva-connector-protocol/tar.gz/3e8237107db7458ec601a92e11da3466e6e373cf",
+        "nerva-connector-protocol": "https://codeload.github.com/dacely-cloud/nerva-connector-protocol/tar.gz/bf144c0a1aa85d28259ecf10e1f21f28e4141674",
         "oauth4webapi": "3.8.9",
         "smol-toml": "1.9.1",
-        "ws": "8.23.3"
+        "ws": "8.23.4"
     },
     "devDependencies": {
         "@types/node": "26.6.12",
         "@types/ws": "8.18.2",
         "madge": "https://codeload.github.com/dacely-cloud/madge/tar.gz/87edd72ca05927d054d257dc698b1a493532dc8f",
-        "oxlint": "1.98.0",
-        "oxlint-tsgolint": "7.0.2009",
+        "oxlint": "1.100.0",
+        "oxlint-tsgolint": "7.1.2000",
         "prettier": "3.10.3",
-        "rolldown": "1.5.1",
-        "typescript": "7.0.2",
+        "rolldown": "1.6.0",
+        "typescript": "7.1.2",
         "vitest": "5.1.2"
     },
     "bin": {
