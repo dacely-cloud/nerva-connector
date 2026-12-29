@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
+import { existsSync } from 'node:fs';
 import { homedir, userInfo, type UserInfo } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ConnectorCommandName } from '../install/ConnectorCommandName.js';
 import { ConnectorHeadlessError } from './ConnectorHeadlessError.js';
 
 /** The installed launcher and the environment a background connector gives to the programs it starts. */
@@ -63,9 +65,21 @@ export class ConnectorHeadlessProgram {
         };
     }
 
-    /** The folder the launcher is installed in. */
-    public get directory(): string {
-        return dirname(this.launcher);
+    /**
+     * The command as it can be typed: its name where a shell finds it, otherwise its full path.
+     *
+     * @param login - Also count the account's own `~/.local/bin`, which a container's start command does not have
+     */
+    public command(login: boolean): string {
+        const own: string = join(this.home, '.local/bin');
+        return [...(this.inherited['PATH'] ?? '').split(':'), '/usr/local/bin'].some(
+            (folder: string): boolean =>
+                isAbsolute(folder) &&
+                (login || folder !== own) &&
+                existsSync(join(folder, ConnectorCommandName.value)),
+        )
+            ? ConnectorCommandName.value
+            : join(own, ConnectorCommandName.value);
     }
 
     /**

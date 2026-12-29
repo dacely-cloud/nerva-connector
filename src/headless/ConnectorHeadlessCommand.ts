@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dacely <business@dacely.com>
 // SPDX-License-Identifier: LicenseRef-Proprietary
 
-import { homedir, hostname, userInfo } from 'node:os';
+import { hostname, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { createInterface, type Interface } from 'node:readline/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -60,16 +60,16 @@ export class ConnectorHeadlessCommand {
         'headless status|start|stop|restart|remove',
     ];
     static readonly #connectMs: number = 90_000;
+    readonly #program: ConnectorHeadlessProgram = new ConnectorHeadlessProgram();
     readonly #service: ConnectorHeadlessService;
     readonly #log: ConnectorConnectionLog = new ConnectorConnectionLog(
         ConnectorConnectionLog.location(),
     );
 
     private constructor(public readonly signal: AbortSignal) {
-        const program: ConnectorHeadlessProgram = new ConnectorHeadlessProgram();
         this.#service = ConnectorHeadlessSystemd.available()
-            ? new ConnectorHeadlessSystemd(program)
-            : new ConnectorHeadlessDetached(program);
+            ? new ConnectorHeadlessSystemd(this.#program)
+            : new ConnectorHeadlessDetached(this.#program);
     }
 
     /**
@@ -180,18 +180,10 @@ export class ConnectorHeadlessCommand {
         await this.#connected(since);
         notes.forEach((line: string): void => this.#print(line));
         this.#print('');
-        const command: string = this.#reachable();
+        const command: string = this.#program.command(true);
         this.#print(`Check it:   ${command} headless status`);
         this.#print(`Follow it:  ${this.#service.logs}`);
         this.#print(`Turn off:   ${command} headless remove`);
-    }
-
-    /** The command as this shell can run it: a new `~/.local/bin` joins `PATH` only at the next login. */
-    #reachable(): string {
-        const folder: string = join(homedir(), '.local/bin');
-        return (process.env['PATH'] ?? '').split(':').includes(folder)
-            ? ConnectorCommandName.value
-            : `~/.local/bin/${ConnectorCommandName.value}`;
     }
 
     /** Asks once in plain words; an earlier approval on this computer is kept without asking again. */

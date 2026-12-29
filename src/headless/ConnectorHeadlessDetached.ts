@@ -5,7 +5,6 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdir, open, readFile, rm, writeFile, type FileHandle } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ConnectorCommandName } from '../install/ConnectorCommandName.js';
 import { ConnectorConnectionLog } from '../runtime/ConnectorConnectionLog.js';
 import { ConnectorHeadlessError } from './ConnectorHeadlessError.js';
 import type { ConnectorHeadlessProgram } from './ConnectorHeadlessProgram.js';
@@ -50,7 +49,7 @@ export class ConnectorHeadlessDetached implements ConnectorHeadlessService {
         await this.stop(signal);
         await this.start(signal);
         return [
-            `Nothing here starts it after a restart. Add this to the system's start command: ${join(this.program.home, '.local/bin')}/${ConnectorCommandName.value} headless start`,
+            `Nothing here starts it after a restart. Add this to the system's start command: ${this.program.command(false)} headless start`,
         ];
     }
 
