@@ -767,7 +767,10 @@ export class ConnectorClientConnection {
                 hostCapabilities: [
                     ConnectorVersionName.of(manifest.version),
                     ...(enabled || this.files !== null
-                        ? [ConnectorHostCapability.FileDownload]
+                        ? [
+                              ConnectorHostCapability.FileDownload,
+                              ConnectorHostCapability.FileOfferAnswer,
+                          ]
                         : []),
                     ...(enabled
                         ? [
