@@ -108,6 +108,9 @@ curl -fsSL https://nervalabs.com/downloads/connector/linux/install.sh | sh -s --
 `--folder DIR` chooses where new work starts, and `--access pairing-only` links the server without letting Nexa use
 it. Running the command again updates the connector and keeps the link.
 
+The installer registers `connector` as a command that works at once, through `/usr/local/bin`. Without root or `sudo`
+it extends the account's `PATH` instead, which new terminals pick up.
+
 | Command                                       | What it does                                     |
 | --------------------------------------------- | ------------------------------------------------ |
 | `connector headless setup`                    | Link this server, choose the access and start it |
@@ -116,7 +119,7 @@ it. Running the command again updates the connector and keeps the link.
 | `connector headless remove`                   | Stop it and remove the service; the link stays   |
 
 A container without systemd, such as a rented GPU pod, gets a plain background process instead. Add
-`~/.local/bin/connector headless start` to its start command so the connector returns after a restart, and keep
+`connector headless start` to its start command so the connector returns after a restart, and keep
 `~/.local` on storage that survives it.
 
 ## First start
