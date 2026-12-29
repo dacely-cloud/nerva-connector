@@ -229,6 +229,8 @@ export class HostFileReceive {
      * The owner comes first because changing it clears the set-user-ID and set-group-ID bits. An
      * account that may not give files away keeps the owner it has. The new file then loses both
      * bits, so a program never starts running with the rights of somebody else.
+     * Under another group it also grants that group no more than everybody has, because the former
+     * permissions were meant for the former group.
      */
     static async #keepAccess(output: FileHandle, present: HostPresentFile): Promise<void> {
         let staged: BigIntStats = await output.stat({ bigint: true });
@@ -238,8 +240,13 @@ export class HostFileReceive {
             }
             staged = await output.stat({ bigint: true });
         }
-        const kept: boolean = staged.uid === present.uid && staged.gid === present.gid;
-        await output.chmod(kept ? present.mode : present.mode & ~this.#identityBits);
+        if (staged.uid === present.uid && staged.gid === present.gid) {
+            await output.chmod(present.mode);
+            return;
+        }
+        const mode: number = present.mode & ~this.#identityBits;
+        const others: number = (mode & 0o007) << 3;
+        await output.chmod(staged.gid === present.gid ? mode : mode & (~0o070 | others));
     }
 
     /** @returns False when this account may not set that owner or group */
