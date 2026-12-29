@@ -10,7 +10,7 @@ import {
     type ConnectorHostPermit,
     type ConnectorHostCompletion,
 } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
-import { readFile, link, mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { readFile, readdir, link, mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import {
@@ -99,6 +99,46 @@ it('checks the operation, both paths, folder identity and link targets at the wo
     } finally {
         await rm(root, { recursive: true, force: true });
     }
+});
+
+it('uses the task folder as a starting point when the computer was approved in full', async (): Promise<void> => {
+    await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
+    const grant: ConnectorHostLocalGrant = await fixture.grant();
+    const host: ConnectorClientHost = await fixture.open();
+    const directory: string = join(fixture.directory, 'Other work');
+    const path: string = join(directory, 'check.txt');
+    const data: string = 'Writing outside the task folder';
+    await mkdir(directory);
+    const steps: readonly (readonly [ConnectorHostTool, string])[] = [
+        [ConnectorHostTool.DirectoryList, JSON.stringify({ path: directory })],
+        [
+            ConnectorHostTool.FileWrite,
+            JSON.stringify({ path, mode: 'create', encoding: 'utf8', data }),
+        ],
+        [ConnectorHostTool.FileRead, JSON.stringify({ path })],
+        [ConnectorHostTool.FileRemove, JSON.stringify({ path, recursive: false })],
+    ];
+    let lease: string | undefined;
+    let sequence = 0n;
+    for (const [tool, args] of steps) {
+        const permit: ConnectorHostPermit = fixture.permit(grant, ++sequence, tool, args, lease);
+        lease = permit.leaseId;
+        const completion: ConnectorHostCompletion = await host.execute(
+            permit,
+            lease,
+            permit.expiresAtMs,
+        );
+        expect(completion.response.outcome, tool).toBe(ConnectorHostOutcome.Succeeded);
+        if (tool === ConnectorHostTool.FileWrite) {
+            expect(await readFile(path, 'utf8')).toBe(data);
+        } else if (tool === ConnectorHostTool.FileRead) {
+            const result: unknown = JSON.parse(completion.response.resultJson ?? 'null');
+            expect(result).toMatchObject({ data, encoding: 'utf8' });
+        }
+        await host.acknowledge(fixture.acknowledgment(completion), lease);
+    }
+    expect(await readdir(directory)).toEqual([]);
+    expect(await readdir(fixture.tasks)).toEqual([]);
 });
 
 it('enforces the signed local permissions on real file tool calls', async (): Promise<void> => {

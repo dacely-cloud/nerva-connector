@@ -34,6 +34,7 @@ import type {
 } from './HostDesktopTypes.js';
 import { HostFileDigest } from './HostFileDigest.js';
 import { HostFilesystem } from './HostFilesystem.js';
+import { windowsFiles } from './HostWindowsFiles.js';
 import { HostProcess } from './HostProcess.js';
 import { HostReplyLines } from './HostReplyLines.js';
 import type { HostMcpPool } from './HostMcpPool.js';
@@ -935,6 +936,10 @@ export class HostWorkspace implements AsyncDisposable {
         this.#operations++;
         try {
             await this.#options.authorization.authorize(access);
+            // A process start names its working directory. Only file targets belong to this check.
+            if (windowsFiles && access.path !== null && access.operation !== HostOperation.Start) {
+                await windowsFiles.check(access.path, access.destinationPath);
+            }
             if (this.#closed) {
                 throw new HostOperationError(
                     ConnectorHostErrorCode.Canceled,

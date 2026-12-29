@@ -16,6 +16,7 @@ import type {
 } from './ConnectorDownloadRead.js';
 import { HostFileReceive } from '../host/HostFileReceive.js';
 import { HostFileDigest } from '../host/HostFileDigest.js';
+import { windowsFiles } from '../host/HostWindowsFiles.js';
 import { HostWorkspaceValidation } from '../host/HostWorkspaceValidation.js';
 import { SignaturePurpose } from 'nerva-connector-protocol/identity/IdentityFormat.js';
 import { ConnectorHostCodec } from 'nerva-connector-protocol/protocol/ConnectorHostCodec.js';
@@ -933,7 +934,14 @@ export class ConnectorClientHost implements AsyncDisposable {
             expiresAtMs: null,
             tools,
         };
-        await this.#consent(claim, [access]);
+        // Deferred transfers do not enter HostWorkspace's ordinary file-operation lane.
+        const authorize = async (snapshot?: HostFileSnapshot): Promise<void> => {
+            await this.#consent(claim, [access], snapshot);
+            if (windowsFiles) {
+                await windowsFiles.check(path);
+            }
+        };
+        await authorize();
         const prepare = (snapshot?: HostFileSnapshot): ConnectorTransferPreparation => ({
             transferId: args.downloadId,
             jobId: permit.jobId,
@@ -944,7 +952,7 @@ export class ConnectorClientHost implements AsyncDisposable {
                 grantRevision: grantRevision.toString(),
             },
             signal: this.#stop.signal,
-            authorize: (): Promise<void> => this.#consent(claim, [access], snapshot),
+            authorize: (): Promise<void> => authorize(snapshot),
         });
         if (args.write === undefined) {
             const snapshot: HostFileSnapshot = await HostFileDigest.capture(path);

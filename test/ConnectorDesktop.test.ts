@@ -29,9 +29,13 @@ import {
     type DesktopStatus,
 } from '../src/desktop/ConnectorDesktopProtocol.js';
 import { ConnectorDesktop } from '../src/desktop/ConnectorDesktop.js';
+import { ConnectorDesktopSettings } from '../src/desktop/ConnectorDesktopSettings.js';
 import { desktopCommand, type DesktopCommand } from '../src/desktop/ConnectorDesktopProtocol.js';
 import { HostMcpWireLines } from '../src/host/HostMcpWireLines.js';
 import { ConnectorClientHost } from '../src/runtime/ConnectorClientHost.js';
+import type { ConnectorClientIdentity } from '../src/runtime/ConnectorClientConfiguration.js';
+import { ConnectorHostGrant } from '../src/runtime/ConnectorHostGrant.js';
+import type { ConnectorHostLocalGrant } from '../src/runtime/ConnectorHostGrantTypes.js';
 import { ConnectorPairState } from '../src/runtime/ConnectorPairState.js';
 import {
     ConnectorStartupStage,
@@ -201,6 +205,27 @@ class DesktopFixture implements AsyncDisposable {
         const snapshot: Snapshot = await this.settled();
         expect(snapshot['state']).toBe('online');
         return snapshot;
+    }
+
+    /** Link a new local test device, leaving access disabled until its own review. */
+    public async link(): Promise<void> {
+        vi.spyOn(ConnectorPairTransport.prototype, 'exchange').mockImplementation(approve);
+        vi.spyOn(ConnectorClientConnection.prototype, 'run').mockImplementation(connected);
+        await this.next();
+        this.send({ action: 'setup', name: 'Studio', folder: this.folder });
+        await this.next();
+        this.send({ action: 'connect' });
+        await this.online();
+    }
+
+    /** Read the verified grant independently of the last desktop snapshot. */
+    public grant(): Promise<ConnectorHostLocalGrant | null> {
+        return ConnectorCloudConfiguration.inspect(
+            this.directory,
+            this.stop.signal,
+            (identity: ConnectorClientIdentity): Promise<ConnectorHostLocalGrant | null> =>
+                ConnectorHostGrant.read(identity),
+        );
     }
 
     public async [Symbol.asyncDispose](): Promise<void> {
@@ -902,6 +927,127 @@ it('binds folder-only grants to the device, checks edits and preserves revocatio
     });
     fixture.send({ action: 'disable' });
     expect(await fixture.next()).toMatchObject({ state: 'paused', enabled: false, error: null });
+});
+
+it('decodes a reviewed folder upgrade separately from an initial full computer approval', (): void => {
+    const enable = { action: 'enable', environmentId: 'desktop', folder: process.cwd() } as const;
+    const upgrade = { ...enable, revision: '9007199254740993' } as const;
+    expect(desktopCommand(JSON.stringify(enable))).toEqual(enable);
+    expect(desktopCommand(JSON.stringify(upgrade))).toEqual(upgrade);
+    for (const revision of [null, 1, '', '0', '01', '1.0', ' 1']) {
+        expect((): DesktopCommand =>
+            desktopCommand(JSON.stringify({ ...enable, revision })),
+        ).toThrow();
+    }
+    expect((): DesktopCommand =>
+        desktopCommand(JSON.stringify({ ...upgrade, operation: 'start' })),
+    ).toThrow();
+});
+
+it('requires a current reviewed folder upgrade and signs full access in one change', async (): Promise<void> => {
+    await using fixture: DesktopFixture = await DesktopFixture.isolated();
+    const binding = { environmentId: 'desktop', folder: fixture.folder } as const;
+    const enable = { action: 'enable', ...binding } as const;
+    const folders = { action: 'folders', ...binding } as const;
+    const signal: AbortSignal = fixture.stop.signal;
+    await fixture.link();
+    fixture.send({ ...enable, revision: '1' });
+    const missing: Snapshot = await fixture.online();
+    expect(missing['enabled']).toBe(false);
+    expect(missing['error']).toBeTypeOf('string');
+    expect(await fixture.grant()).toBeNull();
+    fixture.send({ ...folders, operation: 'start', path: fixture.folder, revision: '' });
+    expect(await fixture.online()).toMatchObject({ folderAccess: { revision: '1' } });
+    const reviewed: ConnectorDesktopSettings = new ConnectorDesktopSettings(fixture.directory);
+    await reviewed.load(signal);
+    const extra: string = join(fixture.root, 'shared');
+    await mkdir(extra);
+    fixture.send({ ...folders, operation: 'read', path: extra, revision: '1' });
+    expect(await fixture.online()).toMatchObject({ folderAccess: { revision: '2' } });
+    const before: ConnectorHostLocalGrant | null = await fixture.grant();
+    expect(before?.folders).toHaveLength(2);
+    const upgrade = { ...enable, revision: '2' } as const;
+    for (const request of [
+        enable,
+        { ...enable, revision: '1' },
+        { ...upgrade, environmentId: 'another' },
+        { ...upgrade, folder: extra },
+    ]) {
+        fixture.send(request);
+        const refused: Snapshot = await fixture.online();
+        expect(refused).toMatchObject({ folderAccess: { revision: '2' } });
+        expect(refused['error']).toBeTypeOf('string');
+    }
+    fixture.send({ action: 'pause' });
+    await fixture.next();
+    fixture.send(upgrade);
+    const paused: Snapshot = await fixture.next();
+    expect(paused['state']).toBe('paused');
+    expect(paused['error']).toBeTypeOf('string');
+    // This review still matches its local snapshot, but another session changed the signed grant.
+    await expect(reviewed.access({ ...enable, revision: '1' }, signal)).rejects.toThrow(
+        'Folder approval changed',
+    );
+    expect(await fixture.grant()).toEqual(before);
+    fixture.send({ action: 'connect' });
+    await fixture.online();
+    fixture.send(upgrade);
+    const online: Snapshot = await fixture.online();
+    expect(online).toMatchObject({ enabled: true, error: null, ...binding });
+    expect(online).not.toHaveProperty('folderAccess');
+    const after: ConnectorHostLocalGrant | null = await fixture.grant();
+    expect(after).toMatchObject({
+        journalId: before?.journalId,
+        profile: {
+            enabled: true,
+            directory: fixture.folder,
+            grantId: before?.profile.grantId,
+            grantRevision: 3n,
+        },
+    });
+    expect(after).not.toHaveProperty('folders');
+    expect(after?.profile.tools).toContain(ConnectorHostTool.FileWrite);
+    expect(after?.profile.tools).toContain(ConnectorHostTool.ProcessStart);
+    fixture.send({ ...enable, revision: '3' });
+    const full: Snapshot = await fixture.online();
+    expect(full['enabled']).toBe(true);
+    expect(full['error']).toBeTypeOf('string');
+    expect(await fixture.grant()).toEqual(after);
+});
+
+it('keeps a concurrent local revocation that wins the lock before a reviewed folder upgrade', async (): Promise<void> => {
+    await using fixture: DesktopFixture = await DesktopFixture.isolated();
+    await fixture.link();
+    const target = { environmentId: 'desktop', folder: fixture.folder } as const;
+    fixture.send({
+        action: 'folders',
+        ...target,
+        operation: 'start',
+        path: fixture.folder,
+        revision: '',
+    });
+    expect(await fixture.online()).toMatchObject({ folderAccess: { revision: '1' } });
+    // Both writers use the real installer. The competing local writer finishes first.
+    const install: typeof ConnectorHostGrant.install =
+        ConnectorHostGrant.install.bind(ConnectorHostGrant);
+    vi.spyOn(ConnectorHostGrant, 'install').mockImplementationOnce(
+        async (...args: Parameters<typeof install>): Promise<ConnectorHostLocalGrant> => {
+            const [identity, directory, , signal] = args;
+            await install(identity, directory, false, signal);
+            return await install(...args);
+        },
+    );
+    fixture.send({ action: 'enable', ...target, revision: '1' });
+    const refused: Snapshot = await fixture.settled();
+    expect(refused['error']).toBeTypeOf('string');
+    expect(refused).toMatchObject({ state: 'paused', enabled: false });
+    expect(await fixture.grant()).toMatchObject({
+        profile: { enabled: false, grantRevision: 2n },
+    });
+    fixture.send({ action: 'connect' });
+    await fixture.online();
+    fixture.send({ action: 'enable', ...target });
+    expect(await fixture.online()).toMatchObject({ enabled: true, error: null });
 });
 
 it('keeps polling a late-issued code after the original setup deadline', async (): Promise<void> => {

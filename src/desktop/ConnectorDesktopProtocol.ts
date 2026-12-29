@@ -54,7 +54,12 @@ export interface DesktopFolderAccess {
     readonly revision: string;
     readonly roots: readonly Pick<ApprovedFolder, 'path' | 'writable'>[];
 }
-export interface DesktopFolders extends FolderChange, Omit<DesktopEnable, 'action'> {
+/** The computer and task directory shown during a local review. */
+interface DesktopTarget {
+    readonly environmentId: string;
+    readonly folder: string;
+}
+export interface DesktopFolders extends FolderChange, DesktopTarget {
     readonly action: typeof DesktopAction.Folders;
 }
 
@@ -90,10 +95,10 @@ export interface DesktopSetup {
     readonly name: string;
     readonly folder: string;
 }
-export interface DesktopEnable {
+export interface DesktopEnable extends DesktopTarget {
     readonly action: typeof DesktopAction.Enable;
-    readonly environmentId: string;
-    readonly folder: string;
+    /** Present only when explicitly replacing the reviewed folder approval. */
+    readonly revision?: string;
 }
 export const McpOperation = { List: 'list', Add: 'add', Remove: 'remove', Check: 'check' } as const;
 export const McpFailure = {
@@ -107,7 +112,7 @@ export const McpFailure = {
 } as const;
 export type McpFailure = (typeof McpFailure)[keyof typeof McpFailure];
 
-export interface DesktopMcp extends Omit<DesktopEnable, 'action'> {
+export interface DesktopMcp extends DesktopTarget {
     readonly action: typeof DesktopAction.Mcp;
     readonly requestId: string;
     readonly operation: (typeof McpOperation)[keyof typeof McpOperation];
@@ -135,6 +140,8 @@ export interface DesktopMcpCheck {
 }
 export type DesktopCommand =
     DesktopControl | DesktopSetup | DesktopEnable | DesktopMcp | DesktopFolders;
+
+const folderRevision: RegExp = /^[1-9]\d{0,19}$/u;
 
 /** Only the local catalog command may carry an MCP import, as one bounded text field. */
 export function desktopCommand(line: string): DesktopCommand {
@@ -209,7 +216,7 @@ export function desktopCommand(line: string): DesktopCommand {
                     typeof revision !== 'string' ||
                     (operation === FolderOperation.Start
                         ? path !== folder || revision !== ''
-                        : path === folder || !/^[1-9]\d{0,19}$/u.test(revision))
+                        : path === folder || !folderRevision.test(revision))
                 ) {
                     throw new Error('Invalid folder request');
                 }
@@ -262,8 +269,16 @@ export function desktopCommand(line: string): DesktopCommand {
                 };
             }
             if (action === DesktopAction.Enable) {
-                Boundary.record(value, ['action', 'folder', 'environmentId']);
-                return { action, folder, environmentId: Boundary.id(value['environmentId']) };
+                Boundary.record(value, ['action', 'folder', 'environmentId', 'revision']);
+                const environmentId: string = Boundary.id(value['environmentId']);
+                if (!Object.hasOwn(value, 'revision')) {
+                    return { action, folder, environmentId };
+                }
+                const revision: unknown = value['revision'];
+                if (typeof revision !== 'string' || !folderRevision.test(revision)) {
+                    throw new Error('Invalid folder approval revision');
+                }
+                return { action, folder, environmentId, revision };
             }
             Boundary.record(value, ['action', 'name', 'folder']);
             const name: string = ConnectorEnrollmentCodec.name(value['name']);

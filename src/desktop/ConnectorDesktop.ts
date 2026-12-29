@@ -246,9 +246,11 @@ export class ConnectorDesktop {
                     if (
                         command.action === DesktopAction.Enable &&
                         (this.#state !== DesktopState.Online ||
-                            this.#settings.enabled ||
                             command.environmentId !== this.#settings.environmentId ||
-                            command.folder !== this.#settings.folder)
+                            command.folder !== this.#settings.folder ||
+                            (command.revision === undefined
+                                ? this.#settings.enabled
+                                : this.#settings.folderAccess?.revision !== command.revision))
                     ) {
                         this.#error =
                             'Review the current online computer and its task folder before enabling access.';

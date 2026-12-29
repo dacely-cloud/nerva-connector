@@ -52,7 +52,12 @@ export class ConnectorHostGrant {
         );
     }
 
-    /** Installation occurs only after the CLI/wizard's explicit full-computer review and runtime shutdown. */
+    /**
+     * Install the local approval after review and runtime shutdown.
+     *
+     * @param reviewed - When supplied, match the review against the verified state held under the
+     * installation lock. A different local writer may have changed it after the review was shown.
+     */
     public static async install(
         identity: ConnectorClientIdentity,
         directory: string,
@@ -60,6 +65,7 @@ export class ConnectorHostGrant {
         signal: AbortSignal,
         reviewedDirectory?: string,
         folders?: readonly ApprovedFolder[],
+        reviewed?: (current: ConnectorHostLocalGrant | null) => boolean,
     ): Promise<ConnectorHostLocalGrant> {
         if (
             identity.settings.slot !== 0 ||
@@ -88,6 +94,9 @@ export class ConnectorHostGrant {
             ConnectorDirectoryPurpose.Installation,
         );
         const previous: ConnectorHostLocalGrant | null = await this.read(identity);
+        if (reviewed && !reviewed(previous)) {
+            throw new Error('Folder approval changed');
+        }
         if (
             previous === null &&
             ((await owner.exists('host-journal')) || (await owner.exists('host-ready')))

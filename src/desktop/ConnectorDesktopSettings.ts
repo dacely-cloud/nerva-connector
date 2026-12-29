@@ -42,6 +42,7 @@ interface DesktopEnrollment {
     readonly enrollmentId: string;
     readonly publicKey: string;
     readonly directory: string | null;
+    readonly folderGrantId?: string;
     readonly folderAccess?: DesktopFolderAccess;
 }
 
@@ -207,6 +208,25 @@ export class ConnectorDesktopSettings {
         }
     }
 
+    /** Match the local review against the grant the installer is about to replace under its lock. */
+    static #reviewedEnable(
+        expected: DesktopEnrollment,
+        review: DesktopEnable,
+        grant: ConnectorHostLocalGrant | null,
+    ): boolean {
+        if (review.revision === undefined) {
+            return expected.directory === null && !grant?.profile.enabled;
+        }
+        return (
+            expected.folderAccess?.revision === review.revision &&
+            grant?.folders !== undefined &&
+            grant.profile.enabled &&
+            grant.profile.grantId === expected.folderGrantId &&
+            grant.profile.grantRevision.toString() === review.revision &&
+            grant.profile.directory === review.folder
+        );
+    }
+
     /** Recheck the device after joining the runtime. No preferences or stale IPC can approve another enrollment. */
     public async access(
         review: DesktopEnable | DesktopFolders | null,
@@ -231,10 +251,10 @@ export class ConnectorDesktopSettings {
                 );
                 await ConnectorLogout.requireActive(owner.directory);
                 ConnectorDesktopSettings.#requireDevice(identity, expected);
-                const grant: ConnectorHostLocalGrant | null =
-                    await ConnectorHostGrant.read(identity);
                 let updated: ConnectorHostLocalGrant | null = null;
                 if (review === null) {
+                    const grant: ConnectorHostLocalGrant | null =
+                        await ConnectorHostGrant.read(identity);
                     if (grant?.profile.enabled === true) {
                         await ConnectorHostGrant.install(
                             identity,
@@ -261,6 +281,8 @@ export class ConnectorDesktopSettings {
                     }
                     let folders: readonly ApprovedFolder[] | undefined;
                     if (review.action === DesktopAction.Folders) {
+                        const grant: ConnectorHostLocalGrant | null =
+                            await ConnectorHostGrant.read(identity);
                         if (
                             review.operation === FolderOperation.Start
                                 ? grant?.profile.enabled
@@ -276,8 +298,6 @@ export class ConnectorDesktopSettings {
                             grant?.folders,
                             review,
                         );
-                    } else if (grant?.profile.enabled) {
-                        throw new Error('Access already approved');
                     }
                     updated = await ConnectorHostGrant.install(
                         identity,
@@ -286,6 +306,14 @@ export class ConnectorDesktopSettings {
                         signal,
                         review.folder,
                         folders,
+                        review.action === DesktopAction.Enable
+                            ? (current: ConnectorHostLocalGrant | null): boolean =>
+                                  ConnectorDesktopSettings.#reviewedEnable(
+                                      expected,
+                                      review,
+                                      current,
+                                  )
+                            : undefined,
                     );
                 }
                 return ConnectorDesktopSettings.#binding(identity, updated);
@@ -315,6 +343,7 @@ export class ConnectorDesktopSettings {
             directory: grant?.profile.enabled === true ? grant.profile.directory : null,
             ...(grant?.folders
                 ? {
+                      folderGrantId: grant.profile.grantId,
                       folderAccess: {
                           revision: grant.profile.grantRevision.toString(),
                           roots: grant.folders.map(({ path, writable }: ApprovedFolder) => ({
