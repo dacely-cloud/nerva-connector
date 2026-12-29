@@ -98,6 +98,8 @@ import {
     type WorkspaceDiagnosticReport,
 } from '../workspace/WorkspaceDiagnostic.js';
 import { ConnectorCommandName } from '../install/ConnectorCommandName.js';
+import { ConnectorHeadlessCommand } from '../headless/ConnectorHeadlessCommand.js';
+import { ConnectorHeadlessRunner } from '../headless/ConnectorHeadlessRunner.js';
 
 /** Named local entry points separate confined grants from explicitly authorized host-user MCP access. */
 enum ConnectorLocalCommand {
@@ -105,6 +107,7 @@ enum ConnectorLocalCommand {
     Connector = 'connector',
     HostMcp = 'host-mcp',
     HostAccess = 'host-access',
+    Headless = 'headless',
     Service = 'service',
     ServiceRun = 'service-run',
     Connect = 'connect',
@@ -181,6 +184,15 @@ try {
         await ConnectorHostAccessCommand.run(args, stop.signal);
     } else if (consoleSource !== null && process.stdin.isTTY && process.stdout.isTTY) {
         await new ConnectorConsoleApp(consoleSource).run(stop.signal);
+    } else if (cloud && consoleSource !== null) {
+        process.exitCode = await new ConnectorHeadlessRunner(
+            consoleSource.path,
+            (line: string): void => {
+                process.stdout.write(line + '\n');
+            },
+        ).run(stop.signal);
+    } else if (args[0] === ConnectorLocalCommand.Headless.valueOf()) {
+        await ConnectorHeadlessCommand.run(args, stop.signal);
     } else if (args[0] === ConnectorLocalCommand.Logout.valueOf()) {
         if (!(
             args.length === 1 ||
@@ -222,6 +234,7 @@ try {
                     'status         Check connection status',
                     'logout         Unpair this machine and pair again',
                     'setup [--name N] [--folder DIR] [--access pairing-only|full-computer]',
+                    ...ConnectorHeadlessCommand.usage,
                     'permissions    Approve local Linux file access',
                     HostMcpCommand.usage,
                     'mcp-auth login|logout URL',
@@ -461,14 +474,10 @@ try {
         args[2] !== undefined
     ) {
         progress.update({ stage: ConnectorStartupStage.LocalSecurity });
-        const configurationFile: string = cloud
-            ? await ConnectorCloudConfiguration.prepare(
-                  args[2] === '' ? await ConnectorCloudConfiguration.defaultDirectory() : args[2],
-                  stop.signal,
-              )
-            : args[1] === '--installation'
-              ? (await ConnectorInstallation.read(args[2], stop.signal)).pairingFile
-              : args[2];
+        const configurationFile: string =
+            args[1] === '--installation'
+                ? (await ConnectorInstallation.read(args[2], stop.signal)).pairingFile
+                : args[2];
         const completed: ConnectorPairCompleted | null = await pair(
             configurationFile,
             stop.signal,
@@ -589,9 +598,12 @@ try {
             ? caught.message
             : (args[0] === ConnectorLocalCommand.HostMcp.valueOf() ||
                     args[0] === ConnectorLocalCommand.HostAccess.valueOf() ||
+                    args[0] === ConnectorLocalCommand.Headless.valueOf() ||
                     args[0] === ConnectorLocalCommand.Setup.valueOf()) &&
                 caught instanceof Error
-              ? caught.message
+              ? args[0] === ConnectorLocalCommand.Headless.valueOf() && stop.signal.aborted
+                  ? 'Stopped.'
+                  : caught.message
               : args[0] === ConnectorLocalCommand.Logout.valueOf()
                 ? `Pairing preserved. Retry ${ConnectorCommandName.value} logout when connected.`
                 : 'Connector configuration or runtime failed';

@@ -98,6 +98,14 @@ other local account's primary group. The installers, the connector and the nativ
 device state stays separately in `~/.local/share/nerva-connector`. Stop the connector before manually running
 another installer.
 
+`connector headless setup` links a server from its terminal and keeps the installed launcher running: root gets the
+systemd unit `/etc/systemd/system/nerva-connector.service`, another account gets the same unit in
+`~/.config/systemd/user` with lingering turned on, and a system without systemd gets a detached process recorded in
+`~/.local/state/nerva-connector/headless.json`. The unit carries the `PATH` of the shell that ran the setup and no
+other variable of it. Started without a terminal, the launcher runs unattended: it retries failures, installs updates
+when nothing runs, and exits with status 78, which the unit does not restart, once the server is unlinked. The website
+serves the `install.sh` that installs or updates the package and then runs this setup.
+
 The Mac disk image contains **Nerva Connector.app** and an **Applications** shortcut. Its application opens the
 existing local permission and pairing console in Terminal. The generated bundle is ad-hoc signed and verified,
 which checks its integrity but does not provide Developer ID or notarization. For public macOS distribution,

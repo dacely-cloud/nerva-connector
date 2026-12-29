@@ -91,7 +91,9 @@ if (arguments_.length === 1 && arguments_[0] === '--version') {
     } catch (caught: unknown) {
         log.record('update-supervisor-failed', { reason: ConnectorConnectionLog.error(caught) });
         process.stderr.write(
-            'Nerva Connector could not start its update supervisor. See updater.log beside the connection log.\n',
+            caught instanceof Error && 'code' in caught && caught.code === 'EADDRINUSE'
+                ? 'Nerva Connector is already running for this account. Close its other window, or see connector headless status.\n'
+                : 'Nerva Connector could not start its update supervisor. See updater.log beside the connection log.\n',
         );
         process.exitCode = 1;
     } finally {

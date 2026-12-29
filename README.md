@@ -83,6 +83,42 @@ account link. Debian, Ubuntu and their derivatives create `~/.local` and `~/.loc
 same-named group, which counts as yours. If the installer names a folder that other accounts can change, remove
 their write access with `chmod go-w` on that folder, or choose another `--destination`.
 
+### Linux server without a screen
+
+Paste this into the server's terminal, over SSH for example:
+
+```sh
+curl -fsSL https://nervalabs.com/downloads/connector/linux/install.sh | sh
+```
+
+It downloads the current version for the server's processor, checks it, asks whether Nexa may use the server, and
+shows a code. Open **https://nervalabs.com/chat/connectors** in any browser, choose **Add machine** and enter the
+code. The connector then runs in the background and starts with the server.
+
+Nexa works as the account that ran the command. Run it as root when Nexa should install software or change the
+system. Without root, the connector runs as a service of that account; the setup may ask for `sudo` once, so that it
+also runs while nobody is logged in. Ubuntu, Debian, Fedora and other glibc systems on x86-64 or ARM64 are supported.
+
+Options go after `sh -s --`. With `--access`, no question is asked:
+
+```sh
+curl -fsSL https://nervalabs.com/downloads/connector/linux/install.sh | sh -s -- --name "GPU box" --access full-computer
+```
+
+`--folder DIR` chooses where new work starts, and `--access pairing-only` links the server without letting Nexa use
+it. Running the command again updates the connector and keeps the link.
+
+| Command                                       | What it does                                     |
+| --------------------------------------------- | ------------------------------------------------ |
+| `connector headless setup`                    | Link this server, choose the access and start it |
+| `connector headless status`                   | Show the service, link, connection and access    |
+| `connector headless start`, `stop`, `restart` | Control the background connector                 |
+| `connector headless remove`                   | Stop it and remove the service; the link stays   |
+
+A container without systemd, such as a rented GPU pod, gets a plain background process instead. Add
+`~/.local/bin/connector headless start` to its start command so the connector returns after a restart, and keep
+`~/.local` on storage that survives it.
+
 ## First start
 
 The connector asks a few questions. Use the arrow keys and Enter; Esc goes back.
@@ -298,7 +334,7 @@ To remove the computer from your account as well, open the connector and type `/
 - **Windows:** Settings → Apps → Installed apps → **Nerva Connector** → Uninstall. The link and settings stay in
   `%LOCALAPPDATA%\Nerva\Connector`; delete that folder to remove them.
 - **macOS:** delete **Nerva Connector.app**.
-- **Linux:** delete the installed program folder (`~/.local/lib/nerva-connector` by default),
+- **Linux:** on a server, run `connector headless remove` first. Then delete the installed program folder (`~/.local/lib/nerva-connector` by default),
   `~/.local/share/applications/nerva-connector.desktop` and the `~/.local/bin/connector` command.
 
 On macOS and Linux, the account link and settings stay in `~/.local/share/nerva-connector`.
