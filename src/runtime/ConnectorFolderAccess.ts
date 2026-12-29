@@ -224,14 +224,21 @@ export class ConnectorFolderAccess {
                         entry = await lstat(next, { bigint: true });
                     } catch (error: unknown) {
                         if (
-                            write &&
-                            error instanceof Error &&
-                            'code' in error &&
-                            error.code === 'ENOENT'
+                            !(error instanceof Error) ||
+                            !('code' in error) ||
+                            error.code !== 'ENOENT'
                         ) {
+                            throw error;
+                        }
+                        if (write) {
                             break;
                         }
-                        throw error;
+                        throw new HostOperationError(
+                            ConnectorHostErrorCode.NotFound,
+                            'The approved folder holds no entry with this name',
+                            true,
+                            { cause: error },
+                        );
                     }
                     if (
                         entry.dev !== info.dev ||
@@ -246,6 +253,12 @@ export class ConnectorFolderAccess {
                 }
             }
         } catch (cause: unknown) {
+            if (
+                cause instanceof HostOperationError &&
+                cause.code === ConnectorHostErrorCode.NotFound
+            ) {
+                throw cause;
+            }
             throw new HostOperationError(
                 ConnectorHostErrorCode.AdmissionDenied,
                 'This operation requires an approved local folder and the corresponding file permission.',
