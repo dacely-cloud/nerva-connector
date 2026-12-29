@@ -94,7 +94,8 @@ jobs:
                   printf '%s\n' "$help" | grep -q '^  connector status'
                   HOME="$home" "$home/.local/bin/connector" --version
                   printf '%s\n' "$help" | grep -q 'headless setup'
-                  HOME="$home" XDG_STATE_HOME="$home/state" "$home/.local/bin/connector" headless status | grep -q 'not linked'
+                  status=$(HOME="$home" XDG_STATE_HOME="$home/state" "$home/.local/bin/connector" headless status || test "$?" -eq 1)
+                  printf '%s\n' "$status" | grep -q 'not linked'
             - name: Mount and launch the real macOS package
               if: matrix.platform == 'macos'
               shell: bash
