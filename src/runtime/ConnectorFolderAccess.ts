@@ -15,8 +15,12 @@ import {
     type HostFileSnapshot,
 } from '../host/HostWorkspaceTypes.js';
 import { HostFileSnapshotCodec } from '../host/HostFileSnapshotCodec.js';
+import { HostFolderDenied } from '../host/HostFolderDenied.js';
 import { HostOperationError } from '../host/HostOperationError.js';
 import { ConnectorSetupCodec } from './ConnectorSetupCodec.js';
+
+/** An explicit folder rule refused the path. Unexpected failures must still abort the operation. */
+class UnapprovedPath extends Error {}
 
 /** The first record is always the task directory. Identities never leave the local grant. */
 export interface ApprovedFolder {
@@ -158,7 +162,7 @@ export class ConnectorFolderAccess {
             process.platform === 'win32' &&
             (!/^[a-z]:\\/iu.test(path) || path.slice(2).includes(':'))
         ) {
-            throw new Error('Choose a local path');
+            throw new UnapprovedPath('Choose a local path');
         }
         for (const segment of path.split(sep)) {
             if (
@@ -167,7 +171,7 @@ export class ConnectorFolderAccess {
                     (/[. ]$/u.test(segment) ||
                         /^(?:aux|con|nul|prn|com\d|lpt\d)(?:\.|$)/iu.test(segment)))
             ) {
-                throw new Error('Reserved path');
+                throw new UnapprovedPath('Reserved path');
             }
         }
     }
@@ -195,7 +199,7 @@ export class ConnectorFolderAccess {
                     access.path?.startsWith(entry.path + sep) === true,
             );
             if (!root || (write && !root.writable)) {
-                throw new Error('Folder not approved for this operation');
+                throw new UnapprovedPath('Folder not approved for this operation');
             }
             const info: BigIntStats = await lstat(root.path, { bigint: true });
             if (
@@ -203,20 +207,20 @@ export class ConnectorFolderAccess {
                 this.#id(info) !== root.identity ||
                 (await realpath(root.path)) !== root.path
             ) {
-                throw new Error('Folder changed');
+                throw new UnapprovedPath('Folder changed');
             }
             for (const path of [access.path, access.destinationPath]) {
                 if (path === null || (!write && path === root.path)) {
                     continue;
                 }
                 if (!path.startsWith(root.path + sep)) {
-                    throw new Error('Cannot move across folder grants');
+                    throw new UnapprovedPath('Cannot move across folder grants');
                 }
                 this.#segments(path);
                 let next: string = root.path;
                 for (const part of path.slice(root.path.length + 1).split(sep)) {
                     if (!part || part === '.' || part === '..') {
-                        throw new Error('Invalid path');
+                        throw new UnapprovedPath('Invalid path');
                     }
                     next = join(next, part);
                     let entry: BigIntStats;
@@ -245,7 +249,7 @@ export class ConnectorFolderAccess {
                         (!entry.isDirectory() && (!entry.isFile() || entry.nlink !== 1n)) ||
                         (await realpath(next)) !== next
                     ) {
-                        throw new Error('Linked or special path');
+                        throw new UnapprovedPath('Linked or special path');
                     }
                     if (snapshot !== undefined && next === access.path) {
                         HostFileSnapshotCodec.assert(entry, snapshot);
@@ -259,7 +263,11 @@ export class ConnectorFolderAccess {
             ) {
                 throw cause;
             }
-            throw new HostOperationError(
+            const Failure: typeof HostOperationError =
+                cause instanceof UnapprovedPath || HostFolderDenied.pathCode(cause) !== null
+                    ? HostFolderDenied
+                    : HostOperationError;
+            throw new Failure(
                 ConnectorHostErrorCode.AdmissionDenied,
                 'This operation requires an approved local folder and the corresponding file permission.',
                 true,

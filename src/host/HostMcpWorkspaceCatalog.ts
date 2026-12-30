@@ -98,7 +98,7 @@ export class HostMcpWorkspaceCatalog {
         ],
         [
             ConnectorHostTool.DirectoryList,
-            'List a page of directory entries; continue using nextOffset until null.',
+            'List a page per directory. Continue with nextOffset until null. Multiple directories share the page budget equally.',
         ],
         [
             ConnectorHostTool.DirectoryCreate,
@@ -154,6 +154,8 @@ export class HostMcpWorkspaceCatalog {
         ],
     ];
     static readonly #fieldDescriptions: Readonly<Record<string, string>> = {
+        additionalPaths:
+            'Use the same options for each path. A nonempty list returns results in order, each with index and value or errorCode. Index 0 is path.',
         retentionAfterTimeoutMs:
             'Optional finite output retention after the owned timeout. Reclamation follows joined cleanup; unknown cleanup remains explicit. Omit to retain until explicit release.',
     };

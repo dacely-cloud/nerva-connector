@@ -77,18 +77,21 @@ export class ConnectorActivityDescription {
         [ConnectorHostTool.FileStat]: (
             args: ConnectorActivityArguments,
         ): ConnectorActivityDescribed =>
-            ConnectorActivityDescription.#entry(
+            ConnectorActivityDescription.#files(
                 ConnectorActivityKind.ReadFile,
                 "Looking at a file's details",
-                args.text('path'),
+                'Checking',
+                ConnectorActivityDescription.#paths(args),
             ),
         [ConnectorHostTool.DirectoryList]: (
             args: ConnectorActivityArguments,
         ): ConnectorActivityDescribed =>
-            ConnectorActivityDescription.#entry(
+            ConnectorActivityDescription.#files(
                 ConnectorActivityKind.ReadFile,
                 'Listing a folder',
-                args.text('path'),
+                'Listing',
+                ConnectorActivityDescription.#paths(args),
+                'folders',
             ),
         [ConnectorHostTool.FileWrite]: (
             args: ConnectorActivityArguments,
@@ -504,16 +507,21 @@ export class ConnectorActivityDescription {
         return { kind, title, subject: ConnectorActivityDescription.sanitize(subject) };
     }
 
-    /** Names a single file, or the first of several with their number. */
+    static #paths(args: ConnectorActivityArguments): readonly string[] {
+        return [args.text('path'), ...args.texts('additionalPaths', this.#items)];
+    }
+
+    /** Names a single file or folder, or the first of several with their number. */
     static #files(
         kind: ConnectorActivityKind,
         single: string,
         verb: string,
         paths: readonly string[],
+        plural: string = 'files',
     ): ConnectorActivityDescribed {
         const [first = '']: readonly string[] = paths;
         return paths.length > 1
-            ? this.#entry(kind, `${verb} ${paths.length} files`, first)
+            ? this.#entry(kind, `${verb} ${paths.length} ${plural}`, first)
             : this.#entry(kind, single, first);
     }
 

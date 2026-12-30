@@ -60,7 +60,7 @@
     "dependencies": {
         "@dacely/noble-post-quantum": "0.6.1",
         "jsonc-parser": "3.3.1",
-        "nerva-connector-protocol": "https://codeload.github.com/dacely-cloud/nerva-connector-protocol/tar.gz/af38566f3fb3fcbb7246687a86cca40727d3a01e",
+        "nerva-connector-protocol": "https://codeload.github.com/dacely-cloud/nerva-connector-protocol/tar.gz/b6fc5a3abfec452c044ad72db2cbc5cb8fd4e908",
         "oauth4webapi": "3.8.9",
         "smol-toml": "1.9.1",
         "ws": "8.23.4"

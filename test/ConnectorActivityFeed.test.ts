@@ -178,6 +178,21 @@ it('groups host tools into the expected kinds and names their subjects', (): voi
     expect(describe(ConnectorHostTool.DirectoryList, { path: 'C:\\Users' }).title).toBe(
         'Listing a folder',
     );
+    expect(
+        describe(ConnectorHostTool.DirectoryList, { path: 'a', additionalPaths: ['b', 'a'] }),
+    ).toEqual({
+        kind: ConnectorActivityKind.ReadFile,
+        title: 'Listing 3 folders',
+        subject: 'a',
+    });
+    expect(describe(ConnectorHostTool.FileStat, { path: 'a', additionalPaths: ['b'] })).toEqual({
+        kind: ConnectorActivityKind.ReadFile,
+        title: 'Checking 2 files',
+        subject: 'a',
+    });
+    expect(describe(ConnectorHostTool.FileStat, { path: 'a', additionalPaths: [] })).toEqual(
+        describe(ConnectorHostTool.FileStat, { path: 'a' }),
+    );
     expect(describe(ConnectorHostTool.FileWrite, { path: 'a', mode: 'create' }).title).toBe(
         'Creating a file',
     );

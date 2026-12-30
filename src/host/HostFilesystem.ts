@@ -310,6 +310,7 @@ export class HostFilesystem {
         path: string,
         offset: number,
         maximum: number,
+        signal?: AbortSignal,
     ): Promise<HostDirectoryPage> {
         HostWorkspaceValidation.count(offset, 0, 1000000);
         HostWorkspaceValidation.count(maximum, 1, HostWorkspaceLimits.directoryEntries);
@@ -318,6 +319,7 @@ export class HostFilesystem {
         try {
             let index: number = 0;
             while (true) {
+                signal?.throwIfAborted();
                 const entry: Dirent | null = await directory.read();
                 if (entry === null) {
                     return { entries, nextOffset: null };

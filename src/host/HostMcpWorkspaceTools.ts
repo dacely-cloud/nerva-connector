@@ -5,8 +5,13 @@ import {
     ConnectorHostErrorCode,
     ConnectorHostLimits,
     ConnectorHostTool,
+    type ConnectorHostPathBatch,
+    type ConnectorHostPathResult,
 } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
-import type { ConnectorHostArgumentBounds } from 'nerva-connector-protocol/protocol/ConnectorHostArgumentContract.js';
+import {
+    ConnectorHostArgumentContracts,
+    type ConnectorHostArgumentBounds,
+} from 'nerva-connector-protocol/protocol/ConnectorHostArgumentContract.js';
 import {
     ConnectorHostByteEncoding,
     ConnectorHostHttpMethod,
@@ -23,7 +28,9 @@ import {
 } from 'nerva-connector-protocol/protocol/ConnectorHostArgumentValidation.js';
 import { SystemInfo } from '../system/SystemInfo.js';
 import { HostFileSnapshotCodec } from './HostFileSnapshotCodec.js';
+import { HostFolderDenied } from './HostFolderDenied.js';
 import { HostWorkspace } from './HostWorkspace.js';
+import { HostWorkspaceValidation } from './HostWorkspaceValidation.js';
 import { HostMcpWorkspaceCatalog } from './HostMcpWorkspaceCatalog.js';
 import { HostDesktopCoordinates } from './HostDesktopCoordinates.js';
 import { HostDesktopWindowSelection } from './HostDesktopWindowSelection.js';
@@ -38,6 +45,8 @@ import {
 } from './HostDesktopTypes.js';
 import {
     HostWorkspaceLimits,
+    type HostDirectoryPage,
+    type HostFileMetadata,
     type HostProcessRequest,
     type HostProcessSnapshot,
     type HostProcessOutput,
@@ -343,10 +352,15 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                         args.optionalDecimal('offset', 0n),
                     ),
                 });
-            case ConnectorHostTool.FileStat:
-                return this.#serialize(
-                    await host.stat(args.text('path'), args.optionalBoolean('follow', false)),
+            case ConnectorHostTool.FileStat: {
+                const follow: boolean = args.optionalBoolean('follow', false);
+                return this.#paths(
+                    args.text('path'),
+                    args.list('additionalPaths'),
+                    signal,
+                    (path: string): Promise<HostFileMetadata> => host.stat(path, follow, signal),
                 );
+            }
             case ConnectorHostTool.FilePublish:
                 await host.publish(args.text('source'), args.text('destination'));
                 return '{"published":true}';
@@ -356,17 +370,24 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
             case ConnectorHostTool.FileChmod:
                 await host.chmod(args.text('path'), args.integer('mode'));
                 return '{"changed":true}';
-            case ConnectorHostTool.DirectoryList:
-                return this.#serialize(
-                    await host.list(
-                        args.text('path'),
-                        args.optionalInteger('offset', 0),
-                        args.optionalInteger(
-                            'maximumEntries',
-                            Math.min(100, this.#bounds.maximumDirectoryEntries),
-                        ),
+            case ConnectorHostTool.DirectoryList: {
+                const additional: readonly string[] = args.list('additionalPaths');
+                const offset: number = args.optionalInteger('offset', 0);
+                const maximum: number = args.optionalInteger(
+                    'maximumEntries',
+                    ConnectorHostArgumentContracts.directoryPageSize(
+                        this.#argumentBounds,
+                        additional.length + 1,
                     ),
                 );
+                return this.#paths(
+                    args.text('path'),
+                    additional,
+                    signal,
+                    (path: string): Promise<HostDirectoryPage> =>
+                        host.list(path, offset, maximum, signal),
+                );
+            }
             case ConnectorHostTool.DirectoryCreate:
                 await host.mkdir(args.text('path'), args.boolean('recursive'));
                 return '{"created":true}';
@@ -500,6 +521,42 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
             timeoutMs: args.integer('timeoutMs'),
             ...(retention === undefined ? {} : { retentionAfterTimeoutMs: retention }),
         };
+    }
+
+    /**
+     * Validate the whole request first, then authorize and observe each occurrence separately.
+     * Only a path-specific refusal can be returned beside other results. Losing consent,
+     * cancellation or a host failure discards the group and starts no further operations.
+     */
+    async #paths<Value>(
+        first: string,
+        additional: readonly string[],
+        signal: AbortSignal,
+        read: (path: string) => Promise<Value>,
+    ): Promise<string> {
+        if (additional.length === 0) {
+            return this.#serialize(await read(first));
+        }
+        const paths: readonly string[] = [first, ...additional];
+        for (const path of paths) {
+            HostWorkspaceValidation.path(path, this.workspace.directory);
+        }
+        const results: ConnectorHostPathResult<Value>[] = [];
+        for (const [index, path] of paths.entries()) {
+            signal.throwIfAborted();
+            try {
+                results.push({ index, value: await read(path) });
+            } catch (cause: unknown) {
+                signal.throwIfAborted();
+                const errorCode: ConnectorHostErrorCode | null = HostFolderDenied.pathCode(cause);
+                if (errorCode === null) {
+                    throw cause;
+                }
+                results.push({ index, errorCode });
+            }
+        }
+        signal.throwIfAborted();
+        return this.#serialize<ConnectorHostPathBatch<Value>>({ results });
     }
 
     /** The contract has already checked the encoding and the decoded size against the transport chunk. */

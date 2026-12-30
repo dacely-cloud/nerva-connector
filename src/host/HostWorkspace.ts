@@ -296,21 +296,35 @@ export class HostWorkspace implements AsyncDisposable {
     }
 
     /** Stat observes ordinary host metadata, including links. */
-    public async stat(path: string, follow: boolean = false): Promise<HostFileMetadata> {
+    public async stat(
+        path: string,
+        follow: boolean = false,
+        signal?: AbortSignal,
+    ): Promise<HostFileMetadata> {
         return await this.#file(
             HostOperation.Stat,
             path,
-            (absolute: string): Promise<HostFileMetadata> => HostFilesystem.stat(absolute, follow),
+            (absolute: string): Promise<HostFileMetadata> => {
+                signal?.throwIfAborted();
+                return HostFilesystem.stat(absolute, follow);
+            },
         );
     }
 
     /** Streaming listing returns a bounded page. */
-    public async list(path: string, offset: number, maximum: number): Promise<HostDirectoryPage> {
+    public async list(
+        path: string,
+        offset: number,
+        maximum: number,
+        signal?: AbortSignal,
+    ): Promise<HostDirectoryPage> {
         return await this.#file(
             HostOperation.List,
             path,
-            (absolute: string): Promise<HostDirectoryPage> =>
-                HostFilesystem.list(absolute, offset, maximum),
+            (absolute: string): Promise<HostDirectoryPage> => {
+                signal?.throwIfAborted();
+                return HostFilesystem.list(absolute, offset, maximum, signal);
+            },
         );
     }
 
