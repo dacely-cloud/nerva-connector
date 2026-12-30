@@ -16,6 +16,22 @@ interface Replacement {
     readonly name: string;
 }
 
+/** Starting with uppercase, underscore or dollar excludes every reserved word in modules. */
+const initial = '$_ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const following: string = initial + 'abcdefghijklmnopqrstuvwxyz0123456789';
+
+/** Enumerate identifiers in increasing byte length. The caller filters all names used by the program. */
+function bindingName(index: number): string {
+    let remaining: number = index;
+    let suffix: string = '';
+    while (remaining >= initial.length) {
+        remaining -= initial.length;
+        suffix = following.charAt(remaining % following.length) + suffix;
+        remaining = Math.floor(remaining / following.length);
+    }
+    return initial.charAt(remaining) + suffix;
+}
+
 /** Keep identifiers separate from adjacent words, Unicode code units and escaped identifiers. */
 function padding(code: string, index: number): string {
     return /[A-Za-z0-9_$\\\u0080-\uffff]/u.test(code.charAt(index)) ? ' ' : '';
@@ -89,10 +105,10 @@ export function shareBundleStrings(code: string): string {
         if (offsets.length === 1) {
             break;
         }
-        while (names.has('$' + sequence.toString(36))) {
-            sequence++;
+        let name: string = bindingName(sequence);
+        while (names.has(name)) {
+            name = bindingName(++sequence);
         }
-        const name: string = '$' + sequence.toString(36);
         const binding: string = name + '=' + source;
         let saved: number = offsets.length * (Buffer.byteLength(source) - name.length);
         for (const offset of offsets) {
