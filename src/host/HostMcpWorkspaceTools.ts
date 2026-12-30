@@ -5,6 +5,7 @@ import {
     ConnectorHostErrorCode,
     ConnectorHostLimits,
     ConnectorHostTool,
+    type ConnectorHostInspectedFile,
     type ConnectorHostPathBatch,
     type ConnectorHostPathResult,
 } from 'nerva-connector-protocol/protocol/ConnectorHost.js';
@@ -44,6 +45,7 @@ import {
     type HostDesktopTextField,
 } from './HostDesktopTypes.js';
 import {
+    HostFileKind,
     HostWorkspaceLimits,
     type HostDirectoryPage,
     type HostFileMetadata,
@@ -62,6 +64,9 @@ interface HostEncodedRead extends Omit<HostFileRead, 'bytes'> {
     readonly encoding: ConnectorHostByteEncoding;
     readonly data: string;
 }
+
+/** One file has its own followed stat and optional descriptor-checked contents. */
+type InspectedFile = ConnectorHostInspectedFile<HostFileMetadata, HostEncodedRead>;
 
 /**
  * Full-computer tools exposed to an explicitly authorized MCP stdio session.
@@ -333,6 +338,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                 const snapshot: HostFileSnapshot | undefined =
                     pinned === null ? undefined : HostFileSnapshotCodec.decode(pinned);
                 const additional: readonly string[] = args.list('additionalPaths');
+                const inspect: boolean = args.optionalBoolean('inspectAndRead', false);
                 const offset: bigint = args.optionalDecimal('offset', 0n);
                 if (additional.length !== 0) {
                     HostWorkspaceValidation.offset(offset);
@@ -351,15 +357,44 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
                     args.text('path'),
                     additional,
                     signal,
-                    async (path: string): Promise<HostEncodedRead> => {
-                        const { bytes, ...metadata }: HostFileRead = await host.read(
-                            path,
-                            offset,
-                            maximum,
-                            snapshot,
-                            signal,
-                        );
-                        return { ...metadata, ...this.#bytes(bytes) };
+                    async (path: string): Promise<HostEncodedRead | InspectedFile> => {
+                        const metadata: HostFileMetadata | undefined = inspect
+                            ? await host.stat(path, true, signal)
+                            : undefined;
+                        signal.throwIfAborted();
+                        if (
+                            metadata &&
+                            (metadata.kind !== HostFileKind.File || metadata.size > BigInt(maximum))
+                        ) {
+                            return { metadata };
+                        }
+                        try {
+                            const { bytes, ...range }: HostFileRead = await host.read(
+                                path,
+                                offset,
+                                maximum,
+                                metadata ?? snapshot,
+                                signal,
+                            );
+                            signal.throwIfAborted();
+                            const read: HostEncodedRead = { ...range, ...this.#bytes(bytes) };
+                            return metadata ? { metadata, read } : read;
+                        } catch (cause: unknown) {
+                            signal.throwIfAborted();
+                            if (metadata === undefined) {
+                                throw cause;
+                            }
+                            // Never turn a revoked grant or a machine-wide failure into a path result.
+                            const readError: ConnectorHostErrorCode | null =
+                                HostOperationError.code(cause) ===
+                                ConnectorHostErrorCode.SnapshotChanged
+                                    ? ConnectorHostErrorCode.SnapshotChanged
+                                    : HostFolderDenied.pathCode(cause);
+                            if (readError === null) {
+                                throw cause;
+                            }
+                            return { metadata, readError };
+                        }
                     },
                 );
             }

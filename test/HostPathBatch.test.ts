@@ -192,6 +192,16 @@ it.each(observations)(
             expect(separate[3]?.resultJson).toBe(
                 '{"offset":"1","nextOffset":"2","size":"2","eof":true,"encoding":"base64","data":"/w=="}',
             );
+            const options: HostJsonObject = { inspectAndRead: true, offset: '0', maximumBytes: 4 };
+            const checked: ConnectorHostResponse[] = [];
+            for (const name of [path, ...additionalPaths]) {
+                checked.push(await request({ ...options, path: name }));
+            }
+            checkResults(await request({ ...options, path, additionalPaths }), checked);
+            expect(checked[0]?.resultJson).toContain('"data":"xéZ"');
+            expect(checked[1]?.errorCode).toBe(ConnectorHostErrorCode.NotFound);
+            expect(checked[2]?.errorCode).toBe(ConnectorHostErrorCode.AdmissionDenied);
+            expect(checked[3]?.resultJson).toContain('"data":"AP8="');
             if (process.env['NERVA_BENCH_PATHS'] === '1') {
                 await measureReads(fixture.tasks, request);
             }

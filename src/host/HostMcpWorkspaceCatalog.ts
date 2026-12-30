@@ -154,6 +154,8 @@ export class HostMcpWorkspaceCatalog {
         ],
     ];
     static readonly #fieldDescriptions: Readonly<Record<string, string>> = {
+        inspectAndRead:
+            'Start at zero without a supplied snapshot. Return followed metadata for each path and, for regular files that fit, the generation-checked read or readError.',
         additionalPaths:
             'Use the same options for each path. A nonempty list returns results in order, each with index and value or errorCode. Index 0 is path.',
         retentionAfterTimeoutMs:

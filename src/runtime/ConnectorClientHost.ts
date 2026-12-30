@@ -997,7 +997,11 @@ export class ConnectorClientHost implements AsyncDisposable {
                       grantId: permit.request.grantId,
                       grantRevision: permit.request.grantRevision,
                       expiresAtMs: permit.expiresAtMs,
-                      tools: [permit.request.toolName],
+                      tools:
+                          permit.request.toolName === ConnectorHostTool.FileRead &&
+                          access?.operation === HostOperation.Stat
+                              ? [ConnectorHostTool.FileRead, ConnectorHostTool.FileStat]
+                              : [permit.request.toolName],
                   },
             access === undefined ? [] : [access],
         );
