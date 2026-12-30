@@ -5,6 +5,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
     ConnectorHostErrorCode,
+    ConnectorHostLimits,
     ConnectorHostOutcome,
     ConnectorHostTool,
     type ConnectorHostCompletion,
@@ -15,7 +16,11 @@ import { expect, it, vi, type MockInstance } from 'vitest';
 import { HostFilesystem } from '../src/host/HostFilesystem.js';
 import type { HostJsonObject } from '../src/host/HostMcpProtocol.js';
 import { HostMcpWorkspaceTools } from '../src/host/HostMcpWorkspaceTools.js';
-import type { HostFileMetadata, HostWorkspaceAccess } from '../src/host/HostWorkspaceTypes.js';
+import type {
+    HostFileMetadata,
+    HostFileRead,
+    HostWorkspaceAccess,
+} from '../src/host/HostWorkspaceTypes.js';
 import type { ConnectorClientHost } from '../src/runtime/ConnectorClientHost.js';
 import {
     ConnectorFolderAccess,
@@ -26,8 +31,70 @@ import type { ConnectorHostLocalGrant } from '../src/runtime/ConnectorHostGrantT
 import { ConnectorHostFixture } from './support/ConnectorHostFixture.js';
 import { HostWorkspaceFixture } from './support/HostWorkspaceFixture.js';
 
-const observations = [ConnectorHostTool.FileStat, ConnectorHostTool.DirectoryList] as const;
+const observations = [
+    ConnectorHostTool.FileStat,
+    ConnectorHostTool.DirectoryList,
+    ConnectorHostTool.FileRead,
+] as const;
 type Observation = (typeof observations)[number];
+type Request = (args: HostJsonObject) => Promise<ConnectorHostResponse>;
+
+/** Compare a signed group byte-for-byte with each original operation's independent reply. */
+function checkResults(
+    together: ConnectorHostResponse,
+    separate: readonly ConnectorHostResponse[],
+): void {
+    expect(together.outcome).toBe(ConnectorHostOutcome.Succeeded);
+    const results: string[] = separate.map((item: ConnectorHostResponse, index: number): string =>
+        item.errorCode === null
+            ? `{"index":${index},"value":${item.resultJson}}`
+            : JSON.stringify({ index, errorCode: item.errorCode }),
+    );
+    expect(together.resultJson).toBe(`{"results":[${results.join(',')}]}`);
+}
+
+/** Replay a search over small independent files with identical grants, offsets and windows. */
+async function measureReads(directory: string, request: Request): Promise<void> {
+    const paths: string[] = [];
+    for (let index: number = 0; index < 42; index++) {
+        const path: string = join(directory, `source-${index}.txt`);
+        await writeFile(path, `Example ${index}\n`.repeat(80));
+        paths.push(path);
+    }
+    const maximumBytes: number = ConnectorHostLimits.chunkBytes;
+    const width: number = Math.floor(ConnectorHostLimits.outputBytes / maximumBytes);
+    const separate: ConnectorHostResponse[] = [];
+    const together: ConnectorHostResponse[] = [];
+    const start: number = performance.now();
+    for (const path of paths) {
+        separate.push(await request({ path, offset: '0', maximumBytes }));
+    }
+    const middle: number = performance.now();
+    for (let index: number = 0; index < paths.length; index += width) {
+        together.push(
+            await request({
+                path: paths[index],
+                additionalPaths: paths.slice(index + 1, index + width),
+                offset: '0',
+                maximumBytes,
+            }),
+        );
+    }
+    const end: number = performance.now();
+    for (const response of separate) {
+        expect(response.outcome).toBe(ConnectorHostOutcome.Succeeded);
+    }
+    for (const [index, response] of together.entries()) {
+        checkResults(response, separate.slice(index * width, (index + 1) * width));
+    }
+    console.info(
+        'Signed reads, separate and grouped calls, ms',
+        separate.length,
+        together.length,
+        middle - start,
+        end - middle,
+    );
+}
 
 it.each(observations)(
     '%s returns every path in order with the same results as separately signed folder requests',
@@ -53,10 +120,10 @@ it.each(observations)(
         const options: HostJsonObject =
             tool === ConnectorHostTool.FileStat
                 ? { follow: true }
-                : { offset: 1, maximumEntries: 1 };
-        const request: (args: HostJsonObject) => Promise<ConnectorHostResponse> = async (
-            args: HostJsonObject,
-        ): Promise<ConnectorHostResponse> => {
+                : tool === ConnectorHostTool.FileRead
+                  ? { offset: '1', maximumBytes: 2 }
+                  : { offset: 1, maximumEntries: 1 };
+        const request: Request = async (args: HostJsonObject): Promise<ConnectorHostResponse> => {
             const permit: ConnectorHostPermit = fixture.permit(
                 grant,
                 ++sequence,
@@ -75,12 +142,22 @@ it.each(observations)(
         };
         const path: string = join(fixture.tasks, 'one');
         const other: string = join(fixture.tasks, 'two');
-        await mkdir(path);
-        await mkdir(other);
-        for (const name of ['first', 'second', 'third']) {
-            await writeFile(join(path, name), name);
+        if (tool === ConnectorHostTool.FileRead) {
+            await writeFile(path, 'xéZ');
+            await writeFile(other, Buffer.from([0, 255]));
+        } else {
+            await mkdir(path);
+            await mkdir(other);
+            for (const name of ['first', 'second', 'third']) {
+                await writeFile(join(path, name), name);
+            }
         }
-        const additionalPaths: string[] = [join(path, 'missing'), fixture.directory, other, path];
+        const additionalPaths: string[] = [
+            join(fixture.tasks, 'missing'),
+            fixture.directory,
+            other,
+            path,
+        ];
         const start: number = performance.now();
         const separate: ConnectorHostResponse[] = [];
         for (const item of [path, ...additionalPaths]) {
@@ -107,49 +184,67 @@ it.each(observations)(
             null,
             null,
         ]);
-        expect(together.outcome).toBe(ConnectorHostOutcome.Succeeded);
-        const results: string[] = separate.map(
-            (item: ConnectorHostResponse, index: number): string =>
-                item.errorCode === null
-                    ? `{"index":${index},"value":${item.resultJson}}`
-                    : JSON.stringify({ index, errorCode: item.errorCode }),
-        );
-        expect(together.resultJson).toBe(`{"results":[${results.join(',')}]}`);
+        checkResults(together, separate);
+        if (tool === ConnectorHostTool.FileRead) {
+            expect(separate[0]?.resultJson).toBe(
+                '{"offset":"1","nextOffset":"3","size":"4","eof":false,"encoding":"utf8","data":"é"}',
+            );
+            expect(separate[3]?.resultJson).toBe(
+                '{"offset":"1","nextOffset":"2","size":"2","eof":true,"encoding":"base64","data":"/w=="}',
+            );
+            if (process.env['NERVA_BENCH_PATHS'] === '1') {
+                await measureReads(fixture.tasks, request);
+            }
+        }
     },
 );
 
-it('loses the entire response when the saved approval is revoked between two lookups', async (): Promise<void> => {
-    await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
-    const grant: ConnectorHostLocalGrant = await fixture.grant();
-    const host: ConnectorClientHost = await fixture.open();
-    const permit: ConnectorHostPermit = fixture.permit(
-        grant,
-        1n,
-        ConnectorHostTool.FileStat,
-        JSON.stringify({ path: '.', additionalPaths: ['.', '.'] }),
-    );
-    const stat: typeof HostFilesystem.stat = HostFilesystem.stat.bind(HostFilesystem);
-    using read: MockInstance<typeof HostFilesystem.stat> = vi
-        .spyOn(HostFilesystem, 'stat')
-        .mockImplementationOnce(
-            async (path: string, follow?: boolean): Promise<HostFileMetadata> => {
-                const value: HostFileMetadata = await stat(path, follow);
-                await rm(join(ConnectorHostGrant.directory(fixture.identity), 'grant.json'));
-                return value;
-            },
+it.each([ConnectorHostTool.FileStat, ConnectorHostTool.FileRead])(
+    '%s loses the entire response when the saved approval is revoked between two lookups',
+    async (tool: Observation): Promise<void> => {
+        await using fixture: ConnectorHostFixture = await ConnectorHostFixture.create();
+        const grant: ConnectorHostLocalGrant = await fixture.grant();
+        const host: ConnectorClientHost = await fixture.open();
+        const file: string = join(fixture.tasks, 'file');
+        await writeFile(file, 'secret');
+        const permit: ConnectorHostPermit = fixture.permit(
+            grant,
+            1n,
+            tool,
+            JSON.stringify({ path: file, additionalPaths: [file, file] }),
         );
-    const completion: ConnectorHostCompletion = await host.execute(
-        permit,
-        permit.leaseId,
-        permit.expiresAtMs,
-    );
-    expect(completion.response).toMatchObject({
-        outcome: ConnectorHostOutcome.Failed,
-        resultJson: null,
-        errorCode: ConnectorHostErrorCode.AdmissionDenied,
-    });
-    expect(read).toHaveBeenCalledTimes(1);
-});
+        const revoke: <Value>(pending: Promise<Value>) => Promise<Value> = async <Value>(
+            pending: Promise<Value>,
+        ): Promise<Value> => {
+            const value: Value = await pending;
+            await rm(join(ConnectorHostGrant.directory(fixture.identity), 'grant.json'));
+            return value;
+        };
+        const stat: typeof HostFilesystem.stat = HostFilesystem.stat.bind(HostFilesystem);
+        const read: typeof HostFilesystem.read = HostFilesystem.read.bind(HostFilesystem);
+        using stats: MockInstance<typeof HostFilesystem.stat> = vi
+            .spyOn(HostFilesystem, 'stat')
+            .mockImplementationOnce((...args: Parameters<typeof stat>): Promise<HostFileMetadata> =>
+                revoke(stat(...args)),
+            );
+        using reads: MockInstance<typeof HostFilesystem.read> = vi
+            .spyOn(HostFilesystem, 'read')
+            .mockImplementationOnce((...args: Parameters<typeof read>): Promise<HostFileRead> =>
+                revoke(read(...args)),
+            );
+        const completion: ConnectorHostCompletion = await host.execute(
+            permit,
+            permit.leaseId,
+            permit.expiresAtMs,
+        );
+        expect(completion.response).toMatchObject({
+            outcome: ConnectorHostOutcome.Failed,
+            resultJson: null,
+            errorCode: ConnectorHostErrorCode.AdmissionDenied,
+        });
+        expect(stats.mock.calls.length + reads.mock.calls.length).toBe(1);
+    },
+);
 
 it.each(observations)(
     '%s checks the shape first and keeps the original scalar form',
@@ -159,7 +254,13 @@ it.each(observations)(
             fixture.host,
             new AbortController().signal,
         );
-        const path: string = fixture.directory;
+        const path: string =
+            tool === ConnectorHostTool.FileRead
+                ? join(fixture.directory, 'empty')
+                : fixture.directory;
+        if (tool === ConnectorHostTool.FileRead) {
+            await writeFile(path, '');
+        }
         using stat: MockInstance<typeof fixture.host.stat> = vi.spyOn(fixture.host, 'stat');
         for (const additionalPaths of [
             null,
@@ -177,7 +278,11 @@ it.each(observations)(
         const single: string = await tools.call(tool, { path });
         expect(await tools.call(tool, { path, additionalPaths: [] })).toBe(single);
         const options: HostJsonObject =
-            tool === ConnectorHostTool.DirectoryList ? { maximumEntries: 1 } : { follow: true };
+            tool === ConnectorHostTool.DirectoryList
+                ? { maximumEntries: 1 }
+                : tool === ConnectorHostTool.FileStat
+                  ? { follow: true }
+                  : {};
         expect(await tools.call(tool, { ...options, path, additionalPaths: [path] })).toBe(
             `{"results":[{"index":0,"value":${single}},{"index":1,"value":${single}}]}`,
         );

@@ -175,6 +175,16 @@ it('groups host tools into the expected kinds and names their subjects', (): voi
         title: 'Reading a file',
         subject: '/home/me/notes.txt',
     });
+    expect(
+        describe(ConnectorHostTool.FileRead, {
+            path: 'first',
+            additionalPaths: ['second', 'first'],
+        }),
+    ).toEqual({
+        kind: ConnectorActivityKind.ReadFile,
+        title: 'Reading 3 files',
+        subject: 'first',
+    });
     expect(describe(ConnectorHostTool.DirectoryList, { path: 'C:\\Users' }).title).toBe(
         'Listing a folder',
     );

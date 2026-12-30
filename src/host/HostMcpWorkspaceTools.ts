@@ -47,6 +47,8 @@ import {
     HostWorkspaceLimits,
     type HostDirectoryPage,
     type HostFileMetadata,
+    type HostFileRead,
+    type HostFileSnapshot,
     type HostProcessRequest,
     type HostProcessSnapshot,
     type HostProcessOutput,
@@ -54,6 +56,12 @@ import {
 import type { HostJsonObject, HostMcpTool, HostMcpTools } from './HostMcpProtocol.js';
 import type { HostMcpWorkspaceBounds } from './HostMcpWorkspaceBounds.js';
 import type { HostReadObservationStart } from './HostReadObservationStart.js';
+
+/** File offsets stay exact until the shared serializer encodes them as decimal strings. */
+interface HostEncodedRead extends Omit<HostFileRead, 'bytes'> {
+    readonly encoding: ConnectorHostByteEncoding;
+    readonly data: string;
+}
 
 /**
  * Full-computer tools exposed to an explicitly authorized MCP stdio session.
@@ -321,19 +329,39 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
             case ConnectorHostTool.ComputerInfo:
                 return this.#serialize(await SystemInfo.read(signal));
             case ConnectorHostTool.FileRead: {
-                const snapshot: ConnectorHostArguments | null = args.optionalRecord('snapshot');
-                const result: Awaited<ReturnType<HostWorkspace['read']>> = await host.read(
-                    args.text('path'),
-                    args.optionalDecimal('offset', 0n),
-                    this.#maximumBytes(args),
-                    snapshot === null ? undefined : HostFileSnapshotCodec.decode(snapshot),
-                    signal,
+                const pinned: ConnectorHostArguments | null = args.optionalRecord('snapshot');
+                const snapshot: HostFileSnapshot | undefined =
+                    pinned === null ? undefined : HostFileSnapshotCodec.decode(pinned);
+                const additional: readonly string[] = args.list('additionalPaths');
+                const offset: bigint = args.optionalDecimal('offset', 0n);
+                if (additional.length !== 0) {
+                    HostWorkspaceValidation.offset(offset);
+                }
+                const maximum: number = args.optionalInteger(
+                    'maximumBytes',
+                    Math.min(
+                        this.#bounds.defaultChunkBytes,
+                        ConnectorHostArgumentContracts.fileReadLimit(
+                            this.#argumentBounds,
+                            additional.length + 1,
+                        ),
+                    ),
                 );
-                return this.#serialize({
-                    ...result,
-                    bytes: undefined,
-                    ...this.#bytes(result.bytes),
-                });
+                return this.#paths(
+                    args.text('path'),
+                    additional,
+                    signal,
+                    async (path: string): Promise<HostEncodedRead> => {
+                        const { bytes, ...metadata }: HostFileRead = await host.read(
+                            path,
+                            offset,
+                            maximum,
+                            snapshot,
+                            signal,
+                        );
+                        return { ...metadata, ...this.#bytes(bytes) };
+                    },
+                );
             }
             case ConnectorHostTool.FileDigest:
                 return this.#serialize(
@@ -564,7 +592,7 @@ export class HostMcpWorkspaceTools implements HostMcpTools {
         return Buffer.from(args.text('data'), args.choice('encoding', ConnectorHostByteEncoding));
     }
 
-    #bytes(bytes: Buffer): HostJsonObject {
+    #bytes(bytes: Buffer): Pick<HostEncodedRead, 'encoding' | 'data'> {
         try {
             const data: string = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
                 bytes,

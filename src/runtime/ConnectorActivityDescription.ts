@@ -64,7 +64,9 @@ export class ConnectorActivityDescription {
                 ConnectorActivityKind.ReadFile,
                 'Reading a file',
                 'Reading',
-                args.paths(),
+                args.has('additionalPaths')
+                    ? ConnectorActivityDescription.#paths(args)
+                    : args.paths(),
             ),
         [ConnectorHostTool.FileDigest]: (
             args: ConnectorActivityArguments,

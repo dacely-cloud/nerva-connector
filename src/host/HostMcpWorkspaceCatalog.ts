@@ -82,7 +82,7 @@ export class HostMcpWorkspaceCatalog {
         ],
         [
             ConnectorHostTool.FileRead,
-            'Read a bounded file chunk. Exact decimal byte offsets allow complete reads of large files. Optional snapshot identity/size/modifiedAtNs are validated on the same opened descriptor before and after this read.',
+            'Read a file chunk at an exact decimal byte offset. Multiple paths share the byte budget. A snapshot requires one file and checks identity, size and modifiedAtNs on its opened descriptor before and after the read.',
         ],
         [
             ConnectorHostTool.FileDigest,
