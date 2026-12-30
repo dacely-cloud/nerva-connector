@@ -68,7 +68,7 @@
     "devDependencies": {
         "@types/node": "26.6.12",
         "@types/ws": "8.18.2",
-        "madge": "https://codeload.github.com/dacely-cloud/madge/tar.gz/87edd72ca05927d054d257dc698b1a493532dc8f",
+        "madge": "https://codeload.github.com/dacely-cloud/madge/tar.gz/75713c645d8c2008f3a22272df69d69f31c9ed8e",
         "oxlint": "1.100.0",
         "oxlint-tsgolint": "7.1.2000",
         "prettier": "3.10.3",
